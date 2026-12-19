@@ -68,8 +68,8 @@ pub fn zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     Ok(out)
 }
 
-/// The files of a folder (lazer `DirectoryArchiveReader`, as used to
-/// import stable skins), relative to it.
+/// The files of a folder (lazer `DirectoryArchiveReader`, which lazer
+/// uses to import stable skins), relative to it.
 pub fn folder_entries(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut out = Vec::new();
     let mut pending = vec![dir.to_path_buf()];

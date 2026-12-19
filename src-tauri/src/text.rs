@@ -83,8 +83,8 @@ pub struct SceneFont {
     family: String,
 }
 
-/// stable's text decorations, baked under the white glyphs (stable 取证
-/// 2026-11-21): `Shadow` = two copies black α100 at (−1, +1) and (+1, +1);
+/// stable's text decorations, baked under the white glyphs (stable 实机
+/// 行为): `Shadow` = two copies black α100 at (−1, +1) and (+1, +1);
 /// `Outline` = four copies (20, 20, 20) α160 at (±1, ±1). The offset is
 /// clamp(pt / 14, 0.5, 1) px, which is 1 px for every leaderboard size at
 /// 1080p.
@@ -96,7 +96,7 @@ pub enum Effect {
 
 /// stable's CJK test (CJK unified ideographs, extension A/B, compatibility
 /// ideographs): a zh-CHS client draws any string containing one wholly in
-/// Microsoft YaHei, Latin and digits included (stable 取证 2026-11-21).
+/// Microsoft YaHei, Latin and digits included (stable 实机行为).
 fn is_cjk_ideograph(ch: char) -> bool {
     matches!(ch as u32,
         0x4E00..=0x9FFF | 0x3400..=0x4DFF | 0x20000..=0x2A6DF | 0xF900..=0xFAFF | 0x2F800..=0x2FA1F)
@@ -251,7 +251,7 @@ impl SceneFont {
 pub const GDI_ADVANCE: f32 = 1.0304;
 
 /// GDI+ antialiased strokes come out heavier than fontdue's coverage;
-/// coverage^0.7 matches GDI+'s total ink on the same strings (fit 2026-11-21).
+/// coverage^0.7 matches GDI+'s total ink on the same strings (fitted).
 pub const GDI_COVERAGE_GAMMA: f32 = 0.7;
 
 /// How stable lays out one text element (its pText settings).
@@ -266,7 +266,7 @@ pub struct TextStyle {
     pub effect: Option<Effect>,
     /// A bounded box this wide (480 units), drawn one word per line — how
     /// the zh client shows bounded pTexts (leaderboard accuracy column,
-    /// user panel stats; screenshot-derived).
+    /// user panel stats; stable 实机行为).
     pub word_lines: Option<f32>,
     /// The box's fixed height (480 units) when stable gives one.
     pub box_height: Option<f32>,
@@ -319,7 +319,7 @@ pub struct TextImage {
 
 impl SceneFont {
     /// stable's text texture for `text` on a `screen_h`-line screen (stable
-    /// 取证 2026-11-21; the layout is checked against GDI+ itself):
+    /// 实机行为; the layout is checked against GDI+ itself):
     /// - em = size × 4/3 × H/768 px; the Light face only from 20 pt up; any
     ///   CJK ideograph puts the whole string in the CJK face; Aller's
     ///   proportional digits (U+F83C..) replace 0–9 when the family is Aller.
@@ -481,7 +481,7 @@ mod tests {
     #[test]
     fn cjk_test_matches_stable_ranges() {
         assert!("得分：939,368".chars().any(is_cjk_ideograph));
-        assert!(!"ChiZeSQR 99.16%".chars().any(is_cjk_ideograph));
+        assert!(!"Player 99.16%".chars().any(is_cjk_ideograph));
         assert!(!"ひらがな".chars().any(is_cjk_ideograph));
     }
 }

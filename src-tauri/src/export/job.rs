@@ -163,7 +163,7 @@ pub fn run(
         Some((timeline.video_ms(cue.time_ms), samples.get(name)?, [gain; 2], 1.0))
     }).collect();
     let mut gameplay_audio = input.session.gameplay_audio();
-    // lazer's song select and results samples (L4.4) share the sound files.
+    // lazer's song select and results samples share the sound files.
     gameplay_audio.cues.extend(input.session.ui_audio());
     // The stable style's gameplay sounds (NC's beat) are skin samples.
     let stable = job.render_mode == crate::session::RenderMode::Stable;

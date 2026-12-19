@@ -1,4 +1,4 @@
-//! 结算场景 draw-list 冒烟测试（工 A/v3）：无皮肤纹理的最小 GpuSkin 上，
+//! 结算场景 draw-list 冒烟测试：无皮肤纹理的最小 GpuSkin 上，
 //! 断言场景列表的基本不变量——非空、动画时间单调性（行 stagger 使精灵数
 //! 随 t_rel 增长）、score 快转确定性（同输入同序列）。
 
@@ -174,7 +174,7 @@ fn results_use_legacy_panel_position_and_show_the_available_action() {
 #[test]
 fn deferred_replace_texture_updates_meta_and_keeps_slot() {
     let mut gpu_skin = skin_with_digits();
-    // 分批加载热替换（v6）：解码图原位换入——槽位不变、decoded/paints_any
+    // 分批加载热替换：解码图原位换入——槽位不变、decoded/paints_any
     // 翻真、尺寸随新图；@2x 标记按名传入。
     let mut pm = tiny_skia::Pixmap::new(64, 32).unwrap();
     pm.data_mut().fill(255); // 不透明白（全透明图的 paints_any=false 是正确行为）
@@ -226,9 +226,9 @@ fn score_block_is_seven_equal_slots_at_spec_anchor() {
     let gpu_skin = skin_with_digits();
     // 滚动落定：末位数字 500ms/位×7=3500ms 内落定，5000ms 处全为终值数字。
     let list = build_at(&gpu_skin, 5000.0);
-    // 附录A：Score Centre (352,150.4)（x768）×frameH/768 → y 中心 211.5px
-    // @1080p；数字贴图 8×16 nat ×1.3。判定/combo/acc 计数的中心 y 都在
-    // 别处（239.4+ / 537 x768），不会混入。
+    // stable 结算面板坐标（768 基准）：Score Centre (352,150.4)
+    // ×frameH/768 → y 中心 211.5px @1080p；数字贴图 8×16 nat ×1.3。
+    // 判定/combo/acc 计数的中心 y 都在别处（239.4+ / 537 x768），不会混入。
     let k = 1080.0 / 768.0;
     let cy_target = c::SCORE_POS.1 * k;
     let mut cxs: Vec<f32> = list

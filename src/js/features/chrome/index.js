@@ -1,6 +1,6 @@
-// Hot-zone chrome (docs/dev/frontend-redesign-spec.md §2; extends the
-// region-gated rule of 2026-10-05). Three floating widgets, all hidden by
-// default so nothing covers the picture:
+// Hot-zone chrome (docs/dev/frontend-redesign-spec.md §3; region-gated).
+// Three floating widgets, all hidden by default so nothing covers the
+// picture:
 //   dock          — bottom band (BOTTOM_BAND px);
 //   info wedge    — top-left: the wedge's own box grown by ZONE_PAD px;
 //                   also shown for INTRO_MS once a session has loaded;
@@ -10,7 +10,7 @@
 // Shift+Tab (core/keys) shows all three until pressed again.
 // Pins: the settings panel open or the timeline being dragged keep the dock
 // up; while the settings panel is open the wedge stays away (same corner).
-// The settings panel itself shows only while open (no edge peek any more).
+// The settings panel itself shows only while open.
 // prefers-reduced-motion: transitions are disabled globally (tokens.css).
 
 import { $ } from '../../core/dom.js';
@@ -122,8 +122,9 @@ export default {
     setInterval(evaluate, 1000);
   },
   onState(s) {
-    // A newly opened session shows its info for a moment (plan §2) — timed
-    // from the end of the load (the session gate), not from `open` flipping.
+    // A newly opened session shows its info for a moment
+    // (docs/dev/frontend-redesign-spec.md §4) — timed from the end of the
+    // load (the session gate), not from `open` flipping.
     const sessionKey = s.open ? `${s.sessionKind}|${s.osrPath}|${s.chartPath}|${s.title}|${s.version}` : null;
     if (sessionKey !== lastSessionKey) {
       lastSessionKey = sessionKey;

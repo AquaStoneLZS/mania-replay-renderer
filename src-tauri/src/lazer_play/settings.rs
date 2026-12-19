@@ -64,7 +64,7 @@ pub struct Settings {
     pub select: SelectSettings,
 }
 
-/// The song select settings (L4.1), with `OsuConfigManager`'s defaults.
+/// The song select settings, with `OsuConfigManager`'s defaults.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SelectSettings {

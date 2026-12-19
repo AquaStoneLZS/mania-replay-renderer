@@ -77,8 +77,9 @@ export default {
     });
   },
   onState(s) {
-    // The dock region-reveals even without a session (spec §3 state matrix,
-    // 无回放 row) — only the transport controls disable; ⚙ stays usable.
+    // The dock region-reveals even without a session
+    // (docs/dev/frontend-redesign-spec.md §14, 无回放 row) —
+    // only the transport controls disable; ⚙ stays usable.
     if (s.open !== lastOpen) {
       lastOpen = s.open;
       for (const btn of transportBtns) btn.disabled = !s.open;

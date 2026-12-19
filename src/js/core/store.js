@@ -3,14 +3,14 @@
 // ordering-sensitive sequences keep their step (e.g. pipeline='gpu' must
 // swap the canvases BEFORE the next renderNow call runs).
 //
-// Shape follows docs/dev/frontend-redesign-spec.md §4 (session / now / playing /
+// Shape follows docs/dev/frontend-redesign-spec.md §19 (session / now / playing /
 // rate / mods / skin / volume / loop).
 
 export const DEFAULT_BG_BRIGHTNESS = 0;
 export const DEFAULT_UI_VOLUME = 0.25;
 
 // 渲染模式（高级页下拉框，config.json `render_mode`）。以后加 Malody 等在此追加。
-// labelKey 走 i18n（lazer 模式见 PLAN Phase L）。
+// labelKey 走 i18n。
 export const RENDER_MODES = [
   { value: 'stable', label: 'osu!stable' },
   { value: 'lazer', labelKey: 'renderMode.lazer' },
@@ -26,7 +26,7 @@ export function formatScrollSetting(s) {
 }
 
 export function playbackOffsets(s) {
-  // lazer 渲染模式跟随 lazer 的偏移（L3.5：全局 = AudioOffset + 平台偏移，
+  // lazer 渲染模式跟随 lazer 的偏移（全局 = AudioOffset + 平台偏移，
   // 单曲 = −谱面偏移），改过的仍以改过的为准。
   const lazer = s.renderMode === 'lazer' ? s.lazerOffsets : null;
   return {
@@ -45,8 +45,9 @@ const initialState = {
   // interface sounds (core/sfx, lazer's UI samples; Advanced settings)
   uiSounds: true,
   uiVolume: DEFAULT_UI_VOLUME,
-  // settings drawer (spec §2, the single settings entry) — features/chrome
-  // pins the auto-hide chrome while it is open
+  // settings drawer (docs/dev/frontend-redesign-spec.md §7, the single
+  // settings entry) — features/chrome pins the auto-hide chrome while it is
+  // open
   drawerOpen: false,
   osuGlobalOffsetMs: null,
   globalOffsetOverride: null,
@@ -79,7 +80,7 @@ const initialState = {
   playStartMs: 0, // 游玩段起点（歌曲轴 ms；选曲段在其前）
   durationMs: 100000,
   rate: 1.0, // replay: from the .osr mods; auto: mirrors autoRate
-  // 计分模式（批次四 F3）：'v1' | 'v2' | 'lazer'——会话内重建判定层+hub。
+  // 计分模式：'v1' | 'v2' | 'lazer'——会话内重建判定层+hub。
   scoreMode: 'v1',
   build: '',
   skinStack: [], // enabled skins, top priority first (built-in default below)
@@ -88,12 +89,12 @@ const initialState = {
   nowMs: 0,
   playing: false,
   scrubbing: false,
-  // 分批加载（v6）：结算/选曲家族后台热更新完成标志——缓冲门消费
+  // 分批加载：结算/选曲家族后台热更新完成标志——缓冲门消费
   resultsReady: false,
   selectReady: false,
   // drawer 播放页 rate slider / Auto switch：autoRate 是 Auto 会话的倍率。
   autoRate: 1.0,
-  // 轨道位置（批次二）：默认跟随 skin.ini ColumnStart；手动模式 = 居中
+  // 轨道位置：默认跟随 skin.ini ColumnStart；手动模式 = 居中
   // + stagePanX（osu 单位，0=居中）。bootstrap 从 config.json 恢复，
   // 抽屉的开关/滑块写这里，loop.applyStageLayout 推给 wasm 会话。
   stageFollowSkin: true,
@@ -108,7 +109,7 @@ const initialState = {
   skipMode: 'follow',
   skipAtSec: 0,
   skipPlan: null,
-  // 渲染模式（高级页）：画面按哪个游戏的界面来画；目前只有 'stable'。
+  // 渲染模式（高级页）：画面按哪个游戏的界面来画（'stable' | 'lazer'）。
   renderMode: 'stable',
   introActions: [],
   lazerIntroActions: [],

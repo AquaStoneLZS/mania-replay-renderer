@@ -210,7 +210,7 @@ pub struct Timeline {
     rate: f64,
     fps: u32,
     lazer_select: bool,
-    /// The results segment (chart ms), and whether it is lazer's (L4.4).
+    /// The results segment (chart ms), and whether it is lazer's.
     results_ms: f64,
     lazer_results: bool,
     /// Intro skip (click, land): the video jumps from click to land.

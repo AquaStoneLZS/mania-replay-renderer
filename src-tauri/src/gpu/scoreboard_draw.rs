@@ -1,4 +1,4 @@
-//! In-game local leaderboard (stable 取证 2026-11-21). The session records
+//! In-game local leaderboard (stable 实机行为). The session records
 //! rank changes so preview, seeking, and export can animate the same frame.
 
 use super::songselect_draw::SsScore;
@@ -74,7 +74,7 @@ pub fn live_index(scores: &[SsScore], score: i64, player: &str) -> usize {
 }
 
 /// In-game board rows: the local scores minus the replay being played
-/// (用户裁定 2026-12-07：偏离 stable，游玩内榜排除正在播放的回放；stable
+/// （设计决策，有意偏离 stable：游玩内榜排除正在播放的回放；stable
 /// lists it, the song-select list still does).
 pub fn without_current(scores: &[SsScore]) -> Vec<SsScore> {
     scores.iter().filter(|s| !s.current).cloned().collect()
@@ -328,7 +328,7 @@ mod tests {
 
     #[test]
     fn window_pins_first_place_and_follows_the_live_row() {
-        // Port Avenue: six locals, live last (index 6) → ranks 1, 3, 4, 5, 6, 7 shown.
+        // Six locals, live last (index 6) → ranks 1, 3, 4, 5, 6, 7 shown.
         let shown: Vec<usize> = (0..7).filter(|&i| layout(i, 6).1).map(|i| i + 1).collect();
         assert_eq!(shown, [1, 3, 4, 5, 6, 7]);
         // Live in the top six: no scrolling.

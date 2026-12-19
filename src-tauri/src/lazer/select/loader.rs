@@ -1,4 +1,4 @@
-//! Resolve the PlayerLoader (L4.2) from the local installation: the
+//! Resolve the PlayerLoader from the local installation: the
 //! metadata display's text, the disclaimers and the player settings'
 //! values.
 //!

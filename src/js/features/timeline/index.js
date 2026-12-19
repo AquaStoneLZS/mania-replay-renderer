@@ -1,9 +1,9 @@
-// Stage bar（spec §8.4，工 C）：成片时间轴——选曲 5s | 谱面弹性 | 结算
+// Stage bar：成片时间轴——选曲 4.2s | 谱面弹性 | 结算
 // 6.5s，段宽按真实时间比例（游玩段 [playStartMs, durationMs) 变化即重排）。
 // 播放头走全程；拖拽 = 统一 scrub（三段各自映射回歌曲轴 nowMs：游玩段起点
 // 之前 = 选曲段 / 游玩段 / 段尾之后 = 结算），
-// 拖拽结束的续播语义仍走 transport 契约（scrubStart/Move/End）。选曲段
-// 的卸载语义已废（渲染场景即选曲屏）；工 C 前的 enterResults 特判删除。
+// 拖拽结束的续播语义仍走 transport 契约（scrubStart/Move/End）；选曲段
+// 无卸载语义（渲染场景即选曲屏）。
 //
 // 场景帧渲染在 wasm（GPU-only）；本模块只做像素⇆毫秒映射。
 
@@ -25,7 +25,7 @@ let lastPlan = null;
 let lastOpen = null;
 let dragging = false;
 
-// m:ss —— 分钟不补零、秒补零（legacy 格式）；负时刻显示 0:00 基准。
+// m:ss —— 分钟不补零、秒补零；负时刻显示 0:00 基准。
 function fmtTime(ms) {
   const total = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
@@ -65,7 +65,7 @@ function onPointerDown(e) {
   if (!ctx.store.get().open || e.button !== 0) return;
   bar.setPointerCapture(e.pointerId);
   dragging = true;
-  ctx.transport.scrubStart(); // 一次暂停、冻结时钟（legacy 契约）
+  ctx.transport.scrubStart(); // 一次暂停、冻结时钟（scrub 契约）
   ctx.transport.scrubMove(msAtX(e.clientX));
 }
 
@@ -134,10 +134,10 @@ export default {
       fill.style.width = `${pct}%`;
       head.style.left = `${pct}%`;
       // 读数走全片时间轴：当前 = 距选曲段起点的时长（选曲起点=0:00），总时长 =
-      // 选曲+谱面+结算（用户裁定：结算段内进度不得越过总时长）。
+      // 选曲+谱面+结算（结算段内进度不得越过总时长）。
       label.textContent = s.open
         ? `${fmtTime(played - s.playStartMs + ctx.flow.SELECT_MS)} / ${fmtTime(span())}`
-        : '—'; // 空会话不显示占位时长（实机小病清单）
+        : '—'; // 空会话不显示占位时长
     }
   },
 };

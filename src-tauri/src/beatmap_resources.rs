@@ -2,7 +2,7 @@
 //! its sidecar files (audio, background; later: video / hitsound samples).
 //! Both session entries funnel through here: the replay path (chart matched
 //! via osu!.db) and the dragged-in .osu path, so a new chart element is
-//! added in one place (D12 follow-up: the "公共接口" ask).
+//! added in one place (PLAN D12).
 //!
 //! Pure parsing — no filesystem access: names resolve through [`SetFiles`],
 //! by joining against the chart directory per the osu! wiki (AudioFilename
@@ -50,7 +50,7 @@ pub struct BeatmapResources {
     pub countdown_offset: i32,
     /// [Events] `0,0,"bg.jpg",x,y` — background image reference. Offsets
     /// kept raw (osu! pixels from screen centre) for whoever renders it
-    /// (D7: v1 does not render the background).
+    /// (PLAN D7: the background is not rendered).
     pub background: Option<BackgroundRef>,
 }
 

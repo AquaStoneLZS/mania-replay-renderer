@@ -42,7 +42,7 @@ fn sound_pcm(result: std::process::Output, sample_rate: u32) -> Result<DecodedAu
     Ok(DecodedAudio { sample_rate, channels: 2, frames: samples.len() / 2, samples })
 }
 
-/// 结算段歌声续播（用户裁定 2026-11-19）：进结算段后 300 谱面毫秒内线性降到
+/// 结算段歌声续播：进结算段后 300 谱面毫秒内线性降到
 /// 0.7 倍并保持，视频结尾硬切（歌先放完则静音）；掌声照常叠加。须与预览
 /// （core/loop.js RESULTS_MUSIC_GAIN / RESULTS_DUCK_MS）一致。
 const RESULTS_MUSIC_GAIN: f32 = 0.7;
@@ -121,7 +121,7 @@ pub fn write_pcm(
     // Intro skip: at the click the song restarts from the landing point.
     let jump = timeline.jump()
         .map(|(land_ms, click_video_ms)| (to_sample(click_video_ms), to_sample(land_ms - music_start_ms)));
-    // lazer's results screen leaves the track alone (L4.4).
+    // lazer's results screen leaves the track alone.
     let song_gain = |frame: usize| {
         if frame <= results_start || timeline.lazer_results() {
             1.0

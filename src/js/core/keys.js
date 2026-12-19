@@ -1,10 +1,10 @@
-// Keyboard shortcuts (spec §3): Space play/pause, ←/→ ±5s, Shift+←/→ ±1s,
-// G GPU/CPU pipeline, D perf HUD (legacy pair), Esc closes the settings
-// panel, Ctrl+O toggles it, Shift+Tab shows/hides every floating widget
-// (docs/dev/frontend-redesign-spec.md §3; only while no control has focus, so
-// it never steals the browser's focus-back), Home/End jump to gameplay head (playStartMs) / results-segment start. The
-// song-select segment has no keyboard entry (drag the timeline) — that is
-// the 2026-10-06 ruling (playhead lands at gameplay head on session open).
+// Keyboard shortcuts (docs/dev/frontend-redesign-spec.md §14): Space
+// play/pause, ←/→ ±5s, Shift+←/→ ±1s, G GPU/CPU pipeline, D perf HUD,
+// Esc closes the settings panel, Ctrl+O toggles it, Shift+Tab shows/hides
+// every floating widget (only while no control has focus, so it never
+// steals the browser's focus-back), Home/End jump to gameplay head
+// (playStartMs) / results-segment start. The song-select segment has no
+// keyboard entry (drag the timeline).
 // Keys yield to select/input focus so native combobox/range keys keep
 // working (the skin search owns its own ↑/↓/Enter/Esc); Space also yields
 // to a focused button (native activation) — dock buttons blur themselves on
@@ -67,15 +67,13 @@ export default {
           break;
         case 'End':
           e.preventDefault();
-          // 成片时间轴上 durationMs = 结算段起点（P1-4/5 显式裁定，nudge
-          // 内部 clampToTimeline 兜底）；旧备忘"落结算段中段"为 v4 段定义
-          // 遗留，销账（重构总案附录 A）。
+          // 成片时间轴上 durationMs = 结算段起点（nudge
+          // 内部 clampToTimeline 兜底）。
           ctx.transport.nudge(ctx.store.get().durationMs - ctx.store.get().nowMs);
           break;
         case 'Escape': {
-          // One Esc closes one layer: the settings drawer (the results
-          // scene lives on the canvas — Esc there = Back via stable
-          // semantics? 工C 裁定；当前 Esc 只管抽屉).
+          // One Esc closes one layer: only the settings drawer is handled
+          // here (the results scene lives on the canvas).
           if (ctx.drawer?.close?.()) break;
           break;
         }

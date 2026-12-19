@@ -1,4 +1,4 @@
-//! lazer's song select carousel in motion (L4.1b): item layout for a
+//! lazer's song select carousel in motion: item layout for a
 //! selection, the scroll, and the pooled panels coming and going.
 //!
 //! Lazer source: osu.Game/Graphics/Carousel/Carousel.cs (layout, display
@@ -541,7 +541,8 @@ mod tests {
 
     #[test]
     fn recycled_panels_keep_their_place_on_a_long_scroll() {
-        // At 60 Hz, where the old on-screen test stacked them out of view.
+        // At 60 Hz: a rate where broken recycling would stack the panels
+        // out of view.
         let s = CarouselSpec { selected: 5, update_hz: 60.0, ..spec(90) };
         let t = 2100.0;
         let c = Carousel::simulate(&s, geometry(), &there_and_back(), t);

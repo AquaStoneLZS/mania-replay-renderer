@@ -69,7 +69,7 @@ pub enum TimingPoint {
         effects: i32,
     },
     /// Green line: negative beat lengths decode to a scroll multiplier
-    /// `-100 / v` clamped to 0.01..100; non-negative or NaN decodes to 1.0.
+    /// `-100 / v` clamped to 0.01..10; non-negative or NaN decodes to 1.0.
     Inherited {
         time_ms: f64,
         multiplier: f64,
@@ -203,8 +203,8 @@ fn parse_timing_point(line: &str) -> Result<TimingPoint, ParseError> {
         let multiplier = if v.is_nan() || v >= 0.0 {
             1.0
         } else {
-            // stable green-line SV domain: 0.01×–10× (osu discussions
-            // #15638, peppy; matches lazer's ScrollSpeedBindable).
+            // stable green-line SV domain: 0.01×–10× (matches lazer's
+            // ScrollSpeedBindable).
             (-100.0 / v).clamp(0.01, 10.0)
         };
         Ok(TimingPoint::Inherited {
@@ -322,7 +322,7 @@ impl Beatmap {
     /// object line starting with a space is an error, as in prelude).
     pub fn parse(text: &str) -> Result<Beatmap, ParseError> {
         // One combined map: the keys prelude looks up never collide across
-        // the header sections it reads (verified against Headers.fs).
+        // the header sections it reads (per Headers.fs).
         let mut header: HashMap<String, String> = HashMap::new();
         let mut objects: Vec<HitObject> = Vec::new();
         let mut timing: Vec<TimingPoint> = Vec::new();
@@ -391,12 +391,10 @@ impl Beatmap {
 /// Song-select BPM display triple `(min, max, most common)` over the red
 /// lines; `end_ms` = the map's end (the last section's span needs it).
 ///
-/// Pinned against stable's own display on "Dan ~ Rainstorm ~ Pack
-/// [Dan~Rainstorm~Extra-IV Dan]": red lines 170.5 / 222 / 208 / 280 at
-/// -0.3 / 97.5 / 194.0 / 307.4 s → spans 97.8 / 96.5 / 113.4 / 116.5 s →
-/// stable shows "BPM: 171-280 (280)" (rounded): the "most common" is the
+/// Matches stable's song-select display (stable 实机录像反推; the concrete
+/// fixture is pinned in the test below): the "most common" is the
 /// duration-weighted mode over the red lines (sections of equal BPM merged;
-/// for four mutually different BPMs this degenerates to the longest span) —
+/// for mutually different BPMs this degenerates to the longest span) —
 /// NOT the first red line.  Display rounding goes through `f32::round`
 /// (half away from zero): 170.5 → "171".
 pub fn bpm_summary(chart: &Beatmap, end_ms: f64) -> Option<(f32, f32, f32)> {
@@ -420,7 +418,7 @@ pub fn bpm_summary(chart: &Beatmap, end_ms: f64) -> Option<(f32, f32, f32)> {
     let min = reds.iter().map(|(_, b)| *b).fold(f32::INFINITY, f32::min);
     let max = reds.iter().map(|(_, b)| *b).fold(f32::NEG_INFINITY, f32::max);
     // "most common" = 时长加权的众数（同 BPM 值合并——与 ScrollModel 的
-    // primary 口径同族；Dan 包 4 条互不相同红线时退化为"最长段"）。
+    // primary 口径同族；红线 BPM 互不相同时退化为"最长段"）。
     let mut by_bpm: Vec<(f32, f64)> = Vec::new();
     for (i, (time, bpm)) in reds.iter().enumerate() {
         let next = reds.get(i + 1).map_or(end_ms, |(t, _)| *t);

@@ -1,8 +1,8 @@
 //! osu!.db parsing acceptance: the synthetic mini.db (2 entries, one
 //! mania) exercises the full field walk including the protobuf-style
 //! star-rating pairs and the tail int+byte that the wiki marks
-//! uncertainly. Field order was additionally verified against a real
-//! 20260924 database (18 355 entries) during development.
+//! uncertainly. Field order additionally verified against a real
+//! 20260924 database (18 355 entries).
 
 use osr_reply_loader::osu_db;
 

@@ -47,7 +47,7 @@ pub mod bits {
 use bits::*;
 
 /// 选曲榜单行右侧的 mod 缩写（mania）：stable 的拼接顺序，逗号分隔，NC 吞
-/// DT、PF 吞 SD（stable 取证 2026-11-21）。
+/// DT、PF 吞 SD（stable 实机行为）。
 pub fn short_string(mods: i32) -> String {
     let has = |bit: u32| mods as u32 & bit != 0;
     let mut out: Vec<&str> = Vec::new();
@@ -74,7 +74,7 @@ pub fn short_string(mods: i32) -> String {
 /// stable 的 mod 枚举，按位值升序（= `Enum.GetValues` 的遍历顺序，含三个
 /// 组合值）：(位值, 枚举名, 显示缩写)。游玩与结算的 mod 图标按此表逐项
 /// 取贴图 `selection-mod-<枚举名小写>`；组合值与回放位相交时也占一个位置
-/// （贴图通常不存在，画面上是空位）——stable 取证 2026-11-20。
+/// （贴图通常不存在，画面上是空位）——stable 实机行为。
 pub const STABLE_ENUM: [(u32, &str, Option<&str>); 34] = [
     (NO_FAIL, "NoFail", Some("NF")),
     (EASY, "Easy", Some("EZ")),
@@ -152,9 +152,9 @@ impl ReplayMods {
         (bit == DOUBLE_TIME && self.has(NIGHTCORE)) || (bit == SUDDEN_DEATH && self.has(PERFECT))
     }
 
-    /// 分数倍率用的 mod（stable 取证 2026-11-20）：mania 的 V1 倍率只有
+    /// 分数倍率用的 mod（stable 实机行为）：mania 的 V1 倍率只有
     /// NF/EZ/HT 各 ×0.5（HD/HR/DT/FL/FI 不改分）；ScoreV2 下 NF 不扣分。
-    /// lazer 沿用 V1 表（批次四口径，未改）。
+    /// lazer 沿用 V1 表。
     pub fn hub_mods(self, mode: ScoreMode) -> HubMods {
         HubMods {
             easy: self.has(EASY),

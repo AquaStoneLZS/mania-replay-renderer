@@ -18,11 +18,11 @@
          here via object-fit; exactly one is visible at a time. -->
     <section id="stage" class="stage">
       <canvas id="preview-canvas" class="stage-canvas" width="1920" height="1080" hidden></canvas>
-      <!-- GPU spike (D11): the CPU canvas owns a 2d context that cannot be
+      <!-- GPU canvas (PLAN D11): the CPU canvas owns a 2d context that cannot be
            replaced — the GPU pipeline draws to this twin canvas in the same
            layout slot. -->
       <canvas id="preview-canvas-gpu" class="stage-canvas" width="1920" height="1080" tabindex="-1" hidden></canvas>
-      <!-- 分批加载缓冲门（v6）：进入未加载家族的段时，BG 高斯模糊 + 提示
+      <!-- 分批加载缓冲门：进入未加载家族的段时，BG 高斯模糊 + 提示
            盖住画布，家族热更新完成后由 loop.js 揭幕。 -->
       <div id="buffer-overlay" class="buffer-overlay">
         <div class="buffer-overlay-bg"></div>
@@ -88,7 +88,7 @@
         </div>
       </div>
       <!-- Loading card (core/loading.js): staged progress while a session
-           opens; holds the progress text the old status strip showed. -->
+           opens. -->
       <div id="load-card" class="load-card" role="progressbar" aria-labelledby="load-title" aria-describedby="load-detail" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden>
         <div id="load-title" class="load-title"></div>
         <div class="load-bar"><div id="load-bar-fill" class="load-bar-fill"></div></div>
@@ -99,7 +99,7 @@
       </div>
     </section>
 
-    <!-- Beatmap info (docs/dev/frontend-redesign-spec.md §2): top-left sheared
+    <!-- Beatmap info (docs/dev/frontend-redesign-spec.md §4): top-left sheared
          panel, read-only; revealed by its hot zone (features/chrome). -->
     <section id="info-wedge" class="info-wedge" aria-labelledby="info-title">
       <div class="info-wedge-card">
@@ -117,7 +117,7 @@
       <div id="mod-tags" class="mod-tags"></div>
     </section>
 
-    <!-- Replay panel (plan §2): the settings tweaked while watching; revealed
+    <!-- Replay panel: the settings tweaked while watching; revealed
          from the right edge, pinnable. -->
     <aside id="replay-panel" class="replay-panel" aria-labelledby="replay-panel-title">
       <div class="replay-panel-head">
@@ -147,7 +147,7 @@
         <span data-i18n="meta.skin">皮肤</span>
         <button id="skin-quick" type="button" class="panel-select skin-quick-btn"><span id="skin-quick-name" class="skin-quick-name"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg></button>
       </div>
-      <!-- 计分模式（批次四 F3）：换规则重判——wasm 侧重建判定层+hub，
+      <!-- 计分模式：换规则重判——wasm 侧重建判定层+hub，
            判定图/combo/血条/结算全链跟随。 -->
       <div class="panel-row">
         <span data-i18n="scoremode.title">计分模式</span>
@@ -176,14 +176,14 @@
       </label>
     </aside>
 
-    <!-- Playback dock (plan §2): full-width bottom bar — the three-segment
+    <!-- Playback dock: full-width bottom bar — the three-segment
          timeline on top, transport / time / volume / loop / ⚙ / export
          below. Revealed by the bottom band (features/chrome); transport
          controls disable without a session. Titles are refreshed from i18n
          by features/player + timeline. -->
     <div id="dock" class="dock">
-      <!-- 三段阶段条 (spec §8.2): 选曲 | 谱面弹性 | 结算。播放头绑定谱面段；
-           拖入结算段切结算屏、拖入选曲段卸载回选曲屏（⑦接线）。
+      <!-- 三段阶段条: 选曲 | 谱面弹性 | 结算。播放头绑定谱面段；
+           拖入结算段切结算屏、拖入选曲段回选曲屏。
            段 title 由 features/timeline 随语言刷新。 -->
       <div id="stagebar" class="stagebar">
         <div class="stagebar-seg stagebar-seg--select" data-seg="select"></div>
@@ -221,7 +221,7 @@
         <button id="dock-recent-btn" type="button" class="dock-btn" title="回放列表">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
         </button>
-        <!-- ⚙ opens the settings panel (plan §3): the ONLY settings entry.
+        <!-- ⚙ opens the settings panel: the ONLY settings entry.
              id kept: features/drawer wires it; pipeline G-key binding reads
              #pipeline-btn inside the panel (core/loop.js). -->
         <button id="drawer-toggle" type="button" class="dock-btn" aria-haspopup="true" aria-expanded="false" title="设置">
@@ -237,7 +237,7 @@
       </div>
     </div>
 
-    <!-- Settings panel (plan §3): slides in from the left; icon rail of four
+    <!-- Settings panel: slides in from the left; icon rail of four
          sections + search. Visibility is transform-driven (slide animation),
          not [hidden]. -->
     <aside id="drawer" class="drawer" aria-hidden="true">
@@ -268,7 +268,7 @@
         <div class="drawer-body">
           <!-- 谱面: object counts + per-chart offset. Title/artist/difficulty/
                keys/BPM live in the info panel, scroll speed in the replay
-               panel (plan §3: each setting in one place). -->
+               panel (each setting in one place). -->
           <section class="drawer-panel" data-panel="chart" hidden>
             <h3 class="lz-section-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><span data-i18n="drawer.tab.chart">谱面</span></h3>
             <dl class="info-card">
@@ -284,8 +284,8 @@
             </div>
           </section>
 
-          <!-- 播放: the set-once playback settings. No rate control
-               (plan §5); the tweak-while-watching ones are in #replay-panel. -->
+          <!-- 播放: the set-once playback settings. No rate control;
+               the tweak-while-watching ones are in #replay-panel. -->
           <section class="drawer-panel" data-panel="play" hidden>
             <h3 class="lz-section-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg><span data-i18n="drawer.tab.play">播放</span></h3>
             <label class="auto-switch-row" for="auto-switch">
@@ -294,7 +294,7 @@
               <span class="switch-ui" aria-hidden="true"></span>
             </label>
             <div class="lz-subtitle" data-i18n="settings.group.lane">轨道</div>
-            <!-- 轨道位置（批次二）：开关=跟随皮肤 ColumnStart（默认）；关掉
+            <!-- 轨道位置：开关=跟随皮肤 ColumnStart（默认）；关掉
                  后出滑块——整体水平平移 stage 全家（osu 单位，0=居中），
                  min/max 由 drawer init 从 loop 的 STAGE_PAN_LIMIT 灌入。 -->
             <label class="auto-switch-row" for="stage-follow-switch">

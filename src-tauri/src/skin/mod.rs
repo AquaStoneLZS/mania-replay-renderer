@@ -1,9 +1,9 @@
-//! Skin loading — Phase 1 P1.3.
+//! Skin loading.
 //!
 //! Turns a skin directory into a [`LoadedSkin`]: the resolved
 //! [`ManiaLayout`] for one key count plus every element image path, with a
 //! `missing` report for the non-blocking fallback UI (fallback layer 3;
-//! layer 2 — rendering placeholders — lives in the P1.4 renderer, and
+//! layer 2 — rendering placeholders — lives in the renderer, and
 //! layer 1 — the element-level fallback chain — is the search order in
 //! [`elements::search_texture`]).
 
@@ -56,8 +56,7 @@ pub enum ElementKind {
     /// 血条底/填充（mania 竖置 stage 右下、逆时针 90°、0.7x）。
     ScorebarBg,
     ScorebarColour,
-    // ---- 结算场景（工 A；布局锚 = 规格 §8附录A x768 定谳值，冒号后为
-    // v1 旧锚）----
+    // ---- 结算场景（布局锚为 x768 值；坐标中冒号后为旧锚，仅参考）----
     /// 整页底图 @ (0, 102:74) TopLeft（Score 框/判定条/Graph 框/等级卡全烤在图里）。
     RankingPanel,
     /// "Ranking" 头图 @ TopRight (W−32, 0) + Fields=8 镜像。
@@ -81,12 +80,12 @@ pub enum ElementKind {
     /// retry 按钮 @ 屏幕右缘 y=576（wiki：回退 pause-retry）。
     RankingRetry,
     /// replay 按钮 @ 屏幕右缘 y=672，仅 retry 不可用时上移 576（wiki；
-    /// 我们 retry 恒可用恒双钮）；回退 pause-replay。
+    /// 本渲染器 retry 恒可用、恒双钮）；回退 pause-replay。
     RankingReplay,
-    /// BACK 按钮 @ 左下 (21.3,700.8) 宽 121.6 x768（stable 视频实测备案
+    /// BACK 按钮 @ 左下 (21.3,700.8) 宽 121.6 x768（stable 实机录像反推
     /// ——wiki 未载此元素位）；回退 pause-back。
     RankingBack,
-    // ---- 选曲场景（工 B；锚点 = stable 实机反推 + 三皮肤视频对照，规格 §8.3）----
+    // ---- 选曲场景（锚点 = stable 实机反推 + 皮肤视频对照）----
     /// 顶部横幅（自然宽 1366px，右段 1px 竖条拉伸补满帧宽）。
     SongselectTop,
     /// 底栏横条 @(0,480) BottomLeft 拉满帧宽。
@@ -103,7 +102,7 @@ pub enum ElementKind {
     /// 星标（难度行星级）。
     Star,
     /// mania 模式小图标：画在模式钮上方、中心锚（osu 官方 wiki）。投皮常把
-    /// 整页顶栏装饰画进这张图（ChiZeSQRnew3 @2x 4400×2900）。
+    /// 整页顶栏装饰画进这张图（某投皮 @2x 达 4400×2900）。
     ModeManiaSmall,
     ModeMania,
     Countdown(usize),
@@ -114,7 +113,7 @@ pub enum ElementKind {
     /// Optional overtake effect layer `scoreboard-explosion-{1,2}`.
     ScoreboardExplosion(usize),
     /// Score-meter arrow: read only from the stable install's built-in
-    /// resources, never from a user skin (stable 取证 2026-12-07).
+    /// resources, never from a user skin (stable 实机行为).
     EditorRateArrow,
     /// mod 图标 `selection-mod-<枚举名小写>`（游玩右上与结算行；载荷 = mod 位，
     /// 见 `mods::STABLE_ENUM`）。可选元素：缺图不计入 missing，画面以缩写徽章代替。
@@ -171,8 +170,9 @@ impl LoadedSkin {
 /// then resolved by their default names.
 /// 皮肤目录递归文件索引（native）：键 = 相对路径小写，值 = 相对路径。
 /// stable 按"皮肤根目录 + 相对路径"精确取图（Windows 不分大小写），不会
-/// 到别的子目录按文件名找（stable 取证 2026-11-20）——ChiZeSQR 4K 的
-/// `mania-stage-bottom` 曾误中 7K 段专用的 `mania/arrows7k/` 同名文件。
+/// 到别的子目录按文件名找（stable 实机行为）——某皮肤 4K 段的
+/// `mania-stage-bottom` 不会命中 7K 专用子目录 `mania/arrows7k/` 下的
+/// 同名文件。
 #[cfg(not(target_arch = "wasm32"))]
 pub fn file_index(skin_dir: &Path) -> std::collections::HashMap<String, PathBuf> {
     let mut index = std::collections::HashMap::new();
@@ -204,9 +204,9 @@ pub fn file_index(skin_dir: &Path) -> std::collections::HashMap<String, PathBuf>
     index
 }
 
-/// 分批加载家族归属（v6）：0=游玩（构造批），1=结算（后台批 2），2=选曲
+/// 分批加载家族归属：0=游玩（构造批），1=结算（后台批 2），2=选曲
 /// （后台批 3）。判据 = 元素种类，与解析解耦。**逐变体显式臂**（无 `_ =>`
-/// 通配——新增 ElementKind 时此处在编译期报漏，重构 P2-1）。
+/// 通配——新增 ElementKind 时此处在编译期报漏）。
 pub fn family_of(kind: &ElementKind) -> u8 {
     match kind {
         // ---- 游玩族（0）：判定/轨道/字体/血条 ----
@@ -330,8 +330,8 @@ fn load_elements(probe: elements::Probe, keys: usize, results_wide: Option<bool>
     let results_score_overlap = layout.score_overlap;
     // A [Mania] image path that fails to load falls back to the element's
     // default name, which then takes the normal lookup, frames included
-    // (stable 取证 2026-11-20). ChiZeSQR 4K: `StageLeft:
-    // mania/stage/70/stageleft` is absent, so stable shows the root
+    // (stable 实机行为). Example: a skin pointing `StageLeft:
+    // mania/stage/70/stageleft` at an absent file shows the root
     // `mania-stage-left@2x.png`.
     let defaults = ManiaLayout::default_for(keys);
     let or_default = |custom: &str, default: &str| -> String {
@@ -432,7 +432,7 @@ fn load_elements(probe: elements::Probe, keys: usize, results_wide: Option<bool>
         resolve(kind, &or_default(custom, default), None);
     }
 
-    // ---- 结算场景（工 A）：固定全局名（无 [Mania] 键——stable 语义）。
+    // ---- 结算场景：固定全局名（无 [Mania] 键——stable 语义）。
     // 缺元素走暗色 fallback 块，不阻塞。
     resolve(ElementKind::RankingPanel, "ranking-panel", None);
     resolve(ElementKind::RankingTitle, "ranking-title", None);
@@ -446,7 +446,7 @@ fn load_elements(probe: elements::Probe, keys: usize, results_wide: Option<bool>
         None,
     );
     // 等第命名族：stable 主名 X/XH/SH/S/A–D（X=SS、XH=银 SS=SS+HD/FI、
-    // SH=银 S）；ranking-SS 为旧别名（实机皮肤两族并存——工A3 实证）。
+    // SH=银 S）；ranking-SS 为旧别名（实机皮肤两族并存）。
     // 银牌位由场景装配按回放 mods 传入。
     let grade_name = |grade: usize, silver: bool| -> (String, Option<&'static str>) {
         match (grade, silver) {
@@ -475,7 +475,7 @@ fn load_elements(probe: elements::Probe, keys: usize, results_wide: Option<bool>
     }
     resolve(ElementKind::RankingBack, "ranking-back", Some("pause-back"));
 
-    // ---- 选曲场景（工 B）：固定全局名。
+    // ---- 选曲场景：固定全局名。
     resolve(ElementKind::SongselectTop, "songselect-top", None);
     resolve(ElementKind::SongselectBottom, "songselect-bottom", None);
     resolve(
@@ -511,7 +511,7 @@ fn load_elements(probe: elements::Probe, keys: usize, results_wide: Option<bool>
     resolve(ElementKind::Cursor, "cursor", None);
     resolve(ElementKind::MenuBack, "menu-back", None);
     // 小徽章同族（排行榜行内）：SS 行主名 x-small、旧名 ss-small 作回退；
-    // 行级银牌位需 scores.db mods——挂账。
+    // 行级银牌位需要 scores.db 的 mods，暂不支持。
     for (grade, name) in [
         (0usize, "x"),
         (1, "s"),
@@ -783,7 +783,7 @@ impl SkinStack {
 }
 
 /// 全变体清单（测试辅助）：ElementKind 每个变体一个样本。显式臂 match
-/// 的编译期完备性 + 本清单的对拍 = 双保险（重构 P2-1）。
+/// 的编译期完备性 + 本清单的对拍 = 双保险。
 #[cfg(test)]
 pub(crate) fn all_kinds() -> Vec<ElementKind> {
     use ElementKind::*;
@@ -856,7 +856,7 @@ pub(crate) fn all_kinds() -> Vec<ElementKind> {
 mod tests {
     use super::*;
 
-    /// 对拍 v6 通配时代的 family_of 归属：结算族=1、选曲族=2、其余全 0。
+    /// family_of 归属对拍：结算族=1、选曲族=2、其余全 0。
     #[test]
     fn family_of_partitions_all_variants() {
         use ElementKind::*;

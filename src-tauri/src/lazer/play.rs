@@ -303,7 +303,7 @@ pub fn scene_spec_with_profile(
             .filter_map(|s| Some((s.lookup.to_string(), localiser.get(s.lookup)?)))
             .collect();
     }
-    // Song select (L4.1), at the replay's rate (lazer applies mods to the
+    // Song select, at the replay's rate (lazer applies mods to the
     // track there too).
     spec.beatmap_offset = beatmap_offset(&md5);
     spec.select = super::select::select_spec(
@@ -324,7 +324,7 @@ pub fn scene_spec_with_profile(
     Ok(spec)
 }
 
-/// The samples gameplay plays (L3.5): each hit sample of the chart and
+/// The samples gameplay plays: each hit sample of the chart and
 /// Nightcore's beat, through the chain.
 fn sounds(
     assets: &mut Assets<'_>, chart: &crate::osu::Beatmap, chart_text: &str, beatmap_hitsounds: bool,

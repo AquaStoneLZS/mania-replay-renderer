@@ -1,6 +1,6 @@
-//! The lazer gameplay scene against the user's own lazer install (PLAN D14
-//! L3): settings read from `game.ini` and `client.realm`, and the stage the
-//! built-in skins resolve to. Skipped without a lazer install.
+//! The lazer gameplay scene against the user's own lazer install (PLAN
+//! D14): settings read from `game.ini` and `client.realm`, and the stage
+//! the built-in skins resolve to. Skipped without a lazer install.
 
 use osr_reply_loader::{
     lazer::{install, play, skin::info},

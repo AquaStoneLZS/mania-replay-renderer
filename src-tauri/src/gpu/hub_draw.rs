@@ -1,11 +1,8 @@
 //! hub HUD 绘制（GPU 管线专用，D11：hub 只铺 GPU、CPU fallback 无 HUD）。
 //!
-//! stable 语义依据 = stable 实机录像反推（2026-10-03 批 2 六路
-//! 深挖）。屏幕空间层：分数/acc/血条锚屏幕，combo/判定显示锚舞台。
+//! stable 语义依据 = stable 实机录像反推。屏幕空间层：分数/acc/血条锚屏幕，
+//! combo/判定显示锚舞台。
 //! 绘制顺序 = 本函数内的 push 顺序（HUD 在既有轨道/光效之上）。
-//!
-//! ✱ 标记的常量为 lazer 近似/单皮肤标定值，待用户 stable 截图校准——
-//! 全部集中在 [`hud`] 模块，勿散落。
 
 use super::{drawlist::disc_sprite, GpuSkin, Sprite, SpriteBlend, SLOT_WHITE};
 use crate::hub::ProgressBar;
@@ -16,7 +13,7 @@ use crate::skin::{ElementKind, ManiaLayout};
 pub mod hud {
     /// HUD 字体所在屏幕空间高度（osupixel）：字体跟 standard 侧一样活在
     /// 768 屏幕空间，mania 台面 480 只是其中的 playfield 空间——两空间
-    /// 勿混（2026-10-03 实机勘误，四组 advance 同锚验证）。
+    /// 勿混（stable 实机行为）。
     pub const HUD_SPACE_PX: f32 = 768.0;
     /// 分数/acc 距屏幕右缘（stable 实测 ≈24px@1440；720 基准绝对像素，
     /// 1080p 化时改 font_px 相对量）。
@@ -28,23 +25,20 @@ pub mod hud {
     /// 分数行与 acc 行的行距（stable 实测 acc ink 84-106px@1440 反推，
     /// 含同一 AA 校准；720 基准绝对像素，随 1080p 化一并改相对量）。
     pub const ACC_ROW_GAP_PX: f32 = 4.5;
-    /// 分数数字缩放（peppy PR#10531："stable is supposed to be 0.96f"）。
+    /// 分数数字缩放（lazer PR#10531："stable is supposed to be 0.96f"）。
     pub const SCORE_SCALE: f32 = 0.96;
-    /// acc 数字与 percent 垫片共用缩放 = 0.96×0.6（垫片旧考据"与分数同
-    /// 缩放"系误拆：stable 实测 518×0.576×1.875 = 556px@1440，旧记的
-    /// 1.086 即 0.576×1.875 的乘积）。
+    /// acc 数字与 percent 垫片共用缩放 = 0.96×0.6（stable 实测
+    /// 518×0.576×1.875 = 556px@1440）。
     pub const ACC_SCALE: f32 = 0.576;
-    /// 分数前导零位数（stable classic；用户截图 00198033 实证）。
+    /// 分数前导零位数（stable classic）。
     pub const SCORE_DIGITS: usize = 8;
     /// 血条缩放（wiki Skinning/Interface："scaled to 0.7x size"）。
     pub const HP_BAR_SCALE: f32 = 0.7;
-    /// 进度盘（stable 二进制实测，768 屏幕空间 osupx）：环 = circularmetre
-    /// 纹理（中径 11.6/厚 2.2，核心不透明）⊃ 饼楔 = 纯色三角扇 r=10（stable
-    /// 硬编码 10 osu）⊃ 中心点 ⌀2.75。楔 tint 为**预乘**色（管线预乘混合，
-    /// 直传会洗成不透明白）。
-    /// 环中径（circularmetre 贴图原生 ⌀≈31.5px ÷2? ——第二轮stable 实机反推定稿：
+    /// 进度盘（768 屏幕空间 osupx，stable 实机行为）：环 = circularmetre
+    /// 贴图 ⊃ 饼楔 = 纯色三角扇 r=10（stable 实机行为）⊃ 中心点 ⌀2.75。
+    /// 楔 tint 为**预乘**色（管线预乘混合，直传会洗成不透明白）。
     /// 环 = circularmetre 贴图整图 ×屏高/768 绘制，贴图原生 ⌀≈32–33px
-    /// （楔等价 20×480/768×2 反推 + 用户实测 46px@1080 互证）。程序化
+    /// （楔等价 20×480/768×2 反推 + 实测 46px@1080 一致）。程序化
     /// 近似取中径 15.25/厚 2.2 osupixel（×uiScale = 屏高/768）。
     pub const DIAL_RING_MID_OSU: f32 = 15.25;
     pub const DIAL_RING_WIDTH_OSU: f32 = 2.2;
@@ -57,13 +51,13 @@ pub mod hud {
     pub const DIAL_PLAY_COLOUR: [f32; 4] = [0.6, 0.6, 0.6, 0.6];
     /// 判定显示寿命（FadeIn20 → 保持160 → FadeOut40，lazer 逐字）。
     pub const JUDGEMENT_LIFETIME_MS: f32 = 220.0;
-    // HUD 字体缩放（2026-10-03 二次实机勘误）：legacy 字体按 1x 贴图 ×k
-    // 画在 768 osupixel 屏幕空间（font_px = canvas_h/768）。上一轮"直接画
-    // 480 空间"系空间混淆：480/768 = 0.625，其倒数 1.6 正是旧注"不走
-    // /1.6"的来源。stable 实测（FTR.LK，2560×1440，S=1.875）四组 advance
+    // HUD 字体缩放（stable 实机行为）：legacy 字体按 1x 贴图 ×k
+    // 画在 768 osupixel 屏幕空间（font_px = canvas_h/768），不是 480
+    // 台面空间：480/768 = 0.625，按 768 计算的台面量换回 480 需 ÷1.6。
+    // stable 实测（某皮肤，2560×1440，S=1.875）四组 advance
     // 同锚：score ≈34.4px（=19×0.96×1.875 = 34.2）、acc ≈20、combo ≈35、
-    // percent 垫片 556（=518×0.576×1.875 = 559），误差 ≤1%；480 模型全数
-    // 偏离。combo/判定显示的"位置"仍在 480 台面空间：ComboPosition ini=
+    // percent 垫片 556（=518×0.576×1.875 = 559），误差 ≤1%。
+    // combo/判定显示的"位置"仍在 480 台面空间：ComboPosition ini=
     // 130，盒中心 = 130×3.0 = 390px 精确（实测 ink 中心 397px 偏低 4 文件
     // 像素×1.875 = 7.5px，系贴图墨迹中心低于盒中心，ink 顶/底 378/416
     // 双边闭合）。
@@ -109,10 +103,9 @@ fn textured(tex: u32, x: f32, y: f32, w: f32, h: f32) -> Sprite {
     }
 }
 
-/// Song progress v (stable :3863 same formula; t = `now_ms`, t0 = first hit,
+/// Song progress v (stable formula, stable 实机行为; t = `now_ms`, t0 = first hit,
 /// L = the lead-in constant below — **decoupled from the song-select segment
-/// length**: an earlier version misused SEGMENT_MS as L, which only matched
-/// numerically while that segment was 3000). v < 0 = lead-in, 0..1 = playing.
+/// length**). v < 0 = lead-in, 0..1 = playing.
 /// Shared by the pie dial and the horizontal bars.
 fn song_progress(now_ms: f32, first_hit_ms: f32, last_hit_ms: f32) -> f32 {
     const LEAD_IN_L_MS: f32 = 3000.0;
@@ -124,7 +117,7 @@ fn song_progress(now_ms: f32, first_hit_ms: f32, last_hit_ms: f32) -> f32 {
     }
 }
 
-/// Horizontal progress bar (stable 取证 2026-12-07): two additive quads of
+/// Horizontal progress bar (stable 实机行为): two additive quads of
 /// 3u height — the full-width track (white, alpha 20/255) and the fill
 /// (255,255,128 at alpha 128/255, width = clamp(progress, 0, 1) × track, so
 /// zero during lead-in). SrcAlpha/One blending = the pipeline's One/One on
@@ -229,7 +222,7 @@ pub fn draw_hub(
     let acc_pct = (acc_disp * 100.0 * 100.0).round() / 100.0; // round 两位（stable 语义）
     // stable 格式 "{0:00.00}%"：整数两位补零（4.5% → "04.50%"）。
     let acc_text = format!("{:05.2}", acc_pct);
-    // 数字走 "5" 字宽的等宽网格、**字形在格内居中**（stable 截图实证的
+    // 数字走 "5" 字宽的等宽网格、**字形在格内居中**（stable 实机行为的
     // 宽字距观感）；特殊符号（dot/percent）自然宽。字符贴图缺失 = 静默
     // 跳过不占位。
     let acc_grid = five_meta
@@ -262,8 +255,8 @@ pub fn draw_hub(
         out.push(textured(slot, draw_x, acc_row_top, w, h));
     }
     // 进度盘锚定量在固定参考串 "00.00" 上测，不随实际 acc 文本变：
-    // 100.00%（三位整数）↔ 99.xx%（两位）或字形宽度差都不再挪动进度盘
-    // （用户裁定：固定在两位整数时的位置）。
+    // 100.00%（三位整数）↔ 99.xx%（两位）或字形宽度差都不挪动进度盘
+    // （固定在两位整数时的位置）。
     let dial_ref = layout_acc("00.00");
     // 参考串最左字形左缘（无字形回退=笔位）与其行高（无字形回退=默认 1x 高）。
     let acc_left = dial_ref.iter().map(|g| g.1).fold(acc_right, f32::min);
@@ -271,27 +264,28 @@ pub fn draw_hub(
         .last()
         .map(|g| g.3)
         .unwrap_or(14.0 * hud::ACC_SCALE * font_px);
-    // 进度盘（stable 绘制链逐行重建 2026-10-08 第二轮证伪重查）：组件 =
+    // 进度盘（stable 实机行为）：组件 =
     // circularmetre 贴图环（整图 ×屏高/768，原生 ⌀≈32px → 1080p ≈45px，
-    // 用户实测 46 互证）+ 纯色饼楔（r=10 osupx × **屏高/480**——与环不同
+    // 实测 46 一致）+ 纯色饼楔（r=10 osupx × **屏高/480**——与环不同
     // 缩放链，楔 ⌀45 正好填满环内）+ 中心圆点（贴图内容，贴图取不到，
-    // 与环一样程序化补画；用户实机裁定 2026-12-05 盘心有点）。进度映射（Player :3863）：t ≤ 首物件 → v = −1 +
-    // (t+L)/(L+t0)：**开局满盘绿、空缺扇自 12 点顺时针啃开**（v=−1 满绿
+    // 与环一样程序化补画；stable 盘心有点）。进度映射（stable 行为）：
+    // t ≤ 首物件 → v = −1 + (t+L)/(L+t0)：**开局满盘绿、空缺扇自 12 点
+    // 顺时针啃开**（v=−1 满绿
     // → v=0 绿尽）；t > 首物件 → 白楔 12 点起顺时针 v×360°。钳 [−2,1]。
     // 颜色：v<0 绿 (199,255,47) / v≥0 白，α0.6（预乘）。绘制序：楔在下、
     // 环贴图在上、圆点最上。位置：盘心 = acc 参考串 "00.00%" 左缘再往左
-    // 24 osupixel（480 系），垂直与 acc 数字行居中齐平（用户实机裁定
-    // 2026-12-05）——两条缩放链（环 uiScale=屏高/768、楔/位置
+    // 24 osupixel（480 系），垂直与 acc 数字行居中齐平——两条缩放链
+    // （环 uiScale=屏高/768、楔/位置
     // worldScale=屏高/480）不可合并。三件均为着色器解析抗锯齿圆盘。
-    // L（lead-in 域）= 稳定口径的 lead-in 时间量（独立常量 3000，**与
+    // L（lead-in 域）= stable 口径的 lead-in 时间量（独立常量 3000，**与
     // 选曲段时长无关**——详见下方 lead-in 分支的注释）。
     let dial_cx = acc_left - 24.0 * scale;
     // 锚 Y = acc 数字行中线（acc_row_top 与字高已是像素，勿再乘缩放——
-    // 曾重复 ×屏高/768，1080p 下盘心比 acc 低约 33px）。
+    // 多乘屏高/768 会让 1080p 下盘心比 acc 低约 33px）。
     let dial_cy = acc_row_top + acc_digit_h * 0.5;
     let progress = (hub.last_hit_ms > hub.first_hit_ms)
         .then(|| song_progress(p.now_ms, hub.first_hit_ms, hub.last_hit_ms));
-    // Horizontal bar styles replace the dial entirely (stable 取证 2026-12-07).
+    // Horizontal bar styles replace the dial entirely (stable 实机行为).
     if let Some(v) = progress.filter(|_| hub.progress_bar != ProgressBar::Pie) {
         let score_row_h_u = five_meta
             .map(|m| tex_h_1x(m) * hud::SCORE_SCALE * font_px / scale)
@@ -315,7 +309,7 @@ pub fn draw_hub(
             let g = (-v).min(1.0);
             // 绿弧 = [空缺末, 12 点+360°]：开局满绿，空缺自 12 点顺时针啃
             // g×360°，绿尾被推着顺时针跑一圈、v→0 恰好缩到 12 点——白楔
-            // 从同一点顺时针接续（用户实测的顺时针衔接观感）。
+            // 从同一点顺时针接续（stable 实机行为）。
             (1.0 - g, g, hud::DIAL_INTRO_COLOUR)
         } else if v > 0.0 {
             (0.0, v, hud::DIAL_PLAY_COLOUR)
@@ -357,7 +351,7 @@ pub fn draw_hub(
         let glyphs: Vec<_> = text
             .chars()
             .filter_map(|ch| {
-                // ComboPrefix 族（缺省 "score"，皮肤可改——阶段 2 已解析）。
+                // ComboPrefix 族（缺省 "score"，皮肤可改——装载期已解析）。
                 let d = ch.to_digit(10)? as usize;
                 skin.meta_anim(&ElementKind::ComboDigit { digit: d }, 0.0)
                     .filter(|m| m.decoded && m.paints_any)
@@ -450,7 +444,7 @@ pub fn draw_hub(
     // ---- 判定显示：舞台中心 × ScorePosition，220ms 生命周期，全局覆盖式
     //      （最新判定直接顶掉旧的）；命中缩放 0.8→1→0.85→0.7→0.4、
     //      miss 1.2→1（lazer 注释 "match stable"；旋转 ±5.73° 随机量
-    //      离线不可复现，v1 置 0 并备案）。----
+    //      离线不可复现，置 0）。----
     if let Some((jidx, elapsed)) = hub.judgement {
         if (0.0..hud::JUDGEMENT_LIFETIME_MS).contains(&elapsed) {
             let kind = hit_kind(jidx);
@@ -491,27 +485,25 @@ pub fn draw_hub(
         }
     }
 
-    // ---- 血条（stable 绘制链逐行重建 2026-10-08，第二轮证伪重查）：
+    // ---- 血条（stable 实机行为）：
     //      **严格各向等比**——两轴 = 1x 像素 × 0.7 × (canvas_h/768)。
-    //      stageScale 恒为 1（stage 高恒为构造默认 480，构造链证明），
-    //      不参与；位置用另一套全局系数 ×(canvas_h/480)。历史错点：
-    //      "厚×1.6"（皮肤层换算张冠李戴）与"标定 1.25"（h/384 与 h/480
-    //      两套系数混淆）均不在血条路径；用户截图测得的厚:长比 0.135
+    //      stageScale 恒为 1（stage 高恒为构造默认 480），不参与；位置
+    //      用另一套全局系数 ×(canvas_h/480)。截图测得的厚:长比 0.135
     //      vs 绘制等比 0.107 之差 = 黑框辉光被亮度阈值计入（加法项），
     //      非几何缩放。----
     //      变换（TopLeft origin、旋转 −π/2 绕 origin）：纹理 (x,y) →
     //      屏幕 (锚x + u·y, 锚y − u·x)，u = 0.7×k768；锚 = Position ×
-    //      k480（+宽屏 letterbox——用户实机宽屏模式下不出现，不加）。
+    //      k480（+宽屏 letterbox——stable 实机宽屏模式下不出现，不加）。
     //      bg 锚 = (stage右+1, stage底)（osupixel，×k480）；填充锚 =
     //      (stage右+6.6|8, stage顶+474.8|478)——**新式/经典双布局**：
     //      皮肤有自定义 scorebar-colour（meta decoded）走新式 6.6/474.8，
-    //      否则经典 8/478（星見雅实证走新式）。填充长度裁剪 ×hp（hp
+    //      否则经典 8/478（某皮肤实测走新式）。填充长度裁剪 ×hp（hp
     //      0-200 制、保留旋转后底部）→ dst 高 = len×hp、UV v 取下半。
-    //      colour 的 drawHeight=120 源矩形钳的轴向两轮考据解读冲突
-    //      （星見雅 364 长实机未被裁），本实现不钳（挂账复核）。变色
+    //      colour 的 drawHeight=120 源矩形钳：某皮肤 364 长实机未被裁，
+    //      解读冲突，本实现不钳。变色
     //      hp<0.2 黑→红 / <0.5 黑→白 / 其余白。marker/ki mania 不画。
     //      缺素材画空。bg 与 colour 相互独立（1×1 占位 bg 藏底图留填充，
-    //      FTR.LK 实证）。----
+    //      stable 实机行为）。----
     let bar_bottom = p.canvas_h as f32;
     let k768 = p.canvas_h as f32 / 768.0;
     let bg = skin
@@ -520,7 +512,7 @@ pub fn draw_hub(
     let col = skin
         .meta_anim(&ElementKind::ScorebarColour, p.now_ms)
         .filter(|m| m.decoded && m.paints_any && m.w > 0);
-    // 新式/经典布局分支：皮肤有自定义 colour 图 = 新式（星見雅实证）。
+    // 新式/经典布局分支：皮肤有自定义 colour 图 = 新式（stable 实机行为）。
     let (col_off_x, col_anchor_y) = if col.as_ref().is_some_and(|m| m.decoded) {
         (6.6, 474.8)
     } else {

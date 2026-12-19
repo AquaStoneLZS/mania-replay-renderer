@@ -1,4 +1,4 @@
-//! `.osr` replay parsing — B3.
+//! `.osr` replay parsing.
 //!
 //! Port of Wieku/rplpa `replay.go` (Go, MIT), with stable-mania quirks
 //! cross-checked against YAVSRG prelude `Data/OsuClientInterop/Replays.fs`
@@ -15,11 +15,11 @@
 //! osu! string: single 0x00 byte = empty; otherwise 0x0b + ULEB128 byte
 //! length + UTF-8 payload.
 //!
-//! Mania quirk (verified against the fixtures; prelude reads it the same
+//! Mania quirk (prelude reads it the same
 //! way): inside the frame list the pressed-column bitmask lives in the **x**
 //! field, the cursor-Y noise keeps floating in y, buttons stay 0, and the
 //! list ends with a `-12345|0|0|<rng seed>` marker frame. Frames are kept
-//! raw here; interpretation belongs to the judgement layer (B5).
+//! raw here; interpretation belongs to the judgement layer.
 
 use std::fmt;
 
@@ -201,8 +201,7 @@ fn lzma_compress(data: &[u8]) -> Result<Vec<u8>, ParseError> {
 ///
 /// rplpa parses every field as float; we keep `w`/`z` as i32 because osu
 /// snaps inputs to integer milliseconds and stable writes both as integers
-/// (verified against the fixtures; a fractional delta fails loudly instead
-/// of being silently truncated).
+/// (a fractional delta fails loudly instead of being silently truncated).
 fn parse_frames(blob: &[u8]) -> Result<Vec<Frame>, ParseError> {
     let text = lzma_decompress(blob)?;
     let text = String::from_utf8(text)
@@ -332,7 +331,7 @@ impl Replay {
 
     /// Random (RD): the legacy mask bit, or "RD" in lazer's score info.
     /// Not supported — the shuffled columns are not reproduced, so the
-    /// judgements would be wrong (release 1 plan, option C).
+    /// judgements would be wrong.
     pub fn is_random(&self) -> bool {
         if self.mods & crate::mods::bits::RANDOM != 0 {
             return true;

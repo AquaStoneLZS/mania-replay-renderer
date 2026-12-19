@@ -165,7 +165,7 @@ pub struct RenderSession {
     last_now_rel: f32,
     /// hub 数据层（ScoreV1/combo/acc/HP）；预计算于载入、逐帧喂事件。
     hub: crate::hub::HubCalculator,
-    /// 计分体系（批次四 F3）：V1 默认；切换重建判定层 + hub（换规则重判）。
+    /// 计分体系：V1 默认；切换重建判定层 + hub（换规则重判）。
     score_mode: crate::hub::ScoreMode,
     /// 回放 mod（Auto 会话为空）：计分倍率随计分体系重算时要用。
     mods: crate::mods::ReplayMods,
@@ -187,7 +187,7 @@ pub struct RenderSession {
     mod_icons: Vec<crate::gpu::mod_icons::ModIconSlot>,
     watching_replay: bool,
     results_curve: Option<crate::gpu::results_draw::HpCurve>,
-    /// 选曲场景（工 B）：系统字体（BG/标题同源字节图）+ 前端注入的组数据。
+    /// 选曲场景：系统字体（BG/标题同源字节图）+ 前端注入的组数据。
     ss_font: Option<crate::text::SceneFont>,
     ss_data: Option<crate::gpu::songselect_draw::SsData>,
     /// Red lines (song ms, beat length) for the song-select beat pulse.
@@ -225,18 +225,18 @@ pub struct RenderSession {
     /// JS reads it through framePtr/frameLen as a direct memory view.
     #[cfg(target_arch = "wasm32")]
     pub(crate) out: Vec<u8>,
-    /// GPU spike (PLAN D11): the skin's texture table for the draw-list
+    /// GPU path (PLAN D11): the skin's texture table for the draw-list
     /// builder (metadata + upload bytes).
     gpu_skin: crate::gpu::GpuSkin,
-    /// GPU spike: the current frame's sprite list (built by
+    /// GPU path: the current frame's sprite list (built by
     /// framePrepareGpu, drawn by gpuDraw).
     gpu_draw_list: Vec<crate::gpu::Sprite>,
     select_overlay: Vec<crate::gpu::Sprite>,
-    /// Black-canvas bisection: the active render tier (0 static-only /
+    /// The active render tier (0 static-only /
     /// 1 +white receptors / 2 +tap+receptor textures / 3 full). The JS
     /// host cycles it with G; the draw-list build filters by it.
     gpu_tier: u32,
-    /// The lazer gameplay scene (PLAN D14, L3).
+    /// The lazer gameplay scene (PLAN D14).
     lazer: LazerState,
 }
 
@@ -304,7 +304,7 @@ impl RenderSession {
         date_text: &str,
     ) -> Result<Self, String> {
         // 大小写不敏感兜底别名：native 按候选名发货，此处置小写键——
-        // 大写/混合命名皮肤的整族 miss（实机 bug 1）不再发生。
+        // 大写/混合命名皮肤的整族 miss 由小写键兜住。
         let lower: HashMap<String, Vec<u8>> = images
             .iter()
             .map(|(k, v)| (k.to_lowercase(), v.clone()))
@@ -537,7 +537,7 @@ impl RenderSession {
         let (first_hit_ms, last_hit_ms) = playable_bounds(&notes);
         let now_offset_ms = first_hit_ms;
 
-        // hub 预计算（auto）：mod 域接入前的 v1 = NM 倍率。
+        // hub 预计算（auto）：无回放 mod，V1 取 NM 倍率。
         let hub_params = crate::hub::HubParams::precompute(
             &judge, &notes, rate, &key_events, chart.hp_drain as f64, 1.0,
         );
@@ -665,7 +665,7 @@ impl RenderSession {
         }
     }
 
-    /// 选曲场景数据注入（工 B）：JS 在构造后调用；解析 payload 的
+    /// 选曲场景数据注入：JS 在构造后调用；解析 payload 的
     /// songselect 字段、栅格化榜单/难度行文本进动态纹理表（selected
     /// 已由 payload 按 md5 标好）。缺字体 → 整个场景文本缺席（与皮肤
     /// 缺元素同降级）。
@@ -673,7 +673,7 @@ impl RenderSession {
         let Ok(data) = serde_json::from_str::<crate::gpu::songselect_draw::SsData>(json) else {
             return Err("songselect: invalid scene payload".into());
         };
-        // 用户裁定 2026-12-07：偏离 stable，游玩内榜排除正在播放的回放
+        // 偏离 stable：游玩内榜排除正在播放的回放
         // (song-select rows keep it).
         let play_board = board::without_current(&data.scores);
         self.ss_data = Some(crate::gpu::songselect_draw::SsData { pulse: self.ss_pulse, play_board, ..data });
@@ -684,7 +684,7 @@ impl RenderSession {
         let data = self.ss_data.as_ref().unwrap();
         let gpu_skin = &mut self.gpu_skin;
         use crate::text::TextStyle;
-        // 榜单行（stable 取证 2026-11-21）：名字 16 号带投影；zh-CHS 分数行
+        // 榜单行（stable 实机行为）：名字 16 号带投影；zh-CHS 分数行
         // "得分：…　(…x)" 12 号带投影；右侧 "mod 准确率 分差" 10 号带描边，
         // 在 100 宽框里逐词一行、右对齐；新成绩时间 10 号带描边。名次数字
         // 建出时透明（只在悬停时出现），不栅格化。
@@ -945,10 +945,8 @@ impl RenderSession {
         loaded
     }
 
-    /// Shared per-frame prefix of both pipelines (verbatim from the old
-    /// frame_prepare): judgement advance, the visible-row state sets, the
-    /// pressed bitmask, and the frame params. Code motion only — zero
-    /// behaviour change.
+    /// Shared per-frame prefix of both pipelines: judgement advance, the
+    /// visible-row state sets, the pressed bitmask, and the frame params.
     fn advance(&mut self, now_ms: f32) -> FrameParams {
         self.advance_rows(now_ms, None)
     }
@@ -1006,7 +1004,7 @@ impl RenderSession {
             &mut self.sets_missed,
         );
         // Binary search the last key event at/below now (events are
-        // time-sorted) — the old linear walk re-scanned the whole replay
+        // time-sorted); a linear walk would rescan the whole replay
         // history every frame.
         let idx = self
             .key_events
@@ -1170,7 +1168,7 @@ impl RenderSession {
         );
     }
 
-    /// GPU spike: per-frame COLLECT half of the GPU pipeline — judgement
+    /// Per-frame COLLECT half of the GPU pipeline — judgement
     /// advance (shared with the CPU path) + draw-list generation. No CPU
     /// rastering happens here; JS times this call as the "collect" HUD
     /// segment, then calls [`Self::gpu_draw`] (the "gpu" segment).
@@ -1190,12 +1188,11 @@ impl RenderSession {
                 gpu_draw_list,
                 ..
             } = self;
-            // 尾奏（§8 v5，三源交叉定稿）：命中后 200ms 正常（判定字自然
-            // 停留）→ [200,500] 整帧（含 HUD、含旧压暗）300ms 交叉淡出，
-            // 揭示**全亮**谱面 BG（亮 BG 打底 + 旧帧 alpha 淡出——底下不
-            // 透明，品红安全）→ 呼吸拍至段尾（段尾 = 末 note 离开画面 +1s，
-            // 用户裁定 2026-11-19，取代 stable 触发常数"末物件+3000"）。
-            // v4 的"瞬间全隐"用户否（太生硬）。
+            // 尾奏：命中后 200ms 正常（判定字自然停留）→ [200,500] 整帧
+            // （含 HUD、含旧压暗）300ms 交叉淡出，揭示全亮谱面 BG（亮 BG
+            // 打底 + 旧帧 alpha 淡出——底下不透明，品红安全）→ 呼吸拍至
+            // 段尾（段尾 = 末 note 离开画面 +1s；偏离 stable 触发常数
+            // "末物件+3000"，刻意选择）。
             let tail_fade_start = tail_fade_end - crate::gpu::results_draw::c::TAIL_FADE_MS;
             if now_ms > tail_fade_end {
                 // 呼吸拍：hub 全隐，只留全亮谱面 BG。
@@ -1371,7 +1368,7 @@ impl RenderSession {
         self.duration_ms()
     }
 
-    /// lazer's push to its results screen (L4.4), when the session shows
+    /// lazer's push to its results screen, when the session shows
     /// them: `Player.progressToResults` waits `RESULTS_DISPLAY_DELAY` after
     /// the score completes, then the score's preparation (started by that
     /// first run, done well within the 50 ms repeat) holds it one repeat.
@@ -1423,8 +1420,8 @@ impl RenderSession {
     }
 
     fn select_static_layer(&mut self) {
-        // 静态层仅为 gpuDraw 的存在性检查（场景帧不引用它）。P2-5 解耦：
-        // 不再 advance(0.0)（每帧重放判定前缀纯属浪费）——静态层键只看
+        // 静态层仅为 gpuDraw 的存在性检查（场景帧不引用它），不做
+        // advance（每帧重放判定前缀纯属浪费）——静态层键只看
         // canvas 尺寸/亮度/stage 布局（ensure_static_layer）。stage 参数
         // 必须与游玩帧一致：键是实现细节，参数失配会让每次进出场景段
         // 都白重建一轮静态层。尺寸 1920×1080 与 advance/VIEWPORT 的
@@ -1484,7 +1481,7 @@ impl RenderSession {
 
     pub fn opening_cues(&self, include_select: bool) -> Vec<crate::intro::Cue> {
         let start = f64::from(self.play_start_ms);
-        // L4.4 owns the lazer select confirmation sample.
+        // Entering play plays the select confirmation sample.
         let confirmation = crate::intro::Cue {
             sample: "menuhit", time_ms: start, fallback_count: false, lazer: false,
         };
@@ -1575,7 +1572,7 @@ impl RenderSession {
     }
 
 
-    /// 结算场景帧（工 A）：终局判定推进 + 场景 draw list。
+    /// 结算场景帧：终局判定推进 + 场景 draw list。
     fn render_results_frame(&mut self, t_rel: f32) {
         let params = self.advance(self.duration_ms); // 判定/hub 推到终局
         self.results_curve
@@ -1630,7 +1627,7 @@ impl RenderSession {
         self.renderer.static_layer_rgba(&params);
     }
 
-    /// Black-canvas bisection: switch the GPU draw-list tier (0..=3,
+    /// Switch the GPU draw-list tier (0..=3,
     /// clamped). Takes effect on the next framePrepareGpu; the JS host
     /// re-renders immediately after calling this.
     #[cfg(target_arch = "wasm32")]
@@ -1939,7 +1936,7 @@ impl RenderSession {
             scene.draw_replay(
                 &mut lazer.quads, crate::gpu::SLOT_WHITE, lazer.hud_canvas, clock.real(f64::from(now_ms)), lowest_top, hud_alpha,
             );
-            // The PlayerLoader under the entering player (L4.2); without
+            // The PlayerLoader under the entering player; without
             // one, song select's fade over the start of gameplay.
             let real = clock.real(f64::from(now_ms));
             scene.draw_loader_exit(&mut lazer.quads, crate::gpu::SLOT_WHITE, lazer.hud_canvas, real, under);
@@ -1966,7 +1963,7 @@ impl RenderSession {
         self.renderer.static_layer_rgba(&params);
     }
 
-    /// lazer's song select (L4.1); `now_ms` runs up to 0 at play start.
+    /// lazer's song select; `now_ms` runs up to 0 at play start.
     fn render_lazer_select_frame(&mut self, now_ms: f32) {
         let rate = f64::from(self.rate);
         let t = crate::lazer_play::select::timeline::real(f64::from(now_ms) + f64::from(self.intro_ms()), rate);
@@ -1990,7 +1987,7 @@ impl RenderSession {
         self.select_static_layer();
     }
 
-    /// lazer's results screen (L4.3); `ms` is chart ms since the push.
+    /// lazer's results screen; `ms` is chart ms since the push.
     fn render_lazer_results_frame(&mut self, ms: f32) {
         let rate = f64::from(self.rate);
         let r = f64::from(ms) / rate;
@@ -2106,7 +2103,7 @@ impl RenderSession {
 
     pub fn rate(&self) -> f32 { self.rate }
 
-    /// The lazer scene's gameplay samples (L3.5): what each hit and
+    /// The lazer scene's gameplay samples: what each hit and
     /// press plays, and Nightcore's beat, with lazer's mixer gains
     /// relative to the music. Empty outside lazer mode.
     pub fn gameplay_audio(&self) -> crate::lazer_play::samples::GameplayAudio {
@@ -2222,7 +2219,7 @@ impl RenderSession {
         }
     }
 
-    /// lazer's UI samples (L4.4) on the chart clock: song select's from
+    /// lazer's UI samples on the chart clock: song select's from
     /// its opening, the results screen's from the push. Judges the whole
     /// replay for the results' rank.
     pub fn ui_audio(&mut self) -> Vec<crate::lazer_play::samples::AudioCue> {
@@ -2356,7 +2353,7 @@ impl RenderSession {
 /// Skin sample names of `NightcoreSample`, in its order.
 const STABLE_NIGHTCORE_SOUNDS: [&str; 4] = ["nightcore-hat", "nightcore-clap", "nightcore-kick", "nightcore-finish"];
 
-/// 结算场景资产装配（工 A，两构造器共用）：BG 进动态纹理槽，标题块三行
+/// 结算场景资产装配（两构造器共用）：BG 进动态纹理槽，标题块三行
 /// 用系统字体（native 侧经字节图注入，见 lib.rs）栅格化为动态纹理。
 /// 缺字体/缺 BG → 对应元素缺席（与皮肤缺元素同一降级策略）。
 fn setup_scene_assets(
@@ -2392,7 +2389,7 @@ fn setup_scene_assets(
     }
     add_select_art(gpu_skin);
     let font = crate::text::SceneFont::from_images(images)?;
-    // 结算标题三行（stable 取证 2026-11-21）：22 / 16 / 16 号，无投影。
+    // 结算标题三行（stable 实机行为）：22 / 16 / 16 号，无投影。
     let lines = [
         format!("{artist} - {title} [{version}]"),
         format!("Beatmap by {creator}"),
@@ -2404,8 +2401,8 @@ fn setup_scene_assets(
     }
     // 选曲信息栏前四行（stable zh-CHS 版式：全角冒号、字段间全角空格；
     // BPM 区间与主 BPM、长度取末物件时刻、千分位）。
-    // 长度 = 末物件时刻（stable 的 total length 与它吻合：Dan 包 423.879s
-    // → "07:03"；含 3s 尾垫或首物件偏移都会多算）。
+    // 长度 = 末物件时刻（与 stable 的 total length 一致，抽查谱面吻合；
+    // 含 3s 尾垫或首物件偏移都会多算）。
     let length_s = (length_ms.max(0.0) / 1000.0) as u64;
     let minutes = length_s / 60;
     let seconds = length_s % 60;
@@ -2429,9 +2426,6 @@ fn setup_scene_assets(
     Some(font)
 }
 
-/// 选曲场景的基线锚文字纹理（`SceneFont::rasterize_line`；字号为 x768
-/// 单位，画布恒 1080p）。
-/// en-US 千分位（stable 榜单数字统一用 en-US 格式）。
 /// Uninherited timing points as (time, beat length), in chart order.
 fn red_lines(chart: &Beatmap) -> Vec<(f64, f64)> {
     chart.timing_points.iter().filter_map(|tp| match tp {
@@ -2447,6 +2441,7 @@ fn beat_at(red_lines: &[(f64, f64)], ms: f64) -> Option<(f64, f64)> {
     (beat.is_finite() && beat > 0.0).then(|| (beat, (ms - start).rem_euclid(beat) / beat))
 }
 
+/// en-US 千分位（stable 榜单数字统一用 en-US 格式）。
 pub(crate) fn group_thousands(value: i64) -> String {
     let digits = value.unsigned_abs().to_string();
     let mut out = String::new();
@@ -2476,6 +2471,8 @@ fn add_text(
     }
 }
 
+/// 选曲场景的基线锚文字纹理（`SceneFont::rasterize_line`；字号为 x768
+/// 单位，画布恒 1080p）。
 fn add_scene_line(
     gpu_skin: &mut crate::gpu::GpuSkin,
     font: &crate::text::SceneFont,

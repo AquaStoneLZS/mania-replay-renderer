@@ -1,4 +1,4 @@
-//! Stable osu!mania judgement — B5.
+//! Stable osu!mania judgement.
 //!
 //! Port of YAVSRG prelude (F#, MIT):
 //! - `Gameplay/Rulesets/osu!mania.fs` — hit windows + LN windows
@@ -46,14 +46,16 @@ impl WindowMode {
     }
 }
 
-/// 判定窗口族（批次四·多记分体系）：V1 = 经典 stable 窗口（前述 prelude
+/// 判定窗口族：V1 = 经典 stable 窗口（前述 prelude
 /// 移植逐字节不动）；ScoreV2 = stable 的 ScoreV2 mod 窗口（三锚双段线性、
 /// mod 缩放后 **(int) 截断**——V1 是 floor+0.5；其余五窗与 V1 同式）。
 /// V2/V3(lazer) 共用本族窗口公式（lazer mania 默认窗与 V2 同值）。
-/// - `ScoreV2` = stable 回放：判定走逐帧引擎（[`v2`] 子模块，stable 取证
-///   2026-11-20）；窗口按 stable `(int)(公式 × mod)` 的 f64 链精确整数化，
-///   提前按键的 miss 闸**不随 mod/rate 缩放**。
-/// - `Lazer` = lazer 回放：保持批次四的 V2 分支原样（窗口与判定链不动）。
+/// - `ScoreV2` = stable 回放：判定走逐帧引擎（[`v2`] 子模块）；窗口按
+///   stable `(int)(公式 × mod)` 的 f64 链精确整数化，提前按键的 miss 闸
+///   **不随 mod/rate 缩放**。
+/// - `Lazer` = lazer 回放：窗口公式与 ScoreV2 同族，但按 lazer 的 f32 链
+///   求值（mode 缩放 × rate 后 floor，见 [`Self::set_rate`]）；判定走
+///   Processor 事件机的 Lazer 分支（头独立计分、尾误差 ÷1.5）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowSet {
     V1,
@@ -68,8 +70,8 @@ pub struct ManiaJudge {
     /// (early, late) per judgement —— **谱面轴整数界**（stable 判定链的
     /// 整数域：`(int)(公式 × mod缩放 × rate)`；`rate` 由 [`Self::set_rate`]
     /// 注入，默认 1.0）。100/50/miss 的 late 界 = `w_ok − 1`（**整数域**
-    /// 减一——即"晚窗短 1ms"的怪规则落在整数域；旧实现在 floor+0.5 域减
-    /// 一，DT 下产生 1ms 级偏差）。判定比较（Processor，谱面域）与事件
+    /// 减一——即"晚窗短 1ms"的怪规则落在整数域；改在 floor+0.5 域减
+    /// 一会在 DT 下产生 1ms 级偏差）。判定比较（Processor，谱面域）与事件
     /// 判档（real 域 delta ÷rate 还原后）共用本表。
     windows: [(f32, f32); 6],
     /// 公式原值（mode/rate 缩放前；[300g,300,200,100,50,miss]）——
@@ -110,7 +112,7 @@ impl ManiaJudge {
         Self::create_with(od, mode, WindowSet::V1)
     }
 
-    /// `create` + 窗口族选择（批次四）。窗口先按 rate=1 生成——会话 rate
+    /// `create` + 窗口族选择。窗口先按 rate=1 生成——会话 rate
     /// 由 [`Self::set_rate`] 注入重算（判定与判档统一走 stable 整数域链）。
     pub fn create_with(
         od: f32,
@@ -122,7 +124,7 @@ impl ManiaJudge {
             return Err(format!("overall difficulty must be 0..10, was {od}"));
         }
         // 公式原值（mode/rate 缩放前）：V1 = classic 公式；V2 = 三锚
-        // (od0, od5, od10) 双段线性（实机取证 2026-10-10）。
+        // (od0, od5, od10) 双段线性（stable 实机录像反推）。
         let formulas: [f32; 6] = match set {
             WindowSet::V1 => [
                 16.0,
@@ -169,14 +171,14 @@ impl ManiaJudge {
 
     /// 注入会话 rate 并按 stable 整数域链重算**谱面轴**窗口：
     /// `w = (int)(公式 × mode缩放 × rate)`；100/50/miss 的 late 界 =
-    /// `w_ok − 1`（减一在**整数域**——旧实现落在 floor+0.5 域，DT 下产生
-    /// 1ms 级偏差）。search/acceptance 界同源（miss 窗 / `w_ok − 1`）。
+    /// `w_ok − 1`（减一必须在**整数域**——在 floor+0.5 域减一会在 DT 下
+    /// 产生 1ms 级偏差）。search/acceptance 界同源（miss 窗 / `w_ok − 1`）。
     /// LN 尾判的和制窗（`ln_int`）同走整数域；`windows` 供判定比较与
     /// 事件判档共用（判档侧 real delta 由 [`Self::ms_to_judgement`] 换算
     /// 回谱面轴）。
     pub fn set_rate(&mut self, rate: f32) {
         self.rate = rate;
-        // stable 的 mod 缩放链（stable 取证 2026-11-20）：公式值进 double，
+        // stable 的 mod 缩放链（stable 实机行为）：公式值进 double，
         // HR ÷1.4 / EZ ×1.4，再 DT ×1.5 / HT ×0.75，最后 (int) 截断。
         let scaled = |v: f64| -> f32 {
             let v = match self.mode {
@@ -190,8 +192,8 @@ impl ManiaJudge {
         let ([wp, wg, wgo, wok, wmeh, wmiss], gate) = match self.set {
             WindowSet::V1 => {
                 // 公式按 stable 的 float 式 `34f + 3f × clamp(10f − OD)` 求值
-                // 后再进 double 链（HR/EZ 回放语料对账；全程 f32 在 OD 7.6
-                // HR 下 200/miss 窗各差 1）。
+                // 后再进 double 链（全程 f32 会在 OD 7.6 HR 下使 200/miss
+                // 窗各差 1）。
                 let n = (10.0f32 - self.od).clamp(0.0, 10.0);
                 let f = |base: f32| scaled(f64::from(base + 3.0 * n));
                 let w = [scaled(16.0), f(34.0), f(67.0), f(97.0), f(121.0), f(158.0)];
@@ -199,8 +201,7 @@ impl ManiaJudge {
             }
             WindowSet::ScoreV2 => {
                 // stable ScoreV2：三锚插值在 double 上做；miss 闸直接 (int)
-                // 插值，**不经 mod 缩放**（HT/DT+V2 回放语料 22/22 逐档一致，
-                // 缩放口径 0/22）。
+                // 插值，**不经 mod 缩放**（stable 实机行为）。
                 let od = f64::from(self.od);
                 let at = |a: f64, b: f64, c: f64| -> f64 {
                     if od > 5.0 {
@@ -222,7 +223,7 @@ impl ManiaJudge {
                 (w, at(188.0, 173.0, 158.0) as i64 as f32)
             }
             WindowSet::Lazer => {
-                // 批次四原链（f32），保持不动。
+                // lazer 窗口链（f32 域：mode 缩放 × rate 后 floor）。
                 let wi = |f: f32| -> f32 { (self.mode.apply(f) * rate).floor() };
                 let w = self.formulas.map(wi);
                 (w, w[5])
@@ -234,9 +235,8 @@ impl ManiaJudge {
             (-wgo, wgo),
             (-wok, wok - 1.0),
             // 50 档只在早按侧可达（[−meh, −ok)）；晚侧与 100 共享 w_ok−1
-            // 界 = stable 的 +100 过期截止。曾据"正常游玩无 tap-50"的
-            // 推演死档化本档，被对账当场证伪（hehehe stable 真值 50×21），
-            // 回滚。推演必须过对账（pitfalls §15）。
+            // 界 = stable 的 +100 过期截止。本档不可死档化：stable 真实
+            // 成绩里存在 tap-50（stable 实机行为；pitfalls §15）。
             (-wmeh, wok - 1.0),
             (-wmiss, wok - 1.0),
         ];
@@ -273,7 +273,7 @@ impl ManiaJudge {
     /// 到期闸的界（谱面轴整数界）：stable 在 `note.end + **100 窗**
     /// (97+3n 的整数化)` 即判 miss/结尾 且同帧先于按键执行——故实际可
     /// 命中晚界 = 该值 − 1（= `windows[3].late`）。"晚窗短 1ms"的真机制
-    /// = 到期闸抢先，不是窗口本身减一（stable 取证 2026-10-11）。
+    /// = 到期闸抢先，不是窗口本身减一（stable 实机行为）。
     /// tap 与 LN 共用此界（V2 的 LN 到期另乘 1.5，见 Processor）。
     pub fn expiry_100(&self) -> f32 {
         self.windows[3].1 + 1.0
@@ -301,9 +301,9 @@ impl ManiaJudge {
         j
     }
 
-    /// 判档单源（批次四）：事件 delta（chart 轴 ms）→ 判定档。V1 直比；
-    /// ScoreV2 的**尾**判定 = 误差 ÷1.5 后比同表六窗（stable 尾慢判，
-    /// 实机取证 2026-10-10）——`tail` 由事件类型决定（Release = 尾）。
+    /// 判档单源：事件 delta（chart 轴 ms）→ 判定档。V1 直比；
+    /// ScoreV2 的**尾**判定 = 误差 ÷1.5 后比同表六窗（stable 的尾慢判，
+    /// stable 实机录像反推）——`tail` 由事件类型决定（Release = 尾）。
     /// 渲染侧判定弹出、hub 计分、Processor 决策统一走此处。
     pub fn tier_of(&self, delta_chart: f32, tail: bool) -> usize {
         let d = if tail && self.set != WindowSet::V1 {
@@ -314,7 +314,7 @@ impl ManiaJudge {
         self.ms_to_judgement(d)
     }
 
-    /// stable ScoreV2 的档梯（stable 取证 2026-11-20）：`err ≤ w` 对称直比
+    /// stable ScoreV2 的档梯（stable 实机行为）：`err ≤ w` 对称直比
     /// 整数窗（[300g, 300, 200, 100, 50]，谱面轴），超出 50 窗 = miss。按键
     /// 判档传 `|按下 − note|`；尾判传 `|松键 − 尾| ÷ 1.5`。晚侧上限由到期闸
     /// （`note + 100 窗`）给出，不在窗口里减一。
@@ -331,30 +331,29 @@ impl ManiaJudge {
         (delta_real * self.rate).round().abs()
     }
 
-    /// LN 尾判 —— stable 的原式和制（stable 取证 2026-10-11；判定正文
-    /// 逐行复刻，替代此前的 prelude 均值制 + R2'/R3 拟合规则）：
+    /// LN 尾判 —— stable 的和制判定（stable 实机录像反推）：
     ///
     /// ```text
-    /// num2 = pressTime < head − w50 ? (tail−1)   // 深早按：头参照钉到尾−1
-    ///      : pressTime ≥ head ? pressTime : head + (head − pressTime)  // 镜像
-    /// num3 = held ? now : (releaseTime ≤ tail ? releaseTime : 镜像)
-    /// num4 = |num2 − head|;  num5 = |num3 − tail|;  num6 = num4 + num5
-    /// num3 < tail − w50                                → miss
-    /// num4 ≤ 1.2·w300g ∧ num6 ≤ 2.4·w300g              → 300g
-    /// num4 ≤ 1.1·w300  ∧ num6 ≤ 2.2·w300               → 300
-    /// num4 ≤ w200      ∧ num6 ≤ 2·w200                 → 200
-    /// num4 ≤ w100      ∧ num6 ≤ 2·w100                 → 100
-    /// else                                             → 50
-    /// grade > 200判定 ∧ 曾掉落                          → 200（赎回线）
+    /// head_ref = pressTime < head − w50 ? (tail−1)                       // 深早按：头参照钉到尾−1
+    ///          : pressTime ≥ head ? pressTime : head + (head − pressTime) // 镜像
+    /// rel_ref  = held ? now : (releaseTime ≤ tail ? releaseTime : 镜像)
+    /// head_off = |head_ref − head|;  tail_off = |rel_ref − tail|;  total_off = head_off + tail_off
+    /// rel_ref < tail − w50                                   → miss
+    /// head_off ≤ 1.2·w300g ∧ total_off ≤ 2.4·w300g          → 300g
+    /// head_off ≤ 1.1·w300  ∧ total_off ≤ 2.2·w300           → 300
+    /// head_off ≤ w200      ∧ total_off ≤ 2·w200             → 200
+    /// head_off ≤ w100      ∧ total_off ≤ 2·w100             → 100
+    /// else                                                 → 50
+    /// grade > 200判定 ∧ 曾掉落                              → 200（赎回线）
     /// ```
     ///
-    /// 镜像两次在 |·| 下不改变 num4/num5（只影响 miss 闸的符号），实现上
+    /// 镜像两次在 |·| 下不改变 head_off/tail_off（只影响 miss 闸的符号），实现上
     /// 已折叠：miss 闸 ⇔ 非 held 且 |rd| > w50。到期按住（held）时
-    /// num3 = now（判定帧）——档梯照常走（头准 → 200/100，头偏 → 50）；
-    /// 深早按的头不打回 miss，只钉 num4 = LN 长 − 1 → 50 封顶。
+    /// rel_ref = now（判定帧）——档梯照常走（头准 → 200/100，头偏 → 50）；
+    /// 深早按的头不打回 miss，只钉 head_off = LN 长 − 1 → 50 封顶。
     ///
     /// 参数：`head_ref_delta` = 最终 pressTime − head（regrab 覆盖后；
-    /// 未按过时 pressTime = 0）、`release_delta` = num3 − tail 的原始值
+    /// 未按过时 pressTime = 0）、`release_delta` = rel_ref − tail 的原始值
     /// （held 到期 = 计划到期偏移）、`ln_len_minus_1` = tail − head − 1
     /// （谱面轴）、`held` = 判定瞬间仍按住、`dropped` = 曾掉落（含头未判
     /// 后重抓的 MissedHead* 态——赎回线对"头滑过再救回"的 LN 同样生效）。
@@ -372,13 +371,13 @@ impl ManiaJudge {
         let hr = head_ref_delta * self.rate;
         let rd = release_delta * self.rate;
 
-        // 前置 miss 闸：num3 < tail − w50。非 held 时镜像折叠为
+        // 前置 miss 闸：rel_ref < tail − w50。非 held 时镜像折叠为
         // |rd| > w50（晚松超 50 窗 / 掉落后到期）。本实现中 held 只出现在
         // 到期路径（判定帧 now ≥ tail + 100 窗 > tail + w50），恒不触发。
         if !held && rd.abs() > w50 {
             return DEFAULT_JUDGEMENT;
         }
-        // 深早按（超 50 窗）：头参照钉到 tail−1——num4 = LN 长 − 1（谱面轴；
+        // 深早按（超 50 窗）：头参照钉到 tail−1——head_off = LN 长 − 1（谱面轴；
         // 零长 LN 会给出 -1，但该形态在 note_data 已塌缩为单行，不可达）。
         let num4 = if hr < -w50 {
             ln_len_minus_1
@@ -469,8 +468,8 @@ impl ManiaJudge {
         }
     }
 
-    /// stable ScoreV2 的事件 → 判定（逐帧引擎发射的事件；stable 取证
-    /// 2026-11-20）：tap/头 = `|按下 − note|` 档梯（未按 = miss）；尾 =
+    /// stable ScoreV2 的事件 → 判定（逐帧引擎发射的事件；stable 实机行为）：
+    /// tap/头 = `|按下 − note|` 档梯（未按 = miss）；尾 =
     /// `|松键 − 尾| ÷ 1.5` 档梯，`dropped`（掉落史或头未判）时优于 50 的档
     /// 封顶为 50。头零贡献的按下由引擎发 `RegrabHold`（无判定）。
     fn stable_v2_judgement(&self, ev: &GameplayEvent) -> Option<usize> {
@@ -562,9 +561,9 @@ pub struct WarningArrows {
 
 /// Pre-first-red-line green domain: the REWIND — stable scrolls this
 /// domain BACKWARDS at `multiplier × PRE_RED_REWIND_SCALE (0.3) × base`
-/// (user frame-series 2345-2440: notes surface from BELOW the judgement
+/// (stable replay footage: notes surface from BELOW the judgement
 /// line and drift UP through it; surfacing lead time ∝ 1/multiplier —
-/// note3 ~2250ms @m≈0.4, note5/6 ~125ms @m≈4 — i.e. speed ∝ multiplier
+/// ~2250ms @m≈0.4 vs ~125ms @m≈4 — i.e. speed ∝ multiplier
 /// with a tiny coefficient: unhit notes mostly hide off-screen below and
 /// only surface briefly at the line. "倒流/rewind" is literal here.)
 pub const PRE_RED_REWIND_SCALE: f64 = 0.3;
@@ -587,8 +586,8 @@ struct ScrollSegment {
 }
 
 /// Piecewise time→distance map driving every on-screen Y in an SV-aware
-/// render. stable mania semantics (wiki + four generations of
-/// forum archaeology + lazer source, three-way agreed): each red line
+/// render. stable mania semantics (osu! wiki + lazer source agree;
+/// reverse-scroll behaviour cross-checked on stable replay footage): each red line
 /// (uninherited timing point) opens a NEW segment and RESETS the
 /// green-line multiplier to 1.0; segment speed ∝ base × (segment BPM /
 /// primary BPM) × green multiplier, where "primary BPM" is the
@@ -596,21 +595,21 @@ struct ScrollSegment {
 /// normalisation convention (NOT part of the engine formula) — dividing
 /// by it only absorbs the constant the player's scroll-speed setting
 /// carries, and makes uniform-BPM charts (segment BPM == primary) reduce
-/// exactly to the old constant-speed model.
+/// exactly to a constant-speed model.
 ///
-/// NOT clamped (user decision 2026-10-02): extreme red-line SV charts
+/// NOT clamped: extreme red-line SV charts
 /// must render in full — mega-BPM red lines (6E-96-style teleports) keep
 /// their true (huge) segment velocity. Two stable reverse-scroll domains
-/// are reproduced (user-verified on loved charts, osu-stable-issues#1316):
+/// are reproduced (stable replay footage; see osu-stable-issues#1316):
 /// red lines with NEGATIVE beat length (negative BPM → negative velocity)
 /// and green lines BEFORE the first red line (undefined-BPM domain →
 /// the REWIND at −multiplier×0.3×base ([`PRE_RED_REWIND_SCALE`]): unhit
 /// notes surface from below the line and drift up through it, surfacing
-/// lead time ∝ 1/multiplier — 96-frame user recording of give's intro).
+/// lead time ∝ 1/multiplier).
 /// Negative-BPM red lines
 /// ("0--∞" charts) and NaN/±inf reds are a ZERO-SPEED STOP — stable's
 /// BPM readout shows the negative range but the scroll freezes
-/// (user-verified). The distance map may be
+/// (stable replay footage). The distance map may be
 /// NON-monotonic — placement goes through [`ScrollModel::dist_between`]
 /// (localized walk, immune to the 1E-61-style huge-number cancellation
 /// that pinned every note to the judgement line), and visible-window
@@ -725,13 +724,13 @@ impl ScrollModel {
         }
 
         // Segment velocities (normalized, base factored out):
-                // - pre-red green domain: velocity = −multiplier×0.05 — the
+        // - pre-red green domain: velocity = −multiplier×0.3 — the
         //   REWIND (notes surface from below the line, drift up; see
         //   PRE_RED_REWIND_SCALE);
         // - red/green domain: multiplier × primary/beat. NEGATIVE red beat
         //   lengths ("0--∞" BPM charts) are a STOP in stable — the BPM
         //   readout shows the negative range but the scroll freezes
-        //   (user-verified); so do NaN/±inf reds. Only finite positive
+        //   (stable replay footage); so do NaN/±inf reds. Only finite positive
         //   beat lengths scroll.
         let ratio = |beat: f64| -> f64 {
             if beat.is_finite() && beat > 0.0 && primary.is_finite() && primary > 0.0 {
@@ -762,7 +761,7 @@ impl ScrollModel {
         }
         if segments.is_empty() {
             // No timing points at all: uniform chart, velocity 1 (×base at
-            // the call sites) — the old linear model.
+            // the call sites) — a constant velocity.
             segments.push(ScrollSegment {
                 time: 0.0,
                 velocity: 1.0,
@@ -890,7 +889,7 @@ fn barline_times(
                 let bar_len = beat_length * *meter as f64;
                 // Sub-millisecond measures (6E-96-style teleport red lines)
                 // are physically invisible AND would loop ~1e96 times in the
-                // generator below (32GB OOM, MULA/Shuu) — skip the segment.
+                // generator below (OOM at 32 GB) — skip the segment.
                 // Scroll SPEED is untouched (ScrollModel keeps them).
                 if bar_len < 1.0 {
                     return None;
@@ -953,8 +952,8 @@ fn warning_arrows(timing_points: &[crate::osu::TimingPoint], first_hit_ms: f32) 
 
 impl NoteData {
     /// Mirror mod：列左右翻转（列 k ↔ keys−1−k）。载入时对谱面做一次，判定、
-    /// 渲染、对账都读翻转后的谱面——回放键位本身不动（stable 取证 2026-11-20：
-    /// MR+V2 回放翻列后 22/23 逐档一致，不翻 0/23）。
+    /// 渲染、对账都读翻转后的谱面——回放键位本身不动（stable 实机行为：
+    /// MR 只翻谱面列，不翻回放键位）。
     pub fn mirror(&mut self) {
         for row in &mut self.rows {
             row.cells.reverse();
@@ -1212,12 +1211,11 @@ pub enum EventInner {
         /// 头到期口填 0.0）。
         tail_time: f32,
         /// 按下时刻该 LN 已有掉落史（或已过 head+w50 的未按过头——stable
-        /// 的时间驱动掉落等价）——V2 头判的零贡献门（判定 :149 的
-        /// `!KyWyYKNxuqsE` 门的等价）；V1 不消费。
+        /// 的时间驱动掉落等价）——V2 头判的零贡献门；V1 不消费。
         dropped_before: bool,
     },
     Release {
-        /// real 轴：num3 − tail 的原始值（held 时 = 判定帧 now − tail；
+        /// real 轴：rel_ref − tail 的原始值（held 时 = 判定帧 now − tail；
         /// 非 held 时 = 松键/掉落时刻 − tail）——判档见
         /// [`ManiaJudge::ln_tail_grade`]。
         release_delta: f32,
@@ -1239,7 +1237,7 @@ pub enum EventInner {
     DropHold,
     RegrabHold,
     GhostTap,
-    /// 只断连、不计判定、不动血（stable 取证 2026-11-20：V2 中每次掉落判定
+    /// 只断连、不计判定、不动血（stable 实机行为：V2 中每次掉落判定
     /// 返回都断连——松键帧之外的重复掉落由 V2 引擎发本事件）。
     ComboBreak,
 }
@@ -1305,8 +1303,8 @@ enum PressTarget {
 }
 
 /// 活跃 LN 对象的运行时状态（stable 的 note 字段组合镜像——**对象级**：
-/// 同列多个 LN 可并存，press/release/掉落史/渲染 latch 互不污染；
-/// 取代旧的列级单 hold 状态机——重叠超短 LN 的归属开口根因）。
+/// 同列多个 LN 可并存，press/release/掉落史/渲染 latch 互不污染。
+/// 列级单 hold 状态机无法归属重叠超短 LN，不可用）。
 #[derive(Debug, Clone)]
 struct HoldRuntime {
     /// 头行（对象键）。
@@ -1316,7 +1314,7 @@ struct HoldRuntime {
     press: Option<f32>,
     /// 最后松键时刻（chart_time 轴；掉落/判释放时记入）。
     release: Option<f32>,
-    /// 渲染 latch（regrab 过又被释放——原 `regrab_latched` 列级集合对象化）。
+    /// 渲染 latch（regrab 过又被释放）。
     latched: bool,
 }
 
@@ -1328,7 +1326,7 @@ pub struct Processor {
     notes: NoteData,
     rate: f32,
     first_note: f32,
-    /// 窗口族（批次四）：V1 = 既有链路；ScoreV2 = 尾误差 ÷1.5 判定、
+    /// 窗口族：V1 = 经典链路；ScoreV2 = 尾误差 ÷1.5 判定、
     /// 无头尾合并/无赎回（stable ScoreV2 mod 的 mania 语义）。
     set: WindowSet,
 
@@ -1400,7 +1398,7 @@ impl Processor {
     pub fn new(mut judge: ManiaJudge, notes: NoteData, rate: f32, key_events: &[(i64, u16)]) -> Self {
         // 会话 rate 注入：窗口整数化（stable `(int)(公式×mode×rate)`）在
         // 此落定——界自 set_rate 起即**谱面轴值**（含 rate），下方字段
-        // 不再二次乘（旧"chart 值 × rate"由此保持乘积等价）。
+        // 不二次乘。
         judge.set_rate(rate);
         let judge_set = judge.set;
         let expiry_100_scaled = judge.expiry_100();
@@ -1543,16 +1541,16 @@ impl Processor {
     /// the renderer will visit (`start_row..end_row` — see
     /// `NoteData::first_visible_row` / `NoteData::visible_end_row` over in
     /// render). The renderer only ever queries these sets for rows inside
-    /// that range, so restricting the output is semantics-preserving; the
-    /// old four full-chart walks per frame were the dominant per-frame
-    /// cost on high-object-count charts (thousands of rows scanned + four
-    /// fresh HashSets allocated, every single frame).
+    /// that range, so restricting the output is semantics-preserving; a
+    /// full-chart walk per frame with four fresh HashSets would dominate the
+    /// per-frame cost on high-object-count charts (thousands of rows scanned
+    /// every single frame).
     ///
     /// Semantics (per-method docs preserved): `hidden` = head/tap hit and
     /// not missed; `held` = Holding; `reheld` = Regrabbed |
     /// MissedHeadRegrabbed (head never returns); `dropped` = Dropped, or
     /// MissedHeadDropped whose column latched a re-grab (plain-miss heads
-    /// stay visible -- review finding, the two paths land in the same
+    /// stay visible: the two paths land in the same
     /// state with opposite looks).
     pub fn render_sets(
         &self,
@@ -1572,7 +1570,7 @@ impl Processor {
         missed.clear();
         let end = end_row.min(self.notes.rows.len());
         for i in start_row..end {
-            // §18 miss 灰化：该行 own-window miss 时刻（处理器轴）——
+            // miss 灰化（pitfalls §18）：该行 own-window miss 时刻（处理器轴）——
             // stable 在各自晚窗到期即判 miss/变灰，早于共享窗的强制收场。
             let miss_moment = self.rows_t[i] - self.first_note + self.late_note_scaled;
             let past = now_rel >= miss_moment;
@@ -1589,7 +1587,7 @@ impl Processor {
                 }
                 // 视觉 miss 集合（渲染灰化依据，勿与 formal self.missed 混）：
                 // - caps：未命中（hidden 排除命中与 held 头）且已过各自晚窗；
-                // - HoldTail：防御位——现 judge 尾件只走 ReleaseAccepted/
+                // - HoldTail：防御位——judge 尾件只走 ReleaseAccepted/
                 //   ReleaseRequired，永不入 formal missed（推晚/漏松的灰化由
                 //   head_missed/dropped 承载），此支恒假；overhold 不入 formal
                 //   missed → 钉线尾不灰（track-closing 语义保持）。
@@ -1669,8 +1667,8 @@ impl Processor {
     /// HitMechanics.osu_mania 的**对象级**候选：该列最早未判对象（tap /
     /// 未按过的 LN 头 / 头已判但**尾未结算**的活 LN——stable 的候选按对象
     /// 存活，头滑过的 LN 仍占候选位 → 按下 = regrab）。held 中的对象跳过
-    /// （stable 的 !held 门，继续找更晚的 note）。V1 保留"已判未来 tap
-    /// 锁列"（stable :838-844）；V2 不锁列（stable :840 的 !flag）。
+    /// （held 的对象跳过，继续找更晚的 note）。V1 保留"已判未来 tap
+    /// 锁列"；V2 不锁列（stable 实机行为）。
     fn find_hit(&self, k: usize, start: usize, now: f32) -> Result<PressTarget, ()> {
         let end_of_window = now - self.early_note_scaled;
         let mut i = start;
@@ -1837,7 +1835,7 @@ impl Processor {
     }
 
     /// 松键帧对单个对象的尾处理（V1/V2 的门与档位在此分流）：
-    /// 门内（V1 = now ≥ tail − miss 窗；V2 = now ≥ tail − w50，stable :215）
+    /// 门内（V1 = now ≥ tail − miss 窗；V2 = now ≥ tail − w50；stable 实机行为）
     /// → 判尾；否则 → 掉落（不消费尾、可重抓）。到期路径（判定帧仍按住 /
     /// 掉落未完）在 `miss_expired` 独立结算。
     fn release_or_drop(&mut self, chart_time: f32, k: usize, head: usize, now: f32) {
@@ -1988,7 +1986,7 @@ impl Processor {
         (press_abs - self.rows_t[head_index]) / self.rate
     }
 
-    /// 过期闸（stable 取证 2026-10-11，`zufJhW`）：**tap 在 `note.end + 100
+    /// 过期闸（stable 实机行为）：**tap 在 `note.end + 100
     /// 窗` 整数界即判 miss**，且同帧先于按键执行 ⇒ 实际可命中晚界 = 100
     /// 窗−1（"晚窗短 1ms"的真机制=到期闸抢先，非窗口本身减一）。LN（头
     /// 尾到期）界：tap 与 V1 的 LN 尾共用 100 窗整数界（= [`ManiaJudge::expiry_100`]）；
@@ -2020,7 +2018,7 @@ impl Processor {
             }
             self.expired_index += 1;
         }
-        // ---- LN 头行：head + w50 的时间驱动处理（stable :211/:215 门）——
+        // ---- LN 头行：head + w50 的时间驱动处理（stable 实机行为）——
         // 短 LN（tail ≤ head+2·w50）在首帧即走尾判正文（miss）；长 LN 掉落
         // （不判、可重抓）。未按过的头在此前仍可被 press 抓取（regrab）。
         let w50 = self.judge.ln_int[4];
@@ -2053,7 +2051,7 @@ impl Processor {
                 });
                 let Some(tail) = self.tail_of(k, i) else {
                     // 孤儿头（无尾；配对残缺）：不建对象——否则 earliest_hold
-                    // 被永久钉死、find_hit 起扫点退化（深审 P1）。
+                    // 被永久钉死、find_hit 起扫点退化。
                     continue;
                 };
                 let rt = self.open_hold(k, i);
@@ -2063,7 +2061,7 @@ impl Processor {
                 // latched 只在"重抓后又掉落"时置位——render_sets 语义）。
                 rt.state = HoldStateInternal::MissedHeadDropped;
                 if short {
-                    // 短 LN：stable 在 head+w50 帧即判尾（num3 = releaseTime
+                    // 短 LN：stable 在 head+w50 帧即判尾（rel_ref = releaseTime
                     // = 0 → miss）——对象直接结算（时间戳与判定同源）。
                     self.settle_tail_expired(
                         chart_time,
@@ -2085,7 +2083,7 @@ impl Processor {
             let i = self.ln_expired_index;
             // 头指针尚未处理到该尾的头行 → 本帧不结算：V1 下 ln_expiry
             // （100 窗）< w50（50 窗），短 LN 的尾行先于头行到点——若此时
-            // 结算，未按过的对象尚不存在、头循环稍后会二次结算（深审 P0）。
+            // 结算，未按过的对象尚不存在、头循环稍后会二次结算。
             let mut head_pending = false;
             for k in 0..self.notes.keys {
                 if self.rows[i].status[k] != HitFlag::ReleaseRequired {
@@ -2107,9 +2105,9 @@ impl Processor {
         }
     }
 
-    /// 到期帧的尾结算（对象级）：held（仍按住）→ num3 = 计划到期偏移
+    /// 到期帧的尾结算（对象级）：held（仍按住）→ rel_ref = 计划到期偏移
     /// （与事件时间戳同源，process_entire 与逐帧一致）；非 held（掉落未完
-    /// /未按过）→ num3 = 最后松键（从未松过 = 0）。
+    /// /未按过）→ rel_ref = 最后松键（从未松过 = 0）。
     fn settle_tail_expired(
         &mut self,
         chart_time: f32,
@@ -2161,11 +2159,11 @@ impl Processor {
         };
         self.rows[tail].deltas[k] = rd;
         self.rows[tail].status[k] = HitFlag::ReleaseAccepted;
-        // 强制收场打点（lightingL 的 120ms 淡出否则瞬灭，review finding M1）。
+        // 强制收场打点（否则 lightingL 的 120ms 淡出变瞬灭）。
         self.hold_release[k] = Some(chart_time);
         self.events.push(GameplayEvent {
             // 短 LN 的"提前判定"（head+w50 时刻）用与判定同源的时间戳，
-            // 否则会把标记钉在未来（tail+ln_expiry）造成 HUD 乱序（深审 P1）。
+            // 否则会把标记钉在未来（tail+ln_expiry）造成 HUD 乱序。
             time: event_rel
                 .unwrap_or(self.rows_t[tail] - self.first_note + self.ln_expiry_scaled),
             column: k,

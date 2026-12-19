@@ -1,6 +1,5 @@
-/* Player-style full-bleed layout (docs/dev/frontend-redesign-spec.md §2):
-   the stage owns the window, everything else floats above it.
-   Replaced layout.css/app.css (both deleted in the final cutover). */
+/* Player-style full-bleed layout (docs/dev/frontend-redesign-spec.md §3):
+   the stage owns the window, everything else floats above it. */
 
 html,
 body {
@@ -42,7 +41,7 @@ body {
 
 /* No `display` is declared on .stage-canvas, so the UA [hidden] rule keeps
    working — but pin it explicitly so a future display override cannot
-   resurrect the "empty canvas visible" bug the old CSS documented. */
+   leave a hidden canvas visible. */
 .stage-canvas[hidden] {
   display: none;
 }
@@ -76,7 +75,7 @@ body {
    dialog 40 — the end card dims the stage but the controls stay
    reachable, like a video player's end screen. */
 
-/* --- floating widgets (docs/dev/frontend-redesign-spec.md §2) ----------- */
+/* --- floating widgets (docs/dev/frontend-redesign-spec.md §3) ----------- */
 
 /* Every widget is hidden until features/chrome adds .is-shown (its hot zone,
    Shift+Tab, a pin or keyboard focus). Hidden = slid out + faded + inert to
@@ -265,7 +264,7 @@ body {
   flex: 1;
 }
 
-/* --- settings panel (plan §3) ------------------------------------------------ */
+/* --- settings panel ------------------------------------------------ */
 
 /* Slides in from the left, above the dock; icon rail + header + sections.
    Visibility is transform-driven so the slide plays both ways. */

@@ -1,8 +1,8 @@
-//! The GPU pipeline's view of a loaded skin (PLAN D11 spike): the resolved
+//! The GPU pipeline's view of a loaded skin (PLAN D11): the resolved
 //! layout plus, per element, texture metadata and the premultiplied RGBA
 //! bytes for the upload. Mirrors the private `Texture` table inside
-//! [`crate::render::StageRenderer`] — formulas copied verbatim (spike
-//! duplication is sanctioned; the CPU renderer stays the reference), while
+//! [`crate::render::StageRenderer`] — formulas copied verbatim (the
+//! duplication is deliberate; the CPU renderer stays the reference), while
 //! the decode helpers themselves are shared (`render::decode_pixmap_bytes`
 //! etc.) so there is exactly one decode path.
 
@@ -86,9 +86,9 @@ pub struct GpuSkin {
     dynamic: HashMap<String, GpuTextureMeta>,
     /// Next free GPU texture slot — the ONE slot counter for skin elements
     /// (build) and session dynamics (add_dynamic) alike. Deriving the next
-    /// slot from `uploads.last()+1` instead was a latent collision: a
-    /// trailing slot that failed to decode (placeholder bytes, v6 batch
-    /// loading) has no uploads entry, so the derived number would reuse it.
+    /// slot from `uploads.last()+1` would collide: a
+    /// trailing slot that failed to decode (placeholder bytes)
+    /// has no uploads entry, so the derived number would reuse it.
     next_slot: u32,
 }
 
@@ -248,10 +248,10 @@ fn warning_arrow_pixmap() -> tiny_skia::Pixmap {
     pm
 }
 
-/// Texture metadata + upload entry for one decoded element (the verbatim
-/// body of the old `build` loop, factored so statics and frames share it).
+/// Texture metadata + upload entry for one decoded element (shared by the
+/// static and animation-frame walks).
 /// 血条两元素（横美术）在装载期预旋转 CCW 90°——stable mania 竖置语义；
-/// 装载期转置绕开 shader 两角 uv 插值表达不了旋转的限制（深审 M4）。
+/// 装载期转置绕开 shader 两角 uv 插值表达不了旋转的限制。
 fn rotate_scorebar(kind: &ElementKind, pm: tiny_skia::Pixmap) -> tiny_skia::Pixmap {
     if !matches!(kind, ElementKind::ScorebarBg | ElementKind::ScorebarColour) {
         return pm;
@@ -261,9 +261,8 @@ fn rotate_scorebar(kind: &ElementKind, pm: tiny_skia::Pixmap) -> tiny_skia::Pixm
     let mut out = tiny_skia::Pixmap::new(h as u32, w as u32).expect("rotated pixmap");
     let dst = out.data_mut();
     // new(nx, ny) = old(W−1−ny, nx)：art 左边缘 → 新底边、art 顶 → 新左（CCW）。
-    // di 行主序 = (ny, nx)（行 ny、列 nx，行距 = out 宽 h）——深审抓出的
-    // nx/ny 对调 bug：横美术不崩但写出"镜像美术横卧槽顶"的乱码（用户实机
-    // 截图逐像素证实），竖美术直接越界 panic。
+    // di 行主序 = (ny, nx)（行 ny、列 nx，行距 = out 宽 h）；nx/ny 对调会让
+    // 横美术不崩但写出"镜像美术横卧槽顶"的乱码，竖美术直接越界 panic。
     for ny in 0..w {
         for nx in 0..h {
             let ox = w - 1 - ny;

@@ -1,4 +1,4 @@
-//! lazer's results screen after the play (PLAN D14, L4.3): the
+//! lazer's results screen after the play (PLAN D14): the
 //! `SoloResultsScreen` that `SubmittingPlayer.CreateResults` pushes after a
 //! local play, with the replay's expanded score panel among the beatmap's
 //! local scores.

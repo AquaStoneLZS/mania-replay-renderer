@@ -1,4 +1,4 @@
-//! B5 acceptance: stable mania judgement windows + the full judge pipeline.
+//! Stable mania judgement windows + the full judge pipeline.
 //!
 //! The decisive tests are the two parity cases: judge the real fixture
 //! replays against their charts and require the produced judgement counts
@@ -36,7 +36,7 @@ fn load_replay(path: &str) -> Replay {
 fn windows_at_od8() {
     let j = ManiaJudge::create(8.0, WindowMode::NoMod).unwrap();
     assert_eq!(j.od, 8.0);
-    // stable 整数域链（批次四）：w = (int)(公式 × mod × rate)；误差与窗口
+    // stable 整数域链：w = (int)(公式 × mod × rate)；误差与窗口
     // 都是**整数 ms**（谱面轴），比较 `|err| <= w`。od8：300g=16、300=40、
     // 200=73、100=103、50=127、miss=164；note 界 = (miss 窗, w_ok−1)——
     // 晚侧"短 1ms"怪规则的减一落在**整数域**。
@@ -48,8 +48,8 @@ fn windows_at_od8() {
     // LN 释放的搜索/接受界（整数域）：(−miss 窗, w_ok−1)。
     assert_eq!((j.release_windows().0, j.release_windows().1), (-164.0, 102.0));
     // 整数误差边界（NM、rate=1）：16 仍 300g、17 落 300；102 仍 100、
-    // 103 落 miss。早侧 −meh..−ok 即 50 带（stable parity：hehehe 50×21
-    // ——"无 tap-50"静态推演推论被对账证伪，2026-10-08）。
+    // 103 落 miss。早侧 −meh..−ok 即 50 带（stable parity：hehehe 样本
+    // 的 50×21 即落在该带）。
     assert_eq!(j.ms_to_judgement(16.0), 0);
     assert_eq!(j.ms_to_judgement(17.0), 1);
     assert_eq!(j.ms_to_judgement(-16.0), 0);
@@ -78,13 +78,13 @@ fn ln_tail_grade_cases() {
     // w100=103、w50=127；档梯 = hd 界 ∧ 和界）。签名：
     // ln_tail_grade(head_ref_delta, release_delta, ln_len_minus_1, held, dropped)
     let j = ManiaJudge::create(8.0, WindowMode::NoMod).unwrap();
-    // 头和尾都准：num4=5、num6=10 → 300g
+    // 头和尾都准：head_off=5、total_off=10 → 300g
     assert_eq!(j.ln_tail_grade(5.0, 5.0, 500.0, false, false), 0);
-    // 头准尾偏（num6=60 > 2.4×16 但 ≤ 2.2×40 → 300）
+    // 头准尾偏（total_off=60 > 2.4×16 但 ≤ 2.2×40 → 300）
     assert_eq!(j.ln_tail_grade(0.0, 60.0, 500.0, false, false), 1);
-    // 和进 200 带（num4=50 ≤ 73、num6=100 ≤ 146）
+    // 和进 200 带（head_off=50 ≤ 73、total_off=100 ≤ 146）
     assert_eq!(j.ln_tail_grade(50.0, 50.0, 500.0, false, false), 2);
-    // 和进 100 带（num4=90 ≤ 103、num6=180 ≤ 206）
+    // 和进 100 带（head_off=90 ≤ 103、total_off=180 ≤ 206）
     assert_eq!(j.ln_tail_grade(90.0, 90.0, 500.0, false, false), 3);
     // 深早按（head_ref < −w50）：头参照钉到 tail−1 → 只可能 50（不 miss）
     assert_eq!(j.ln_tail_grade(-200.0, 5.0, 999.0, false, false), 4);
@@ -95,7 +95,7 @@ fn ln_tail_grade_cases() {
     assert_eq!(j.ln_tail_grade(5.0, -800.0, 500.0, false, true), 5);
     // 未按过到期（pressTime=0、releaseTime=0）→ miss
     assert_eq!(j.ln_tail_grade(-500.0, -900.0, 399.0, false, false), 5);
-    // 到期按住（held）：num3 = now，档梯照常——头准 → 200、头中 → 100、
+    // 到期按住（held）：rel_ref = now，档梯照常——头准 → 200、头中 → 100、
     // 头偏 → 50（不 miss）
     assert_eq!(j.ln_tail_grade(5.0, 110.0, 500.0, true, false), 2);
     assert_eq!(j.ln_tail_grade(60.0, 110.0, 500.0, true, false), 3);
@@ -104,12 +104,12 @@ fn ln_tail_grade_cases() {
     assert_eq!(j.ln_tail_grade(3.0, 2.0, 500.0, false, true), 2);
     assert_eq!(j.ln_tail_grade(0.0, 60.0, 500.0, false, true), 2);
     assert_eq!(j.ln_tail_grade(90.0, 90.0, 500.0, false, true), 3);
-    // 深早按边界（开区间 hr < −w50）：恰 −w50 不钉——num4 = 127 > w100 → 50；
-    // −128 钉 LN 长（ln_len_minus_1 = 50）→ num4 = 50 ≤ w200 → 200。
+    // 深早按边界（开区间 hr < −w50）：恰 −w50 不钉——head_off = 127 > w100 → 50；
+    // −128 钉 LN 长（ln_len_minus_1 = 50）→ head_off = 50 ≤ w200 → 200。
     assert_eq!(j.ln_tail_grade(-127.0, 0.0, 50.0, false, false), 4);
     assert_eq!(j.ln_tail_grade(-128.0, 0.0, 50.0, false, false), 2);
     // 档梯边界的乘法口径（1.2 乘在整数化 w300g=16 上 → 界 19.2，非 19）：
-    // num4 = 19 仍 300g、20 落 300。
+    // head_off = 19 仍 300g、20 落 300。
     assert_eq!(j.ln_tail_grade(19.0, 0.0, 500.0, false, false), 0);
     assert_eq!(j.ln_tail_grade(20.0, 0.0, 500.0, false, false), 1);
     // rate 注入：DT 1.5 下 w300g = (int)(16×1.5) = 24，界 28.8（输入 real 轴）。
@@ -144,7 +144,7 @@ fn judge_fixture(osu: &str, osr: &str, rate: f32) -> [usize; 6] {
     counts
 }
 
-/// The Aleph-0 and Gems replays are the maintainer's own scores and stay out
+/// The Aleph-0 and Gems replays are private scores and stay out
 /// of the repository: they live in the gitignored `testdata/fixtures/`, and
 /// these parity checks run only where those files exist.
 fn private_fixtures_present(paths: &[&str]) -> bool {
@@ -165,10 +165,10 @@ fn parity_hehehe_full_combo_of_counts() {
     assert_eq!(judge_fixture(HEHEHE_OSU, HEHEHE_OSR, 1.0), [1263, 735, 271, 69, 21, 34]);
 }
 
-/// Aleph-0 回归（OD6.9，881 tap + 119 LN）：LN 和制重写后与 stable
-/// 头差 200+2/100−2——全部来自 held 到期事件的 num6 相位歧义（stable 的
+/// Aleph-0 回归（OD6.9，881 tap + 119 LN）：与 stable
+/// 头差 200+2/100−2——全部来自 held 到期事件的 total_off 相位歧义（stable 的
 /// 判定帧 = 到期后 60fps 网格点，`now − tail` 比闸界多 0..16.7ms 且不可
-/// 从 .osr 反推；我们用固定闸界 106 → num6 偏小 1 档，见 pitfalls §17）。
+/// 从 .osr 反推；本实现用固定闸界 106 → total_off 偏小 1 档，见 pitfalls §17）。
 #[test]
 fn parity_aleph0_ln_release() {
     const ALEPH_OSU: &str = "../testdata/fixtures/aleph-0.osu";
@@ -180,7 +180,7 @@ fn parity_aleph0_ln_release() {
 }
 
 /// Gems LN Master 5th（OD6，611 tap + 1002 超短 LN）：对象级候选 + 时间
-/// 驱动处理（head+w50）后 L1=10（旧列级状态机时代 16）——300g 精确、
+/// 驱动处理（head+w50）下 L1=10——300g 精确、
 /// 残差集中在极少数重叠极值（stable 头 = [883, 626, 75, 9, 6, 14]）。
 #[test]
 fn parity_gems_ln_master() {
@@ -199,10 +199,10 @@ fn parity_gems_ln_master() {
 
 #[test]
 fn parity_donut_hole_with_dt() {
-    // LN 和制重写（stable 取证 2026-10-11）：DT 下 300g/300 的 21 个
-    // 边界差全部归零——[1315, 772, 41, 2, 1, 5] vs stable 头
+    // LN 和制模型（stable 实机行为）：DT 下
+    // [1315, 772, 41, 2, 1, 5] vs stable 头
     // [1315, 772, 40, 3, 1, 5]：300g/300/50/miss 精确，残差 = 1 个 held
-    // 到期事件的 num6 相位歧义（200↔100，pitfalls §17）。
+    // 到期事件的 total_off 相位歧义（200↔100，pitfalls §17）。
     let counts = judge_fixture(DONUT_OSU, DONUT_OSR, 1.5);
     // 与 header 精确的桶：300g / 300 / 50 / miss
     assert_eq!(counts[0], 1315);
@@ -249,8 +249,8 @@ fn scroll_model(text: &str) -> osr_reply_loader::judge::ScrollModel {
 
 #[test]
 fn scroll_uniform_chart_is_one_constant_segment() {
-    // No timing points at all → velocity 1 everywhere (the old linear
-    // model, normalized); dist/time round-trips exactly.
+    // No timing points at all → velocity 1 everywhere (one constant
+    // segment); dist/time round-trips exactly.
     let m = scroll_model(
         "osu file format v14\n\n[General]\nMode: 3\n\n[Difficulty]\nCircleSize: 4\n\n[HitObjects]\n64,192,1000,1,0,0:0:0:0:\n",
     );
@@ -293,8 +293,8 @@ fn scroll_green_line_resets_on_red_line() {
 
 #[test]
 fn scroll_degenerate_red_line_is_a_zero_speed_stop() {
-    // beat_length = 1 (60000 BPM "teleport" red line is NOT clamped per
-    // user decision — but beat_length ≤ 0/inf floors to a 0× stop): a
+    // beat_length = 1 (60000 BPM "teleport" red line is NOT clamped,
+    // but beat_length ≤ 0/inf floors to a 0× stop): a
     // red line with beat_length = +inf (written as 0) freezes the scroll.
     let m = scroll_model(
         "osu file format v14\n\n[General]\nMode: 3\n\n[TimingPoints]\n0,500,4,1,0,50,1,0\n2000,0,4,1,0,50,1,0\n3000,500,4,1,0,50,1,0\n\n[Difficulty]\nCircleSize: 4\n\n[HitObjects]\n64,192,9000,1,0,0:0:0:0:\n",
@@ -309,7 +309,7 @@ fn scroll_degenerate_red_line_is_a_zero_speed_stop() {
 #[test]
 fn auto_stream_perfect_on_synthetic_edge_cases() {
     // Taps, an LN, and same-column jacks down to the pathological 1 ms gap
-    // (where lazer's double-axis 10% slack floors to 0 in our integer-ms
+    // (where lazer's double-axis 10% slack floors to 0 in the integer-ms
     // domain): the stream must still play itself clean — every head at its
     // exact time, every release at/next-to its tail.
     // Out of scope, both pre-existing note_data limits: a tap on the SAME
@@ -410,7 +410,8 @@ fn auto_stream_perfect_on_real_charts() {
 #[test]
 fn scroll_pre_red_green_domain_rewinds_proportional_to_multiplier() {
     // give (Nightcore Mix) intro: green lines BEFORE the first red line
-    // REWIND at −multiplier×0.025 (96-frame user recording: surfacing
+    // REWIND at −multiplier×0.025 (measured frame-by-frame from stable
+    // footage: surfacing
     // lead time ∝ 1/multiplier — note3 ~2250ms @m≈0.4, note5/6 ~125ms
     // @m≈4; notes hide off-screen below and surface briefly at the
     // line). First red line at 6857.
@@ -446,8 +447,9 @@ CircleSize: 4
 
 #[test]
 fn scroll_negative_bpm_red_line_is_a_stop() {
-    // Helblinde-style negative-BPM red line ("0--∞" BPM readout): stable
-    // FREEZES the scroll there (user-verified) — the negative range is
+    // Negative-BPM red line (the "0--∞" BPM readout style): stable
+    // FREEZES the scroll there (observed in stable's on-screen behaviour)
+    // — the negative range is
     // display-only. Primary beat length only counts positive reds.
     let m = scroll_model(
         "osu file format v14
@@ -478,8 +480,8 @@ CircleSize: 4
 fn scroll_walk_survives_teleport_precision() {
     // Chilli Daddy's 1E-61 red line: the ABSOLUTE distance after the
     // teleport is ~1e61, but dist_between on the same side must stay an
-    // exact small value (the old absolute-subtraction washed out to ~0
-    // and pinned every note to the line).
+    // exact small value (naive absolute-distance subtraction washes out to
+    // ~0 and pins every note to the line).
     let m = scroll_model(
         "osu file format v14
 
@@ -670,9 +672,9 @@ fn render_sets_flags_visual_miss_at_own_window() {
 }
 
 // ---------------------------------------------------------------------------
-// stable ScoreV2 逐帧引擎的机制断言（stable 取证 2026-11-20）。od8、4K；
+// stable ScoreV2 逐帧引擎的机制断言（stable 实机行为）。od8、4K；
 // V2 整数窗 300g=16 / 300=40 / 200=73 / 100=103 / 50=127，提前按键闸 164。
-// 验收以真实回放对账为准（replay-check --score-mode v2），此处只钉住规则。
+// 权威对账以真实回放为准（replay-check --score-mode v2），此处只钉住规则。
 // ---------------------------------------------------------------------------
 
 fn v2_counts(objects: &str, keys: &[(i64, u16)], rate: f32) -> [usize; 6] {
@@ -835,8 +837,8 @@ fn mod_icon_slots_follow_stable_enum_walk() {
     assert!(slots(ReplayMods(0), |_| true).is_empty());
 }
 
-/// x = 512 (right edge) used to give column == keys and panic in
-/// `note_data`; the object must survive in the last column (lazer source
+/// x = 512 (right edge) must not yield column == keys in
+/// `note_data`; the object lands in the last column (lazer source
 /// `LegacyPatternGenerator.GetColumn` clamps to `TotalColumns - 1`).
 #[test]
 fn right_edge_object_lands_in_last_column() {

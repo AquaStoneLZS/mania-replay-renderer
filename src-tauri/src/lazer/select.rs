@@ -1,4 +1,4 @@
-//! Resolves lazer's song select on the native side (PLAN D14, L4.1): the
+//! Resolves lazer's song select on the native side (PLAN D14): the
 //! carousel window around the replay's beatmap, each panel's text, star
 //! ratings, local rank and background.
 
@@ -293,7 +293,7 @@ pub fn select_spec(
     })
 }
 
-/// The UI samples (L4.4): `AudioManager.Samples` reads lazer's resources;
+/// The UI samples: `AudioManager.Samples` reads lazer's resources;
 /// the accuracy circle's and the applause are skinnable (the user's skin
 /// chain, outside the beatmap's). Lazer source: see `lazer_play::select::sounds`
 /// and osu.Game/Screens/Ranking/ResultsScreen.cs (`PlayApplause`: the legacy

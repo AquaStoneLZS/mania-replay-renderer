@@ -2,10 +2,7 @@
 //! its own client resources (not skinnable, embedded in osu!.exe and not
 //! ours to extract): dropdown frames, the dropdown chevron, the ranked
 //! status chevrons, the "No records set!" trophy, the carousel mode icon
-//! and the default avatar. Shapes follow the 2026-11-20 stable screenshot
-//! (stable 实机录像反推) at 1080p pixel size; the decision to approximate
-//! them, and to swap in stable-identical art later, is recorded in
-//! docs/dev/frontend-redesign-spec.md §8.3.
+//! and the default avatar. Shapes follow stable 实机录像反推 at 1080p pixel size.
 
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
@@ -147,7 +144,7 @@ pub fn avatar(w: u32, h: u32) -> Option<Pixmap> {
 /// Leaderboard "new score" mark: a white ring with an upward arrow inside,
 /// `margin` px of room on every side for the text-style drop shadow (two
 /// black α100 copies at (∓`shadow`, +`shadow`) px). Proportions relative to
-/// the outer radius R (stable 取证 2026-12-03, the client's built-in icon
+/// the outer radius R (stable 实机录像反推, the client's built-in icon
 /// glyph): inner radius 0.708 R; arrow head base 0.917 R wide at the centre
 /// line, apex 0.5 R above it; shaft 0.333 R wide, down to 0.5 R below.
 pub fn new_score_arrow(size: u32, margin: f32, shadow: f32) -> Option<Pixmap> {

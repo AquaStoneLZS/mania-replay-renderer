@@ -1,4 +1,4 @@
-//! 选曲场景 draw-list 断言（2026-11-20 重构）：皮肤贴图层原尺寸不裁剪、
+//! 选曲场景 draw-list 断言：皮肤贴图层原尺寸不裁剪、
 //! 模式小图标在模式钮中心、carousel 弧形与行距（stable 实机录像反推）、
 //! 行状态色、缩略图门控、光标随片头动作、转场分组、场景时间纯函数。
 //!
@@ -84,8 +84,8 @@ fn bars(list: &[Sprite]) -> Vec<&Sprite> {
 
 #[test]
 fn selection_mode_is_drawn_whole_at_its_bottom_left_anchor() {
-    // A packed skin's 1143×930 page art (ChiZeSQRnew3 selection-mode@2x
-    // 2286×1860): stable draws it whole — the old 75×50 corner crop is gone.
+    // A packed skin's 1143×930 page art (selection-mode@2x
+    // 2286×1860): stable draws it whole — not a 75×50 corner crop.
     let skin = skin_with(&[("selection-mode@2x", 2286, 1860)], "");
     let list = build(&skin, &data(), SETTLED);
     let meta = skin.meta(&ElementKind::SelectionMode).unwrap();
@@ -236,8 +236,9 @@ fn same_scene_time_builds_deep_identical() {
 
 #[test]
 fn new_score_arrow_marks_only_rows_with_an_age() {
-    // stable 取证 2026-12-03: the ring-and-arrow mark sits at (248, J+15)@480
-    // on rows whose score is under 96 hours old (those carry an age text).
+    // stable behaviour (from recorded footage): the ring-and-arrow mark sits
+    // at (248, J+15)@480 on rows whose score is under 96 hours old (those
+    // carry an age text).
     use osr_reply_loader::gpu::songselect_art::new_score_arrow;
     use osr_reply_loader::gpu::songselect_draw::{art, SsScore};
     let mut skin = empty_skin();

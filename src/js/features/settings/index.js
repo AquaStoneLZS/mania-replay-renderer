@@ -1,9 +1,8 @@
-// General settings (spec §2, 工序⑤): the osu!-folder and language controls
+// General settings: the osu!-folder and language controls
 // live in the drawer's 高级 tab (general settings block), plus the package
-// import button (工⑧). The pipeline toggle keeps its id and its wiring in
+// import button. The pipeline toggle keeps its id and its wiring in
 // core/loop.js (the G key and the button are the same toggle; needReplay
-// semantics untouched). The flyout machinery is gone — open/close belongs
-// to features/drawer now.
+// semantics untouched). Open/close belongs to features/drawer.
 //
 // NO background dimming: the backend static-layer cache does not support it
 // yet (deferred).
@@ -128,7 +127,7 @@ async function initProfile() {
   }
   setProfileHints();
   $('profile-avatar-btn').addEventListener('click', async (event) => {
-    event.currentTarget.blur(); // keep Space = play/pause (spec §3)
+    event.currentTarget.blur(); // keep Space = play/pause (docs/dev/frontend-redesign-spec.md §14)
     try {
       const picked = await pickFile([{ name: 'Images', extensions: ['png', 'jpg', 'jpeg'] }]);
       if (picked) await saveProfile({ profile_avatar: picked });
@@ -196,7 +195,7 @@ async function initFonts() {
   await refreshFonts();
   fontSelect.addEventListener('change', () => chooseFont(fontSelect.value));
   $('scene-font-import').addEventListener('click', async (event) => {
-    event.currentTarget.blur(); // keep Space = play/pause (spec §3)
+    event.currentTarget.blur(); // keep Space = play/pause (docs/dev/frontend-redesign-spec.md §14)
     try {
       const picked = await pickFiles([{ name: 'Fonts', extensions: ['ttf', 'otf', 'ttc'] }]);
       if (!picked || picked.length === 0) return;
@@ -255,9 +254,9 @@ export default {
       applyOffsets({ localOffsetOverride: value });
     });
 
-    // Package import (工⑧): .osz/.osk/.zip → features/import's shared flow.
+    // Package import: .osz/.osk/.zip → features/import's shared flow.
     importBtn.addEventListener('click', async () => {
-      importBtn.blur(); // keep Space = play/pause (spec §3)
+      importBtn.blur(); // keep Space = play/pause (docs/dev/frontend-redesign-spec.md §14)
       try {
         const picked = await pickFile([{ name: 'osu! packages', extensions: ['osz', 'osk', 'zip'] }]);
         if (!picked) return;
@@ -268,9 +267,9 @@ export default {
     });
 
     // Manual osu! folder pick (auto-detect covers the common cases; this is
-    // the escape hatch). Moved verbatim from features/skins.
+    // the escape hatch).
     dirBtn.addEventListener('click', async () => {
-      dirBtn.blur(); // keep Space = play/pause (spec §3)
+      dirBtn.blur(); // keep Space = play/pause (docs/dev/frontend-redesign-spec.md §14)
       try {
         const picked = await pickDirectory();
         if (!picked) {

@@ -1,5 +1,5 @@
-//! B6 acceptance: scoring metrics verified against prelude's own test
-//! values and the .osr header data (accuracy + max combo).
+//! Scoring metrics verified against prelude's own test values and the
+//! .osr header data (accuracy + max combo).
 
 use osr_reply_loader::judge::{decode_osr_key_events, note_data, ManiaJudge, Processor, WindowMode};
 use osr_reply_loader::osr::Replay;
@@ -55,7 +55,7 @@ fn hehehe_accuracy_matches_prelude_test_value() {
 }
 
 /// stable 语义的 combo 载体是 hub（LN 合并判定 + 100ms hold tick 逐格门
-/// ——ScoreProcessor 的 combo 是旧的头尾双计模型，仅供 tap 域参考）。
+/// ——ScoreProcessor 的 combo 是头尾双计模型，仅供 tap 域参考）。
 fn hub_max_combo(osu: &str, osr: &str, rate: f32) -> i32 {
     use osr_reply_loader::hub::HubCalculator;
     let text = std::fs::read_to_string(osu).unwrap();
@@ -80,8 +80,8 @@ fn hub_max_combo(osu: &str, osr: &str, rate: f32) -> i32 {
 
 #[test]
 fn hehehe_combo_matches_osr_header() {
-    // tick 逐格门修复（stable 取证 2026-10-11：head/tail 门 + 格点区间）
-    // 后 hub combo 与 stable 头精确一致（旧 641）。
+    // hub combo 按 tick 逐格门模型（head/tail 门 + 格点区间）与 stable
+    // 成绩头精确一致。
     let (score, header) = score_pair(HEHEHE_OSU, HEHEHE_OSR, 1.0);
     assert_eq!(score.judgement_counts, header);
     assert_eq!(hub_max_combo(HEHEHE_OSU, HEHEHE_OSR, 1.0), 679);
@@ -90,11 +90,10 @@ fn hehehe_combo_matches_osr_header() {
 #[test]
 fn donut_combo_matches_osr_header() {
     let (score, _) = score_pair(DONUT_OSU, DONUT_OSR, 1.5);
-    // 对象级候选后 1462 vs stable 头 1459（差 3——判定/相位残差 + hub 的
+    // hub 1462 vs stable 头 1459（差 3——判定/相位残差 + hub 的
     // 列级 tick 槽在重叠 LN 下的近似）。
     assert_eq!(hub_max_combo(DONUT_OSU, DONUT_OSR, 1.5), 1462);
-    // Ours = 99.02；header = 99.01（200+1/100−1 相位残差在 acc 上的投影，
-    // 对象级候选重构 2026-10-11 后的在库基线）。
+    // Ours = 99.02；header = 99.01（200+1/100−1 相位残差在 acc 上的投影）。
     assert_eq!((score.accuracy() * 100.0 * 100.0).round() / 100.0, 99.02);
 }
 

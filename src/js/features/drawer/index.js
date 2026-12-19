@@ -1,4 +1,4 @@
-// Settings panel (docs/dev/frontend-redesign-spec.md §2): slides in from the
+// Settings panel (docs/dev/frontend-redesign-spec.md §7): slides in from the
 // left with an icon rail of four sections — 谱面 (object counts + local
 // offset) / 播放 (the set-once playback settings) / 皮肤 (the skin stack and
 // list, owned by features/skins) / 高级 (debug stats + general settings) —
@@ -10,7 +10,7 @@
 // controls (Auto, score mode, score meter, background dim) live in the
 // replay panel but are still wired here by id.
 //
-// There is no rate control (docs/dev/frontend-redesign-spec.md §2): a replay
+// There is no rate control (docs/dev/frontend-redesign-spec.md §1): a replay
 // plays at the rate its mods imply, an Auto session at 1.0x or at the rate of
 // the replay it was switched from.
 //
@@ -36,7 +36,7 @@ let searchInput = null;
 let autoSwitch = null;
 let scoreboardSwitch;
 
-// 播放页 · 轨道位置（批次二）
+// 播放页 · 轨道位置
 let stageFollowSwitch = null;
 let stagePanBlock = null;
 let stagePanSlider = null;
@@ -205,7 +205,7 @@ function renderDebug() {
 function onAutoChange() {
   const s = ctx.store.get();
   if (autoSwitch.checked && s.sessionKind === 'replay' && s.replayChartPath) {
-    // Enter Auto at the replay's own rate (legacy switch-in semantics).
+    // Enter Auto at the replay's own rate.
     void ctx.sessions.openAutoSession(s.replayChartPath, false, s.rate || 1.0, true);
   } else if (!autoSwitch.checked && s.sessionKind === 'auto' && s.osrPath) {
     // Back to the replay the Auto session came from.
@@ -214,7 +214,7 @@ function onAutoChange() {
   autoSwitch.blur();
 }
 
-// --- 轨道位置（批次二）--------------------------------------------------------
+// --- 轨道位置 --------------------------------------------------------
 
 function fmtPan(v) {
   return v > 0 ? `+${v}` : String(v);
@@ -244,10 +244,10 @@ function onStageFollowChange() {
   ctx.store.set({ stageFollowSkin: stageFollowSwitch.checked });
   applyStageLayout();
   scheduleStageSave(0);
-  stageFollowSwitch.blur(); // keep Space = play/pause (spec §3)
+  stageFollowSwitch.blur(); // keep Space = play/pause (docs/dev/frontend-redesign-spec.md §14)
 }
 
-// 计分模式（批次四 F3）：'v1' | 'v2' | 'lazer'——wasm 侧重建判定层 + hub
+// 计分模式：'v1' | 'v2' | 'lazer'——wasm 侧重建判定层 + hub
 // （换规则重判），画面全链跟随；只管当前回放，不落盘（打开回放时跟随
 // 回放本身的模式）。
 function onScoreModeChange(mode) {
@@ -265,7 +265,7 @@ function onStagePanInput() {
 }
 
 function onStagePanPointerUp() {
-  stagePanSlider.blur(); // keep Space = play/pause (spec §3)
+  stagePanSlider.blur(); // keep Space = play/pause (docs/dev/frontend-redesign-spec.md §14)
   scheduleStageSave(0); // 松手立即落盘（取消在途的拖动静默定时器）
 }
 
@@ -385,13 +385,13 @@ export default {
 
     toggleBtn.addEventListener('click', () => {
       toggle();
-      toggleBtn.blur(); // keep Space = play/pause (spec §3)
+      toggleBtn.blur(); // keep Space = play/pause (docs/dev/frontend-redesign-spec.md §14)
     });
     tabs.addEventListener('click', (e) => {
       const tab = e.target.closest('.drawer-tab');
       if (tab) switchTab(tab.dataset.tab);
     });
-    // 点空白丝滑收回（spec §2）：panel 与 ⚙ 之外的任何按下。
+    // 点空白丝滑收回（docs/dev/frontend-redesign-spec.md §7）：panel 与 ⚙ 之外的任何按下。
     document.addEventListener('mousedown', (e) => {
       // The dispatch path, not e.target.contains: a skin row re-renders on
       // its own mousedown, so the target is already detached here.
@@ -404,7 +404,7 @@ export default {
       }
     });
     // Esc in the 高级 select never reaches keys.js (input focus yields) —
-    // close the drawer from here like the old settings flyout did.
+    // close the drawer from here.
     drawer.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -426,7 +426,7 @@ export default {
       const b = e.target.closest('[data-mode]');
       if (!b) return;
       onScoreModeChange(b.dataset.mode);
-      b.blur(); // keep Space = play/pause (spec §3)
+      b.blur(); // keep Space = play/pause (docs/dev/frontend-redesign-spec.md §14)
     });
     scoreMeter.addEventListener('change', () => {
       ctx.store.set({ scoreMeter: scoreMeter.value });
@@ -486,7 +486,7 @@ export default {
     autoSwitch.disabled = !(isAuto ? s.osrPath : s.sessionKind === 'replay' && s.replayChartPath);
     if (scoreboardSwitch.checked !== s.scoreboard) scoreboardSwitch.checked = s.scoreboard;
 
-    // 轨道位置（批次二）：开关/滑块读数；关闭开关（手动模式）才显示滑块
+    // 轨道位置：开关/滑块读数；关闭开关（手动模式）才显示滑块
     // 块。滑块 value 只在读数不一致时写（拖动中 input 已同步 store，
     // 每帧回写会与手指打架）。
     stageFollowSwitch.checked = !!s.stageFollowSkin;
@@ -501,7 +501,7 @@ export default {
       bgDimSlider.value = String(Math.round((1 - s.bgBrightness) * 100));
       renderBgDimValue();
     }
-    // 计分模式（批次四 F3）：选中态（值不变不写 DOM——store 每 tick 广播）。
+    // 计分模式：选中态（值不变不写 DOM——store 每 tick 广播）。
     const mode = s.scoreMode === 'v2' || s.scoreMode === 'lazer' ? s.scoreMode : 'v1';
     if (mode !== lastScoreMode) {
       lastScoreMode = mode;

@@ -2,8 +2,8 @@
 // audio-visual servo clock + CPU/GPU pipeline + transport (play / pause /
 // seek / scrub).
 //
-// Ported 1:1 from the legacy monolith src/js/app.js. The clock, servo and
-// scrub semantics ARE the acceptance criteria — do not "simplify" them.
+// The clock, servo and scrub semantics ARE the acceptance criteria — do
+// not "simplify" them.
 
 import store, { playbackOffsets } from './store.js';
 import { convertFileSrc, errorMessage, invoke, unwrap } from './ipc.js';
@@ -110,7 +110,7 @@ export async function lazerSceneReady() {
   } while (awaited !== sceneReady);
 }
 
-// lazer 渲染模式的游玩画面（PLAN D14 L3）：会话建好、切到 lazer 或 lazer 皮肤栈
+// lazer 渲染模式的游玩画面（PLAN D14）：会话建好、切到 lazer 或 lazer 皮肤栈
 // 变化时，向后端取场景（皮肤查找结果 + 本机 lazer 设置）交给预览；未设场景的
 // 会话在 lazer 模式下仍画 stable 游玩画面。
 let lazerSceneGeneration = 0;
@@ -234,7 +234,7 @@ function refreshPlayTiming() {
   setResultsMs(Number(meta.outro_ms), meta.lazer_results);
   const s = store.get();
   const patch = { playStartMs, skipPlan: JSON.parse(meta.skip_plan || 'null'), scrollSetting: Number(meta.scroll_setting) };
-  // lazer 的游玩段止于推送结算页（L4.4），随场景变。
+  // lazer 的游玩段止于推送结算页，随场景变。
   const durationMs = Number(meta.duration_ms);
   if (Number.isFinite(durationMs) && durationMs > playStartMs) patch.durationMs = durationMs;
   if (s.nowMs === s.playStartMs) patch.nowMs = playStartMs;
@@ -303,7 +303,7 @@ function imageTable(images) {
 // `scoreMode`：新打开回放传回放本身的模式；换肤重建缺省继承当前模式。
 export function createReplayPreview(data, introActions = [], scoreMode = store.get().scoreMode || 'v1') {
   // Random replays are refused: the shuffled columns are not reproduced,
-  // so the judgements would be wrong (release 1 plan, option C).
+  // so the judgements would be wrong.
   if (data.random) throw new Error(window.I18N.t('error.random'));
   const { names, bytes } = imageTable(data.images);
   // Reserve the deferred skin slots before loadSkinElement receives the bytes.
@@ -317,12 +317,12 @@ export function createReplayPreview(data, introActions = [], scoreMode = store.g
   );
   if (data.songselect) next.setSongselect(JSON.stringify(data.songselect));
   if (introActions.length) next.restoreIntro(JSON.stringify(introActions));
-  // 轨道位置（批次二）：新会话带上前端保存的开关/平移（默认跟随皮肤）。
+  // 轨道位置：新会话带上前端保存的开关/平移（默认跟随皮肤）。
   const stage = store.get();
   next.setStageLayout(stage.stageFollowSkin, stage.stagePanX);
   next.setBgBrightness(stage.bgBrightness);
   next.setRenderMode(stage.renderMode);
-  // 计分模式（批次四 F3）：重建判定层+hub。
+  // 计分模式：重建判定层+hub。
   if (typeof next.setScoreMode === 'function') next.setScoreMode(scoreMode);
   next.setScoreMeter(stage.scoreMeter, stage.scoreMeterSize);
   next.setProgressBar(stage.progressBar);
@@ -344,7 +344,7 @@ export function createAutoPreview(data, rate) {
     data.date_text ?? '',
   );
   if (data.songselect) next.setSongselect(JSON.stringify(data.songselect));
-  // 轨道位置（批次二）：与 createReplayPreview 同款（换肤/换倍速重建也
+  // 轨道位置：与 createReplayPreview 同款（换肤/换倍速重建也
   // 必须继承，否则一次重建就把用户摆好的轨道位置打回默认）。
   const stage = store.get();
   next.setStageLayout(stage.stageFollowSkin, stage.stagePanX);
@@ -358,7 +358,7 @@ export function createAutoPreview(data, rate) {
   return next;
 }
 
-/// 计分模式（批次四 F3）：'v1' | 'v2' | 'lazer'——同一 preview 内由 wasm
+/// 计分模式：'v1' | 'v2' | 'lazer'——同一 preview 内由 wasm
 /// 重建判定层与 hub（换规则重判），时间轴/音频不动；画面全链（判定图/
 /// combo/血条/结算）随重判结果，下一帧起生效。
 export function setScoreMode(mode) {
@@ -402,7 +402,7 @@ const eng = {
   loaderLow: null,    // PlayerLoader track filters (songGain → low → high → master)
   loaderHigh: null,
   applauseSrc: null,  // 结算场景掌声（走同一 masterGain）
-  applausePending: null, // 掌声加载单飞句柄（在途 promise；v6 堆叠修复）
+  applausePending: null, // 掌声加载单飞句柄（在途 promise）
   openingQueue: [],
   openingSources: [],
   gameplayBuffers: new Map(), // lazer 游玩音效：文件名 → Promise<AudioBuffer|null>
@@ -415,7 +415,7 @@ const eng = {
   scrubWasPlaying: false,
   gpuSprites: 0,      // sprites in the last built GPU draw list (HUD)
   gpuProbePromise: null,
-  sceneHintShown: false, // CPU 管线场景缺席提示（每会话一次，P2-8）
+  sceneHintShown: false, // CPU 管线场景缺席提示（每会话一次）
   // Debug HUD EMA samplers over renderNow, see perfSample().
   perf: { lastTs: null, fps: null, frameMs: null, wasmMs: null, blitMs: null },
 };
@@ -450,7 +450,7 @@ function drawRawFrame(view) {
 function renderNow(ms) {
   const s = store.get();
   if (!s.open) return;
-  // 场景帧（工 B/C）：sceneOf ≠ play → 选曲/结算——场景时钟即画面时钟，
+  // 场景帧：sceneOf ≠ play → 选曲/结算——场景时钟即画面时钟，
   // 伺服延迟补偿不参与。GPU collect+submit 同非场景分支；CPU 管线场景缺席
   // （wasm 侧钳进游玩段冻结）——与 hub 同款降级。
   const scene = sceneOf(ms, s.durationMs, s.playStartMs);
@@ -460,7 +460,7 @@ function renderNow(ms) {
     return;
   }
   if (scene !== 'play') {
-    // 缓冲门（v6 分批加载）：目标段家族未热更新完成 → BG 高斯模糊+提示
+    // 缓冲门（分批加载）：目标段家族未热更新完成 → BG 高斯模糊+提示
     // 覆盖（canvas 保留上一帧），加载完成自动揭幕。选曲段/结算段各自判断。
     const familyReady = scene === 'results'
       ? s.resultsReady
@@ -483,7 +483,7 @@ function renderNow(ms) {
       perfSample(t0, t0, performance.now());
     } else {
       // CPU 管线场景缺席（wasm 侧钳进游玩段冻结）——画面静默冻结帧，
-      // 状态条提示一次（P2-8：词条此前不存在）。
+      // 状态条提示一次。
       if (!eng.sceneHintShown) {
         eng.sceneHintShown = true;
         store.setStatus(window.I18N.t('pipeline.sceneGpuOnly'));
@@ -608,11 +608,10 @@ async function togglePipeline() {
 }
 
 // GPU bring-up serialization: switchToGpu / reattachAfterReload each create
-// a NEW wgpu device on the SAME canvas. Overlapping bring-ups (rapid skin
-// switches, rebuild racing the auto-entry) are a real freeze — the drop
-// feature's own history: "two concurrent gpuInit calls on one canvas".
-// Chain them; at most one bring-up is in flight, a failed one never blocks
-// the next.
+// a NEW wgpu device on the SAME canvas. Two concurrent gpuInit calls on one
+// canvas (rapid skin switches, rebuild racing the auto-entry) freeze the
+// whole window. Chain them; at most one bring-up is in flight, a failed one
+// never blocks the next.
 let gpuBringUp = Promise.resolve();
 function queuedGpuBringUp(run) {
   const result = gpuBringUp.then(run, run);
@@ -757,7 +756,7 @@ function clockChartMs() {
   return clockSourceMs() + eng.srcClock.musicStartMs;
 }
 
-// --- 分批加载（v6）-------------------------------------------------------------
+// --- 分批加载 -------------------------------------------------------------
 // 结算/选曲家族在游玩首帧之后由 JS 分片驱动 wasm 热更新（loadSkinElement：
 // 解码→槽位原地替换→热上传），每元素让出主线程防长冻结；家族完成置 store
 // 标志（resultsReady/selectReady）供渲染缓冲门消费。stable 同构：换肤只预
@@ -765,9 +764,8 @@ function clockChartMs() {
 
 const deferredState = { generation: 0, selectReady: Promise.resolve() };
 
-// 世代令牌（重构 P0-2）：任何会话重建都递增 generation——在飞的旧分批
-// 循环发现世代或会话失配即自行终止，不再把旧皮肤字节热写进新会话。
-// （started/results/select 三个字段只写不读，随本刀删除。）
+// 世代令牌：任何会话重建都递增 generation——在飞的分批
+// 循环发现世代或会话失配即自行终止，不把旧皮肤字节热写进新会话。
 function resetDeferred() {
   deferredState.generation += 1;
   deferredState.selectReady = Promise.resolve();
@@ -818,7 +816,7 @@ function tick(ms) {
   if (!s.playing) return;
   // store.set mutates `s` in place: keep the previous frame's time.
   const prevMs = s.nowMs;
-  // 成片时间轴（工 C）：nowMs ∈ [playStart − SELECT_MS, duration + RESULTS_MS]。
+  // 成片时间轴：nowMs ∈ [playStart − SELECT_MS, duration + RESULTS_MS]。
   // The intro follows its audition clock when audible, then the wall clock.
   if (sceneOf(s.nowMs, s.durationMs, s.playStartMs) === 'select') {
     const wall = ms - (eng.lastWallMs ?? ms);
@@ -854,11 +852,11 @@ function tick(ms) {
     const source = playOneShot(buffer, late * (rate ?? 1) / (1000 * s.rate), gain ?? 1, rate ?? 1);
     if (source) eng.openingSources.push(source);
   }
-  // 跨入结算段：歌声继续（用户裁定 2026-11-19；音量渐降已由
-  // scheduleSongGain 按音频时钟排好，段末停机硬切）。applause
-  // 为**电平触发 + 单飞**：进段后时刻一到位即发起加载（窗口内不重复挂
-  // 回调——v6 初版的每 tick 挂 .then 在 resolve 时 N 层同时起播，相干叠
-  // 加 +20log10(N) dB，即"响度 1000%"实机事故）；回调内重查全部门卫，
+  // 跨入结算段：歌声继续，音量渐降由
+  // scheduleSongGain 按音频时钟排好，段末停机硬切。applause
+  // 为电平触发 + 单飞：进段后时刻一到位即发起加载，窗口内不重复挂
+  // 回调——每 tick 都挂 .then 时，resolve 一到 N 层会同时起播、相干叠
+  // 加 +20log10(N) dB（多份掌声同时响）；回调内重查全部门卫，
   // 失格不置位（回拖重进自然重响）。
   if (sceneOf(now, s.durationMs, s.playStartMs) === 'results' && !s.loop && !eng.resultsEntered && !LAZER_RESULTS) {
     eng.resultsEntered = true;
@@ -883,15 +881,14 @@ function tick(ms) {
       if (!cs.playing) return;
       if (cs.nowMs < cs.durationMs + APPLAUSE_AT_MS) return;
       eng.applausePlayed = true;
-      // offset 在起播时刻按当前播放头算（P1-2 seek 对齐）：慢加载/暂停
-      // 恢复都从掌声对应进度起——"结算段中段恢复=原位继续"的注释自此
-      // 成真（行为变更：恢复续播掌声按原位续，此前重头；总案 P1-2）。
+      // offset 在起播时刻按当前播放头算：慢加载/暂停
+      // 恢复都从掌声对应进度起（结算段中段恢复 = 原位继续）。
       const offsetMs = cs.nowMs - (cs.durationMs + APPLAUSE_AT_MS);
       eng.applauseSrc = playOneShot(buffer, Math.max(0, offsetMs) / (1000 * cs.rate));
     });
   }
   if (s.loop && sceneOf(now, s.durationMs, s.playStartMs) === 'results') {
-    // Loop：不进结算，回卷重看（原语义）。
+    // Loop：不进结算，回卷重看。
     stopPlayback();
     seekTo(s.playStartMs);
     void resumeWhenIdle();
@@ -907,10 +904,10 @@ function tick(ms) {
   eng.rafId = requestAnimationFrame(tick);
 }
 
-// --- 场景段共享（工 A/B/C）-------------------------------------------------------
+// --- 场景段共享 -------------------------------------------------------
 
 // 段常量（SELECT_MS/RESULTS_MS/APPLAUSE_AT_MS）单一来源 = core/segments.js
-// （P1-4/5 收拢；wasm 侧对应常量的同步契约见其文件头）。
+// （wasm 侧对应常量的同步契约见其文件头）。
 
 const soundCache = new Map();
 let showToken = 0;
@@ -957,7 +954,7 @@ function loadLazerSound(sample) {
   return promise;
 }
 
-// lazer 模式的游玩音效（L3.5：打击音、NC 节拍）：会话算出 cue 表（与导出
+// lazer 模式的游玩音效（打击音、NC 节拍）：会话算出 cue 表（与导出
 // 同一份），场景就绪时解码音效文件；播放中按音频时钟提前排程
 // （start(when) 采样级对齐），停止或拖动时全部撤掉。
 const GAMEPLAY_LOOKAHEAD_MS = 200;
@@ -1084,7 +1081,7 @@ async function loadOpeningCues(s) {
     gain: cue.lazer ? effectGain : 1,
     buffer: await (cue.lazer ? loadLazerSound(cue.sample) : load(cue.fallbackCount && !numbered ? 'count' : cue.sample)),
   })));
-  // lazer 的选曲与结算音效（L4.4）：与导出同一张 cue 表，按帧触发。
+  // lazer 的选曲与结算音效：与导出同一张 cue 表，按帧触发。
   const ui = s.renderMode === 'lazer' ? await loadUiCues() : [];
   return queue.concat(ui)
     .filter(({ buffer, timeMs, rate }) => buffer && timeMs + buffer.duration * 1000 * s.rate / (rate ?? 1) > s.nowMs)
@@ -1099,7 +1096,7 @@ function stopApplause() {
 }
 
 /// 退出结算段状态（停掌声 + 复位一次性跨入标志）。scrub/新会话回谱面段、
-/// 重看时调用；是否曾在场景由 nowMs 位置派生，不再单独存状态。
+/// 重看时调用；是否曾在场景由 nowMs 位置派生，不单独存状态。
 function exitResults() {
   showToken += 1;
   stopApplause();
@@ -1310,7 +1307,7 @@ function applyVolume() {
   if (eng.masterGain) eng.masterGain.gain.value = s.muted ? 0 : s.volume;
 }
 
-// 结算段歌声续播（用户裁定 2026-11-19）：进结算段后 300 时间轴毫秒内线性
+// 结算段歌声续播：进结算段后 300 时间轴毫秒内线性
 // 降到 0.7，此后保持；结算段末随停机硬切。须与导出音轨一致
 // （export/soundtrack.rs RESULTS_MUSIC_GAIN / RESULTS_DUCK_MS）。
 const RESULTS_MUSIC_GAIN = 0.7;
@@ -1318,7 +1315,7 @@ const RESULTS_DUCK_MS = 300;
 
 // Song-only gain (src → songGain → masterGain): the results duck must not
 // touch the applause, which rides the master gain directly. lazer's
-// PlayerLoader filters the track (L4.2): songGain → low-pass → high-pass,
+// PlayerLoader filters the track: songGain → low-pass → high-pass,
 // transparent outside it (low-pass at Nyquist, high-pass at 0 Hz).
 function getSongGain() {
   if (!eng.songGain) {
@@ -1422,7 +1419,7 @@ function scheduleSongGain() {
   }
   resetLoaderFilters();
   const { durationMs } = store.get();
-  // lazer 的结算页不动音乐（L4.4）。
+  // lazer 的结算页不动音乐。
   if (LAZER_RESULTS) {
     gain.cancelScheduledValues(0);
     gain.setValueAtTime(1, eng.audioCtx.currentTime);
@@ -1449,7 +1446,7 @@ function ensureAudioContext() {
 
 // 结算掌声衰减：皮肤 applause 文件母带电平普遍贴 0dBFS，且结算段歌声已降
 // 到 0.7（掩蔽有限），原样播放感知响度远超游玩音乐——固定 0.5×（主音量滑条仍
-// 生效；stable 靠歌尾垫着掩蔽，我们用衰减补平衡）。觉轻觉重调此值。
+// 生效；stable 靠歌尾垫着掩蔽，此处以衰减补平衡）。
 const APPLAUSE_GAIN = 0.5;
 
 // volume：一个数（两声道同值）或 [左, 右]（lazer 的声像）；rate：播放频率。
@@ -1507,8 +1504,8 @@ function seekTo(ms) {
 
 // Relative seek (dock ±5s buttons, arrow keys, Home/End). Reuses the scrub
 // contract verbatim: pause the audio ONCE here (freezing at the sampled
-// clock position), move, restart — never a stop/start per keypress, which
-// is what made notes bounce against the audio clock.
+// clock position), move, restart — a stop/start per keypress races the
+// audio clock and the notes visibly bounce against it.
 function nudge(deltaMs) {
   const s = store.get();
   if (!s.open || s.scrubbing) return;
@@ -1521,10 +1518,10 @@ function nudge(deltaMs) {
   if (wasPlaying) void resumeWhenIdle();
 }
 
-// Scrub semantics (ported verbatim): pause the audio ONCE at drag start,
+// Scrub semantics: pause the audio ONCE at drag start,
 // render through the drag without thumb write-back (the finger owns it),
-// restart audio on release. Per-input stop/restart raced the audio clock
-// and made the notes bounce.
+// restart audio on release. Per-input stop/restart races the audio clock
+// and makes the notes bounce.
 function scrubStart() {
   const s = store.get();
   const running = s.playing || eng.playRequest !== null;
@@ -1722,7 +1719,7 @@ export default {
       if (editIntro('click', x, y)) gpuCanvas.focus();
     });
     pipelineBtn.addEventListener('click', () => {
-      pipelineBtn.blur(); // keep Space = play/pause (spec §3)
+      pipelineBtn.blur(); // keep Space = play/pause (docs/dev/frontend-redesign-spec.md §14)
       void togglePipeline();
     });
   },

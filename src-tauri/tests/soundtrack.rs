@@ -1,4 +1,4 @@
-//! Export soundtrack across the results segment (user ruling 2026-11-19):
+//! Export soundtrack across the results segment:
 //! the song keeps playing, ducking linearly to 0.7× over the first 300ms of
 //! results, then holds until the video ends. A constant (DC) "song" makes
 //! the gain readable sample by sample.
@@ -91,7 +91,7 @@ fn mods_offset(osr: &[u8]) -> usize {
     i + 12 + 4 + 2 + 1
 }
 
-/// Stable-style NC (release 1, option B): the whole rate resamples (osu
+/// Stable-style NC: the whole rate resamples (osu
 /// wiki: NC is DT with a higher pitch) and Nightcore's beat plays from the
 /// skin's `nightcore-*` samples; plain DT keeps stretching with no beat.
 #[test]

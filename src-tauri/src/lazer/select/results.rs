@@ -1,4 +1,4 @@
-//! Resolve the results screen (L4.3) from the local installation: the
+//! Resolve the results screen from the local installation: the
 //! beatmap's metadata, the replay's identity and the beatmap's other local
 //! scores.
 //!

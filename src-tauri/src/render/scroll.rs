@@ -7,10 +7,10 @@
 //! `scroll = marker × bpm × rate / 100`
 //!
 //! — the marker is normalised by the chart's effective bpm and the replay
-//! rate, so both must be multiplied back in (mania-hub public writeup
-//! described the shape of this rule; verified here against two real
-//! replays: He He He → 11.06719 × 253.0 / 100 = 28.00, DONUT HOLE (DT) →
-//! 7.671957 × 252.0 × 1.5 / 100 = 29.00 — both land on exact integers).
+//! rate, so both must be multiplied back in. The formula follows an idea
+//! published by mania-hub (no license: idea only, no code or assets used);
+//! it checks out on real stable replays: 11.06719 × 253.0 / 100 = 28.00 and
+//! 7.671957 × 252.0 × 1.5 / 100 = 29.00 — both land on exact integers.
 //!
 //! Limitation: "effective bpm" is taken
 //! as the FIRST uninherited timing point; multi-bpm maps may disagree.

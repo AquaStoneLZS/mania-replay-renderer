@@ -1,13 +1,11 @@
-//! 选曲场景 draw-list builder（规格 §8.3；2026-11-20 按 stable 实机截图重构）。
+//! 选曲场景 draw-list builder（几何与动画按 stable 实机行为标定）。
 //!
-//! 几何锚 = x768 逻辑单位（附录A 统一坐标；屏高 = 768）；全部行为（静态
+//! 几何锚 = x768 逻辑单位（统一逻辑坐标；屏高 = 768）；全部行为（静态
 //! 形态 + 入场/展示/转场动画 + 光标）是**场景时间 t 的纯函数**——预览与
 //! 导出同帧同画面（PLAN D3 预览即所得）。
 //!
-//! 出处：常量注释里的"实机"= stable 实机录像反推（2026-11-20 用户截图：
-//! ChiZeSQRnew3 皮肤、2000×1126 有损图，皮肤贴图按模板匹配定位）；"wiki"
-//! = osu 官方 wiki（Skinning/Interface 选曲段、skin.ini [Colours]）。实机
-//! 常量待无损 1080p 截图复核。
+//! 出处：常量注释里的"实机"= stable 实机录像反推；"wiki"
+//! = osu 官方 wiki（Skinning/Interface 选曲段、skin.ini [Colours]）。
 //!
 //! 皮肤贴图层一律**原尺寸、不裁剪**：投皮把整页装饰画进 `selection-mode`
 //! （左下锚）与 `mode-*-small`（模式钮中心锚）两张大图，stable 照原样画。
@@ -23,7 +21,7 @@ use crate::skin::ElementKind;
 pub mod c {
     use crate::text::TextStyle;
 
-    // ---- 信息栏五行（stable 取证 2026-11-21）：左上锚、480 坐标、无投影；
+    // ---- 信息栏五行（stable 实机行为）：左上锚、480 坐标、无投影；
     // 标题 18 号、作者 12 号、第 3 行 12 号粗体、第 4 行 12 号、第 5 行 8 号。
     pub const INFO_POS: [(f32, f32); 5] = [(21.0, -3.0), (23.0, 12.0), (1.0, 24.0), (1.0, 36.0), (1.0, 48.0)];
     pub const INFO_STYLES: [TextStyle; 5] = [
@@ -35,14 +33,13 @@ pub mod c {
 
     // ---- 排行榜：成绩范围下拉头 + 空态框（实机）----
     pub const LB_X: f32 = 4.8;
-    /// 首行 J = 榜单裁剪框顶 92 + 4（x480；stable 取证 2026-11-21，实机
-    /// 截图等第中心复核）。
+    /// 首行 J = 榜单裁剪框顶 92 + 4（x480；stable 实机行为）。
     pub const LB_ROW_Y: f32 = 155.0;
     pub const LB_ROW_SPACING: f32 = 52.8;
     /// 完整落在榜单裁剪框 (−5, 92, 290, 267)@480 里的行数。
     pub const LB_ROWS: usize = 7;
     /// 行内各元素相对行锚点 (LB_X, J) 的位置（x768 = 480 × 1.6；stable
-    /// 取证 2026-11-21）：等第居中 (46, 14.6)、名字左上 (58, 0)、分数行左上
+    /// 实机行为）：等第居中 (46, 14.6)、名字左上 (58, 0)、分数行左上
     /// (58, 15)、右侧文字右上 (236, 0)、新成绩时间左中 (258, 15)。本地成绩
     /// 不画头像；名次数字建出时透明、只在悬停时淡入，成片里不可见。文字的
     /// 字号、投影/描边与折行见 session（stable 文字排版）。
@@ -51,7 +48,7 @@ pub mod c {
     pub const LB_LINE: (f32, f32) = (92.8, 24.0);
     pub const LB_RIGHT: (f32, f32) = (377.6, 0.0);
     pub const LB_AGE: (f32, f32) = (412.8, 24.0);
-    /// 新成绩标记（stable 取证 2026-12-03）：有时间文字（<96 小时）的行在
+    /// 新成绩标记（stable 实机行为）：有时间文字（<96 小时）的行在
     /// (248, J+15)@480 处画一个白色"圆圈里向上箭头"图标——18 号图标文字、
     /// 中心锚、默认投影。墨迹圆直径 = 字形 1536/1792 em × 18 号 em 24 = 20.6；
     /// 文字框中心比墨迹中心低 1.7、偏右 0.3，墨迹中心取 (396.5, 22.3)。
@@ -122,7 +119,7 @@ pub mod c {
     pub const THUMB: (f32, f32, f32) = (9.0, 115.0, 85.0);
     /// 模式小图标（钢琴；内置图，程序化近似）：相对行左缘 x、相对行中心 y、宽、高。
     pub const ICON: (f32, f32, f32, f32) = (130.4, -31.6, 23.8, 21.1);
-    /// 三行文字（stable 取证 2026-11-21，480 坐标、左中锚、相对行锚点 =
+    /// 三行文字（stable 实机行为，480 坐标、左中锚、相对行锚点 =
     /// 行板左中）：x = T + 偏移 (+1 给第 2、3 行)，T = 缩略图开 75 / 关 5，
     /// 偏移 = (带模式图标 20 / 否则 3) + 5；y = −16 / −4 / +7。
     pub const CAR_TEXT_T: (f32, f32) = (75.0, 5.0);
@@ -130,8 +127,8 @@ pub mod c {
     pub const CAR_TEXT_Y: [f32; 3] = [-16.0, -4.0, 7.0];
     /// 光标瞄准点（相对行左缘，x768）。
     pub const CURSOR_AIM_DX: f32 = 224.6;
-    /// 行状态色：选中集兄弟蓝 / 选中白（批次三）；收起曲包 玩过粉 / 未玩橙
-    /// （实机粗测）。
+    /// 行状态色：选中集兄弟蓝 / 选中白；收起曲包 玩过粉 / 未玩橙
+    /// （stable 实机录像反推）。
     pub const COL_SIBLING: [f32; 4] = [0.0, 150.0 / 255.0, 236.0 / 255.0, 240.0 / 255.0];
     pub const COL_SELECTED: [f32; 4] = [1.0, 1.0, 1.0, 220.0 / 255.0];
     pub const COL_PLAYED: [f32; 4] = [1.0, 166.0 / 255.0, 173.0 / 255.0, 240.0 / 255.0];
@@ -166,8 +163,8 @@ pub mod c {
     pub const LEVEL_COLOUR: [f32; 3] = [185.0 / 255.0, 145.0 / 255.0, 55.0 / 255.0];
 
     // ---- 底栏：selection-mode @ x480 140、四钮步进 48，左下锚贴屏底，
-    // **自然尺寸、不裁剪**（实机：ChiZeSQRnew3 的 1143×930 整页装饰左下
-    // 角落在 (222.5–223.5, 767.5–768.3)）----
+    // **自然尺寸、不裁剪**（某投皮的 1143×930 整页装饰左下角实测落在
+    // (222.5–223.5, 767.5–768.3)）----
     pub const BAR_BTN_XS: [f32; 4] = [224.0, 300.8, 377.6, 454.4];
     pub const BAR_BTN_BOTTOM: f32 = 768.0;
     /// mode-*-small 中心（实机：4400×2900 装饰的中心匹配到 (269.5, 712.5)；
@@ -175,11 +172,11 @@ pub mod c {
     /// vs Additive 0.48；wiki 表格写 Additive，以实机为准）。
     pub const MODE_ICON_CENTRE: (f32, f32) = (270.0, 712.5);
 
-    /// 光标停靠点（实机截图里玩家鼠标所在）与移动时长。
+    /// 光标停靠点（stable 实机录像反推的鼠标停靠位）与移动时长。
     pub const CURSOR_REST: (f32, f32) = (539.0, 442.0);
     pub const CURSOR_MOVE_MS: f32 = 250.0;
 
-    /// 背景压暗（2026-10-11 默认皮肤截图标定：stable 亮度 0.59–0.61）。
+    /// 背景压暗（stable 实机行为：默认皮肤亮度 0.59–0.61）。
     pub const BG_DIM_ALPHA: f32 = 0.4;
 
     // ---- 场景时间线 ----
@@ -197,7 +194,7 @@ pub mod c {
     pub const EXIT_CAR_PULL: f32 = 800.0;
 
     // ---- 入场动画（指数收敛 k^(dt/16.667)）----
-    /// carousel 整组 X：从屏外右侧整行平移进来（用户 2026-10-11 实机指认）；
+    /// carousel 整组 X：从屏外右侧整行平移进来（stable 实机行为）；
     /// 出屏下界 = DIFF_X_FROM_RIGHT 624，取 700 留余量。
     pub const ENTER_X_PULL: f32 = 700.0;
     pub const ENTER_X_K: f32 = 0.95;
@@ -339,7 +336,7 @@ pub struct Pulse {
 }
 
 /// 第 i 行（自 0）行底在场景时刻 t 的灰度（0..LB_PULSE_GREY）：首个峰值
-/// 落在行进场起点之后的第一个拍点（stable 取证 2026-11-21）。
+/// 落在行进场起点之后的第一个拍点（stable 实机行为）。
 pub fn pulse_grey(pulse: Pulse, row: usize, t_ms: f32) -> f32 {
     if !(pulse.beat_ms > 0.0) {
         return 0.0;
@@ -565,7 +562,7 @@ pub fn carousel_layout(
     rows
 }
 
-/// 光标位置（纯函数）：停在实机截图里的鼠标位；每个片头动作前
+/// 光标位置（纯函数）：停在 stable 实机录像反推的鼠标停靠位；每个片头动作前
 /// `CURSOR_MOVE_MS` 起缓动移到被点那一行，到动作时刻抵达，之后停住。
 pub fn cursor_at(
     t_ms: f32,
@@ -735,7 +732,7 @@ pub(crate) fn build_interactive_draw_list(
     draw_user_panel(out, gpu_skin, k, data, a);
     mark(out, start, Group::Down);
 
-    // ================= 分组 tab（wiki：142×24 左上锚、乘色；tab 文字待实机）
+    // ================= 分组 tab（wiki：142×24 左上锚、乘色）
     let start = out.len();
     if let Some(meta) = gpu_skin.meta(&ElementKind::SelectionTab).filter(|m| m.decoded) {
         let (tw, th) = (tex_w(meta), tex_h(meta));
@@ -882,7 +879,7 @@ fn draw_leaderboard(out: &mut Vec<Sprite>, skin: &GpuSkin, k: f32, data: &SsData
         }
     } else {
         // 行底：menu-button-background 左中锚于 (x, J+15)@480，缩放 0.55，
-        // RGB 随拍闪灰、精灵 α 0.3（stable 取证 2026-11-21）。
+        // RGB 随拍闪灰、精灵 α 0.3（stable 实机行为）。
         for (i, score) in data.scores.iter().take(c::LB_ROWS).enumerate() {
             let since = t_ms - (i as f32 * c::LB_STAGGER_MS).min(2500.0);
             let row_a = a * (since / c::LB_FADE_MS).clamp(0.0, 1.0);
@@ -1078,7 +1075,7 @@ fn draw_carousel(
         if version_line {
             push_text(out, skin, &format!("{prefix}_ver"), tx + 1.0, ty + y_ver, Origin::CentreLeft, k, a, text);
         }
-        // 段位小徽章（数据源已去 → 恒不画；路径保留）。
+        // 段位小徽章（payload 不下发 rank → 恒不画；路径保留）。
         if let Some(rank) = rank {
             if let Some(meta) = skin.meta(&ElementKind::RankingGradeSmall { grade: rank.min(5) }).filter(|m| m.decoded) {
                 let h = c::CAR_BADGE_H;

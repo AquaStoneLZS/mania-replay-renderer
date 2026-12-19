@@ -196,7 +196,7 @@ fn evaluate(start: f64, end: f64, previous: &[Option<(f64, f64)>]) -> (f64, f64)
 }
 
 /// Lazer source: osu.Game.Rulesets.Mania/MathUtils/LegacySortHelper.cs.
-/// Equal-time objects can swap, preserving the order used by the old client.
+/// Equal-time objects can swap, preserving the order stable produces.
 fn legacy_sort(notes: &mut [Note], depth: usize) {
     if notes.len() < 2 {
         return;

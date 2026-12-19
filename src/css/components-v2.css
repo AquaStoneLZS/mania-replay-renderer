@@ -274,7 +274,7 @@ input[type="range"].dock-slider:disabled {
 
 /* --- drop hint (empty state) ---------------------------------------------------- */
 
-/* Dark backdrop + faint triangles + a dashed drop card (plan §6) with a
+/* Dark backdrop + faint triangles + a dashed drop card with a
    headline and the accepted formats. The layer lets drops through; only the
    card takes clicks. */
 .drop-hint {
@@ -290,7 +290,7 @@ input[type="range"].dock-slider:disabled {
   z-index: 4;
 }
 
-/* Same removal-only semantics as the legacy build: applied once a session
+/* Removal-only semantics: applied once a session
    opens, never removed (there is no "close replay"). */
 .drop-hint--hidden {
   display: none;
@@ -500,10 +500,10 @@ input[type="range"].dock-slider:disabled {
   color: #eeeeee;
 }
 
-/* --- stage bar（成片时间轴，规格 §8.4）--------------------------------------- */
+/* --- stage bar（成片时间轴）--------------------------------------- */
 
-/* 选曲 | 谱面弹性 | 结算，分色 + 边界；段语义 = 成片时间段（§8.4）。改版后
-   (plan §2) 是贴在 dock 顶边的通栏细条，::before 把可点范围上下各扩 8px。 */
+/* 选曲 | 谱面弹性 | 结算，分色 + 边界；段语义 = 成片时间段。
+   贴在 dock 顶边的通栏细条，::before 把可点范围上下各扩 8px。 */
 .stagebar {
   position: relative;
   display: flex;
@@ -568,7 +568,7 @@ input[type="range"].dock-slider:disabled {
   pointer-events: none;
 }
 
-/* --- settings drawer internals (spec §2, 工序⑤) ----------------------------- */
+/* --- settings drawer internals (docs/dev/frontend-redesign-spec.md §7) ----------------------------- */
 
 /* Chart info card (谱面 tab): label column + value column. */
 .info-card {
@@ -634,7 +634,7 @@ input[type="range"].dock-slider:disabled {
   width: 100%;
 }
 
-/* 计分模式（批次四 F3）：三选一 chip 组（V1 / V2 / V3）。 */
+/* 计分模式：三选一 chip 组（V1 / V2 / V3）。 */
 .score-mode-block {
   margin-top: 4px;
 }
@@ -1014,12 +1014,12 @@ input[type="range"].dock-slider:disabled {
   cursor: default;
 }
 
-/* ⚙ in the dock (spec §2): open state echoes the drawer it owns. */
+/* ⚙ in the dock (docs/dev/frontend-redesign-spec.md §7): open state echoes the drawer it owns. */
 .dock-btn.is-open {
   color: var(--osu-accent);
 }
 
-/* --- 分批加载缓冲门（v6）--- */
+/* --- 分批加载缓冲门 --- */
 .buffer-overlay {
   position: absolute;
   inset: 0;
@@ -1328,7 +1328,7 @@ input[type="range"].dock-slider:disabled {
   background: var(--osu-danger);
 }
 
-/* --- lazer redesign building blocks (docs/dev/frontend-redesign-spec.md §1) --- */
+/* --- lazer redesign building blocks (docs/dev/frontend-redesign-spec.md §2) --- */
 
 /* Sheared panel/button: the box skews, its content counter-skews upright. */
 .lz-sheared {
@@ -1363,7 +1363,7 @@ input[type="range"].dock-slider:disabled {
   color: var(--osu-accent);
 }
 
-/* Mod tags (plan §1.4): soft scheme = the mod type hue darkened into the
+/* Mod tags: soft scheme = the mod type hue darkened into the
    fill, kept for the outline and lightened for the text. Ordered by type;
    3+ tags overlap and spread on hover. */
 .mod-tags {

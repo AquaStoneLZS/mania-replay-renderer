@@ -1,7 +1,7 @@
-//! B4 acceptance: parse the three real mania charts committed as fixtures
+//! Parse the three real mania charts committed as fixtures
 //! (YAVSRG repo, MIT) and spot-check known values (AGENTS.md §6 解析层:
-//! 谱面解析对照已知谱抽查). Ground truth was established with an independent
-//! Python probe before the parser was written.
+//! 谱面解析对照已知谱抽查). Ground truth was established with an
+//! independent probe.
 
 use osr_reply_loader::osu::{Beatmap, ObjectKind, TimingPoint};
 

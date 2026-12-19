@@ -58,7 +58,7 @@ impl History {
     }
 
     /// Draws the bottom meter. Geometry and blending follow the original
-    /// client's meter (stable 取证 2026-12-07); `arrow` is its built-in arrow
+    /// client's meter (stable 实机行为); `arrow` is its built-in arrow
     /// texture when the stable install provides one.
     pub(crate) fn draw(
         &self, out: &mut Vec<Sprite>, mode: Mode, size: f32, now: f32, judge: &ManiaJudge,

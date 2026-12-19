@@ -1,5 +1,5 @@
-//! lazer UI strings from the local install's satellite assemblies (PLAN D14
-//! L3.4). Skipped when lazer is not installed. The expected texts are the
+//! lazer UI strings from the local install's satellite assemblies (PLAN
+//! D14). Skipped when lazer is not installed. The expected texts are the
 //! installed resources' own entries, printed for review.
 
 use osr_reply_loader::lazer::{install, localisation::Localiser};

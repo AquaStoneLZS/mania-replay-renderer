@@ -7,7 +7,7 @@
 //! osu.Game/Screens/Play/Player.cs).
 //!
 //! The background stack runs on the game clock: its transforms take real
-//! milliseconds. After song select and the PlayerLoader (L4.2) the
+//! milliseconds. After song select and the PlayerLoader the
 //! gameplay screen takes the background over from the loader's state
 //! (`Entry`); without them it starts in its gameplay state. The cursor is
 //! taken to rest at the screen centre, so the parallax only scales.
@@ -169,7 +169,7 @@ pub(crate) fn draw_select(
         [grey, grey, grey, appear * alpha], u32::MAX - 4);
 }
 
-/// The results screen's background (L4.3), `r` real ms after the push.
+/// The results screen's background, `r` real ms after the push.
 /// The player's `fadeOut` skips the background once the results screen is
 /// current. The same beatmap background is reused at its settled break dim
 /// (the results push follows completion by 1050 ms); `ResultsScreen`

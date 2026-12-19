@@ -22,7 +22,7 @@ pub(super) fn is_replay_row(key: Option<ReplayKey<'_>>, name: &str, seconds: i64
 /// and osu.Game/Screens/Play/Leaderboards/SoloGameplayLeaderboardProvider.cs.
 /// The local result contains all matching scores. The scroll view limits
 /// the visible rows, and the current replay is inserted by the HUD.
-/// 用户裁定 2026-12-07：偏离 lazer。SoloGameplayLeaderboardProvider.cs
+/// Deviation from lazer: SoloGameplayLeaderboardProvider.cs
 /// (tag 2026.1117.0-lazer) does not exclude the replay being played from the
 /// local list; here the first stored score matching `replay` is dropped so the
 /// board does not show it twice.

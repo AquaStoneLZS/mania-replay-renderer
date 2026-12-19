@@ -221,7 +221,7 @@ mod tests {
         let mut held: Vec<&str> = cache.held(2).collect();
         held.sort_unstable();
         assert_eq!(held, ["deferred", "shared"]);
-        // Committing generation 3 instead (the old behaviour) would have
+        // Committing generation 3 instead would have
         // dropped `deferred` before B loaded it.
         let mut committed = Cache::new();
         committed.insert("deferred".into(), 1, 1);

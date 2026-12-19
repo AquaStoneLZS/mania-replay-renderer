@@ -1,4 +1,4 @@
-//! Single-frame stage renderer — Phase 1 P1.4.
+//! Single-frame stage renderer.
 //!
 //! Renders one deterministic frame of mania gameplay with tiny-skia (pure
 //! CPU 2D raster; PLAN D3: the SAME code renders preview frames and export
@@ -24,18 +24,20 @@ use tiny_skia::{Color, FilterQuality, Paint, Pixmap, PixmapPaint, Transform};
 use crate::judge::{NoteCell, NoteData};
 use crate::skin::{ElementKind, LoadedSkin};
 
-/// osu! playfield height in skin coordinates. `pub(crate)`: the GPU spike's
-/// draw-list builder mirrors draw()'s geometry against the same constants.
+/// osu! playfield height in skin coordinates. `pub(crate)`: the GPU
+/// pipeline's draw-list builder mirrors draw()'s geometry against the same
+/// constants.
 pub(crate) const PLAYFIELD_H: f32 = 480.0;
 /// Playfield width (skin.ini X values like ColumnStart live in this space).
 pub(crate) const PLAYFIELD_W: f32 = 640.0;
 /// Stable mania scroll is TIME-based and **HitPosition-independent**: a
 /// note crosses the FULL 480-unit playfield in ≈13720/scroll-setting ms
-/// (forum 976158, Full Tablet: "13720 is the distance from top to the max
-/// hit position, 480"); the skin's HitPosition only sets WHERE a note is
+/// (stable 实机录像反推: 13720 is the distance from the top to the max
+/// hit position of 480); the skin's HitPosition only sets WHERE a note is
 /// judged — i.e. how much of that travel is visible lead-in — never how
-/// fast notes fall. The old hit-scaled formula made every skin fall at a
-/// different speed for the same setting and halved clamped-low skins.
+/// fast notes fall. Scaling by HitPosition instead would make every skin
+/// fall at a different speed for the same setting and halve clamped-low
+/// skins.
 pub const SCROLL_TIME_MS: f32 = 13720.0;
 
 /// Scroll speed in osu units per real millisecond for a resolved setting.
@@ -79,9 +81,9 @@ pub fn normalize_bg_brightness(value: f64) -> f32 {
 /// centre band of it. Folding into playfield space subtracts the playfield's
 /// left edge in screen units (`origin_x / scale`); the pixel walk
 /// `origin_x + stage_x·scale` then collapses to `skin_x · scale` — identical
-/// to stable in the same window at ANY aspect ratio (FTR.LK 4K
+/// to stable in the same window at ANY aspect ratio (a 4K skin's
 /// ColumnStart 277 = centred in 854; pixel-calibrated against a live stable
-/// screenshot, 2026-10-10).
+/// screenshot).
 ///
 /// Centred mode (manual): our own semantics — playfield-centred plus the
 /// manual pan offset (see [`FrameParams::stage_pan_x`]).
@@ -111,7 +113,7 @@ pub struct FrameParams {
     pub canvas_h: u32,
     /// true = centre the stage (+ `stage_pan_x`); false = follow the
     /// skin's ColumnStart. The UI switch drives this (default = follow
-    /// skin); the CLI's `--stage` predates it.
+    /// skin); the CLI sets it via `--stage`.
     pub stage_centered: bool,
     /// Manual horizontal stage offset in osu units, applied ONLY to the
     /// centred position (the UI's manual mode): 0 = exactly centred.
@@ -131,7 +133,7 @@ pub struct FrameParams {
     /// `Processor::light_fx_elapsed`): drives the lightingL and stage-light
     /// fades. Empty vecs (test shorthand) disable the fades.
     pub light_fx: LightFx,
-    /// hub HUD 快照（仅 GPU 管线绘制；D11 拍板 hub 只铺 GPU）。None =
+    /// hub HUD 快照（仅 GPU 管线绘制；PLAN D11：hub 只铺 GPU）。None =
     /// hub 关闭（CPU 管线/测试 shorthand）——HUD 精灵整体缺席。
     pub hub: Option<crate::hub::HubSnapshot>,
     /// BG 显示亮度 0..1（stable 玩家"背景暗化"滑条；1.0 = 全亮）。
@@ -167,20 +169,20 @@ struct Texture {
     is2x: bool,
     /// Fraction of pixels with visible opacity (alpha > 10), computed once
     /// at load. A cap whose coverage is negligible (投皮 skins hide their
-    /// tail behind a fully transparent 1×1/128×1 image — Minto/izumi even
-    /// carry ONE stray opaque texel on a 1000² canvas) cannot cover the
-    /// body's seam overlap; "any opaque pixel" was fooled by exactly that
-    /// stray texel.
+    /// tail behind a fully transparent 1×1/128×1 image; some even carry
+    /// ONE stray opaque texel on a 1000² canvas) cannot cover the
+    /// body's seam overlap; an "any opaque pixel" test is fooled by exactly
+    /// that stray texel.
     opaque_ratio: f32,
     /// Whether painting this texture can change any pixel (any alpha > 0),
-    /// computed once at load alongside `opaque_ratio` — the old per-call
-    /// `paints_anything()` scan walked the WHOLE bitmap on every draw
-    /// call, a troll-sized body (128×40000) turning into megabytes of
-    /// scanning per visible LN per frame.
+    /// computed once at load alongside `opaque_ratio` — a per-call scan
+    /// would walk the WHOLE bitmap on every draw call, a troll-sized body
+    /// (128×40000) turning into megabytes of scanning per visible LN per
+    /// frame.
     paints_any: bool,
 }
 
-/// 静态层构建键（P2-4 显式失效键 + 轨道平移）：影响
+/// 静态层构建键（显式失效键 + 轨道平移）：影响
 /// [`StageRenderer::build_static_layer`] 输出的全部帧参数维度——canvas
 /// 尺寸、BG 亮度、stage 居中/皮肤布局、平移量。**新失效维度必须进这
 /// 里**（`static_layer_version` 是重建的派生物、只负责 GPU 重传判定）。
@@ -209,7 +211,7 @@ pub struct StageRenderer {
     /// Cached static stage layer (background/columns/lines/sides/hint):
     /// rebuilt only when its KEY changes and blitted per frame.
     static_layer: Option<Pixmap>,
-    /// 静态层构建键（P2-4 显式失效键 + 轨道平移）：canvas 尺寸 + BG 亮度
+    /// 静态层构建键（显式失效键 + 轨道平移）：canvas 尺寸 + BG 亮度
     /// + stage 居中/皮肤布局 + 平移量——判别逻辑见 [`StaticLayerKey`]。
     static_layer_key: StaticLayerKey,
     /// 静态层重建版本号：每次构建 +1。GPU 侧据此判定重传。**担保边界**：
@@ -220,7 +222,7 @@ pub struct StageRenderer {
     /// (grow-only, cleared before each use).
     scratch: Option<Pixmap>,
     /// 谱面 BG（hub 域 L0：伪键 __bg__.png；None = 无 BG，静态层维持
-    /// 旧纯色填充）。解码一次，静态层重建时按亮度绘制。
+    /// 纯色填充）。解码一次，静态层重建时按亮度绘制。
     bg_image: Option<Pixmap>,
 }
 
@@ -233,7 +235,7 @@ struct ElementAnim {
 
 
 /// Decode image bytes into a premultiplied-RGBA8 [`Pixmap`]. `pub(crate)`:
-/// the GPU spike builds its upload textures from the same decode path.
+/// the GPU pipeline builds its upload textures from the same decode path.
 /// In the preview, decodes are cached by content and the native side may
 /// send a cache marker in place of the bytes (`content_cache`).
 pub(crate) fn decode_pixmap_bytes(bytes: &[u8]) -> Option<Pixmap> {
@@ -471,7 +473,7 @@ impl StageRenderer {
         self.layout.hit_position as f32
     }
 
-    /// GPU spike: the cached static stage layer, built for `p` if its KEY
+    /// GPU path: the cached static stage layer, built for `p` if its KEY
     /// changed (see [`StaticLayerKey`] — [`Self::ensure_static_layer`]).
     /// Fully opaque and canvas-sized; the GPU path uploads it as one
     /// texture instead of blitting. Read-only access to the same cache:
@@ -484,7 +486,7 @@ impl StageRenderer {
             .unwrap_or(&[])
     }
 
-    /// 静态层统一失效判定 + 惰性重建（P2-4）：键 = canvas 尺寸 + BG 亮度
+    /// 静态层统一失效判定 + 惰性重建：键 = canvas 尺寸 + BG 亮度
     /// + stage 布局/平移（[`StaticLayerKey`]）；任何重建递增版本号供 GPU
     /// 侧重传判定。
     fn ensure_static_layer(&mut self, p: &FrameParams) {
@@ -509,10 +511,10 @@ impl StageRenderer {
         }
     }
 
-    /// GPU spike: the already-built static layer, if any (`framePrepareGpu`
+    /// GPU path: the already-built static layer, if any (`framePrepareGpu`
     /// ensures it exists before `gpuDraw` reads it — no `&mut` needed at
     /// submit time). Fourth item = rebuild VERSION: the GPU pipeline uses
-    /// it as the re-upload key（P2-4——曾经只对尺寸，BG 亮度重建不会重传）.
+    /// it as the re-upload key.
     pub fn cached_static_layer(&self) -> Option<(&[u8], u32, u32, u32)> {
         self.static_layer
             .as_ref()
@@ -564,7 +566,7 @@ impl StageRenderer {
     /// each call. The frame is FULLY opaque (opaque base fill, everything
     /// composited over it) and source-over onto an opaque destination
     /// keeps a=255 exactly — premultiplied therefore equals straight, so
-    /// the old per-frame unpremultiply scan (3.7MB) was a provable no-op
+    /// the per-frame unpremultiply scan (3.7MB) is a provable no-op
     /// and is skipped. Re-wire it only if semi-transparent frames ever
     /// appear.
     pub fn render_into(
@@ -601,7 +603,7 @@ impl StageRenderer {
     fn build_static_layer(&self, p: &FrameParams, brightness: f32) -> Pixmap {
         let mut pm = Pixmap::new(p.canvas_w, p.canvas_h).expect("static layer allocation");
         // BG 底绘（hub 域 L0）：cover-fit 铺满 + 亮度 alpha（stable 玩家
-        // "背景暗化"滑条语义：黑底上 alpha 合成 ≈ 亮度乘法）；无 BG 走旧
+        // "背景暗化"滑条语义：黑底上 alpha 合成 ≈ 亮度乘法）；无 BG 走
         // 纯色填充。轨道列底（不透明黑/Colour{n}）盖住台内——台外透出与
         // stable 一致。
         match &self.bg_image {
@@ -651,9 +653,9 @@ impl StageRenderer {
         // Column background (per-column `Colour{n}`, default black) + column
         // lines (`ColourColumnLine`, default white). stable floors every
         // column with OPAQUE black before `Colour{n}`: skins whose colour
-        // alpha is 0 (星見雅 `Colour1: 0,0,0,0`) net out to the pure-black
+        // alpha is 0 (某皮肤 `Colour1: 0,0,0,0`) net out to the pure-black
         // playfield that their opaque-black LN margins rely on to "hide
-        // black" (docs/dev/pitfalls §5) — painting the colour alone let the
+        // black" (docs/dev/pitfalls §5) — painting the colour alone lets the
         // canvas colour bleed through.
         let mut col_x_px = Vec::with_capacity(self.keys);
         {
@@ -729,8 +731,8 @@ impl StageRenderer {
         // width keeps the texture's own pixels (converted to osu units by
         // 480/768), the height is stretched to the playfield height (lazer
         // LegacyStageBackground: Scale = (1, DrawHeight/Height), whose
-        // space is 768 tall). For panels designed ~768 tall (HK7205A's
-        // 800×770 art) this is visually aspect-preserving; FTR.LK's 8×768
+        // space is 768 tall). For panels designed ~768 tall (one skin's
+        // 800×770 art) this is visually aspect-preserving; an 8×768
         // sliver stays a sliver.
         if let Some(t) = self.texture(&ElementKind::StageLeft) {
             if let Some(src) = &t.pixmap {
@@ -752,14 +754,14 @@ impl StageRenderer {
         // TEXTURE CENTRE on the hit position.
         if let Some(t) = self.texture(&ElementKind::StageHint) {
             // stable stretches the hint across the stage width and keeps
-            // the texture at its own size vertically ("原封不动" — no Y
-            // scaling; strip thickness / column width ≈ 14/75 for FTR.LK).
-            // Anchor: wiki — "The judgement line is drawn in the centre of
-            // the image"; lazer LegacyHitTarget Origin=CentreLeft on the
-            // HitPosition line. Pixel-verified on R_Skin's glow art
-            // (content bottom ≠ texture centre — the old "content bottom"
-            // rule was an FTR.LK false positive and overlit/gobbled the
-            // line depending on the art's bottom padding).
+            // the texture at its own size vertically (no Y
+            // scaling; strip thickness / column width ≈ 14/75 on a measured
+            // skin). Anchor: wiki — "The judgement line is drawn in the
+            // centre of the image"; lazer LegacyHitTarget Origin=CentreLeft
+            // on the HitPosition line. Pixel-verified against stable glow
+            // art (content bottom ≠ texture centre — a "content bottom"
+            // rule overlit/gobbled the line depending on the art's bottom
+            // padding).
             let h = match (&t.pixmap, t.is2x) {
                 (Some(src), false) => src.height() as f32 * scale,
                 (Some(src), true) => src.height() as f32 * scale / 2.0,
@@ -834,8 +836,9 @@ impl StageRenderer {
         // height = the texture's own (1x px / 1.6 units), BOTTOM edge on
         // LightPosition (top-measured like HitPosition) — NOT the full
         // canvas. Press: instant full bright; release: 250ms fade + vertical
-        // squash toward the bottom edge (lazer's hardcoded 250ms; its own
-        // TODO suspects stable uses 40000/BPM — flagged for实机对照).
+        // squash toward the bottom edge (lazer's hardcoded 250ms; lazer
+        // source's own TODO suspects stable uses 40000/BPM — not yet
+        // confirmed against live stable).
         // Missing art draws nothing (multiplicative fallback would darken
         // the column; stable falls back to default-skin art we don't ship).
         if let Some(tex) = self.texture_anim(&ElementKind::StageLight, p.now_ms) {
@@ -919,7 +922,7 @@ impl StageRenderer {
             + 2.0 * PLAYFIELD_H;
         // SV: rows are placed by scroll DISTANCE (normalized ΔD × speed =
         // 480-units); a uniform chart's map is a single constant segment,
-        // making ΔD == Δt — the old linear model.
+        // making ΔD == Δt — i.e. the plain linear model.
         let units_per_norm = speed;
         let now_f = p.now_ms as f64;
         let dist_row = |t: f32| notes.scroll.dist_between(now_f, t as f64) as f32;
@@ -963,13 +966,13 @@ impl StageRenderer {
                 // press snaps back up to it — min() does both); a dropped
                 // or re-grabbed head never clamps and keeps falling past
                 // the line (stable keeps that free-fall position — lazer's
-                // sticky `DroppedHoldAfter`, user-verified).
+                // sticky `DroppedHoldAfter` matches it).
                 let head_free_units = self.layout.hit_position as f32
                     - dist_row(row.time) * units_per_norm;
                 let holding = held.contains(&(ri, k));
                 let reheld_note = reheld.contains(&(ri, k));
                 // A released hold's head sprite is gone for good (caught
-                // once, then dropped — user-verified stable: a released
+                // once, then dropped — stable behaviour: a released
                 // short LN reads as "hit then vanished", not a falling
                 // head); body and tail keep free-falling. Same never-return
                 // rule as the re-grabbed head; a PLAIN missed head stays
@@ -978,7 +981,7 @@ impl StageRenderer {
                 // overholding finish the hold without changing its look:
                 // stable keeps the head pinned at the line and the body
                 // shrinking until the tail reaches the line, where the
-                // whole LN vanishes (user-verified: releasing ~100ms
+                // whole LN vanishes (stable behaviour: releasing ~100ms
                 // early reads IDENTICAL to holding; the release itself is
                 // invisible). Same clamp as holding, gated on "head was
                 // hit + tail still above the line + no never-return latch"
@@ -1004,10 +1007,10 @@ impl StageRenderer {
                         // tail has reached the line with no latching state
                         // (held/regrabbed/dropped) keeping the sprite up —
                         // stable makes the whole LN vanish the moment its
-                        // tail finishes (user-verified on a full-combo
-                        // vibro roll: holds read as "hit then GONE";
-                        // without this they kept scrolling out and every
-                        // short hold looked like a miss). A released hold
+                        // tail finishes (holds read as "hit then GONE";
+                        // without this they would keep scrolling out and
+                        // every short hold would look like a miss). A
+                        // released hold
                         // latches `dropped` and its remnant keeps falling;
                         // a missed head never entered `hidden` and falls
                         // visibly — both stay on the fall path.
@@ -1023,7 +1026,7 @@ impl StageRenderer {
                         // PR #9909 "As per stable"; ppy/osu#8754). Without
                         // the clamp the tail cap scrolls past the line and
                         // pokes out under the receptor on skins with
-                        // visible tail art (Miyabi — user-reported).
+                        // visible tail art.
                         // Re-held/deep-dropped tails have no completion
                         // standing and keep free-falling (deliberate).
                         if holding {
@@ -1060,7 +1063,7 @@ impl StageRenderer {
                         // transparent image) would leave the overlap band
                         // exposed, showing the previous body tile's bottom
                         // slice as a stray line/rectangle above the tail
-                        // anchor (FTR.LK / hyahya) — there the body stops
+                        // anchor — there the body stops
                         // exactly at the anchor, as stable shows it.
                         let tail_covers = tail_tex.map_or(false, |t| t.covers_seam(col_w));
                         // A re-grabbed or released hold's head sprite is
@@ -1107,9 +1110,9 @@ impl StageRenderer {
                             }
                             // Tail cap on the tail time; stable draws the
                             // sprite whenever it's on screen (tiny-skia
-                            // clips) — gating on the head's position hid
-                            // falling tails while the head was still below
-                            // the canvas bottom. Flip = v2.5+ engine
+                            // clips) — gating on the head's position would
+                            // hide falling tails while the head is still
+                            // below the canvas bottom. Flip = v2.5+ engine
                             // default, key-gated and version-gated.
                             if let Some(t) = tail_tex {
                                 if self.layout.note_tail_flipped {
@@ -1127,9 +1130,9 @@ impl StageRenderer {
                     }
                     // Head cap: visible while the head is alive — pinned at
                     // the line while cleanly held, falling with the body
-                    // before its time. Gone for good once the hold was
+                    // before its time. Gone for good once the hold is
                     // released or re-grabbed (dropped_note / reheld_note;
-                    // stable-verified, see the dropped_note comment above).
+                    // stable behaviour, see the dropped_note comment above).
                     if !reheld_note && !dropped_note {
                         let img = self
                             .texture_anim(&ElementKind::NoteHead { column: k }, p.now_ms)
@@ -1165,8 +1168,9 @@ impl StageRenderer {
         // --- hit/hold lighting (lightingN / lightingL) --------------------
         // Additive glows centred on the column × judgement-line point
         // (lazer LegacyHitExplosion / LegacyBodyPiece). Size = texture's
-        // own 1x width through `ManiaLayout::light_draw_units` (FTR.LK-
-        // verified: the base is the texture, NOT the column). N: one-shot
+        // own 1x width through `ManiaLayout::light_draw_units` (pixel-
+        // verified against stable: the base is the texture, NOT the
+        // column). N: one-shot
         // 80ms-in / 120ms-out over a 200ms window on the column's last
         // real hit (judge::hit_elapsed clock). L: 80ms fade-in on the hold
         // start edge, looping while held (held ∪ reheld — lazer's IsHolding
@@ -1292,10 +1296,10 @@ impl StageRenderer {
             // converts), width stretches to the column. NO content-span
             // stretching: skins pad receptor textures deliberately and the
             // padding hangs past the stage bottom, landing the visible ring
-            // just above the judgement line (bottom padding FTR 37u /
-            // Miyabi 26.5u / Diamond 40u → rings at ≈685/695/682px@720,
-            // 1–5 units above the line). The old column-square stretch
-            // floated Diamond most of a column too high (user-reported).
+            // just above the judgement line (bottom padding 37u / 26.5u /
+            // 40u on three measured skins → rings at ≈685/695/682px@720,
+            // 1–5 units above the line). A column-square stretch floats
+            // such receptors most of a column too high.
             let disp_h = match img.and_then(|t| t.pixmap.as_ref()) {
                 Some(src) => {
                     let div = if img.unwrap().is2x { 2.0 } else { 1.0 };
@@ -1435,9 +1439,9 @@ impl Texture {
     /// overlap: decoded content with NEGLIGIBLE-coverage-proof opacity AND
     /// a real (≥2px) drawn height. 投皮 skins hide the tail behind a fully
     /// transparent 1×1 / 128×1 image (or a big canvas with a single stray
-    /// texel — the "any opaque pixel" test was fooled by exactly that), so
+    /// texel — an "any opaque pixel" test is fooled by exactly that), so
     /// the judgement is a COVERAGE RATIO: ≥ 0.25 counts as covering,
-    /// calibrated on the available real skins (星見雅 `_LNC` ≈ 0.8, the
+    /// calibrated on the available real skins (a measured skin ≈ 0.8,
     /// troll tails ≈ 0). Sparse-outline caps below it would lose the
     /// ±1px reach-under — a 1px seam risk traded against a 50px troll
     /// band; recalibrate if such a skin shows up (docs/dev/pitfalls §4/§5).
@@ -1455,7 +1459,7 @@ impl Texture {
     /// texture paints its opaque fallback block, but a decoded fully
     /// transparent one (投皮 tails) is a no-op — the whole draw call can be
     /// skipped. Predicated once at load (`paints_any`, predicate verbatim:
-    /// any alpha > 0) — the old per-call scan walked the whole bitmap on
+    /// any alpha > 0) — a per-call scan would walk the whole bitmap on
     /// EVERY draw call.
     fn paints_anything(&self) -> bool {
         self.paints_any
@@ -1465,7 +1469,7 @@ impl Texture {
 /// Draw a LN tail cap flipped VERTICALLY — stable v2.5+ flips the tail
 /// sprite top-to-bottom by default (osu! wiki: the element is "flipped",
 /// never "rotated"; `NoteFlipWhenUpsideDownT=0` disables it). Same footprint
-/// as [`draw_note_cap`] ([bottom_y − h, bottom_y]), X preserved: 星見雅's
+/// as [`draw_note_cap`] ([bottom_y − h, bottom_y]), X preserved: one skin's
 /// asymmetric tail art (left margin 10 / right 12 texel) pixel-verified
 /// flush against the body rails only under a pure Y mirror — a 180°
 /// rotation shifts it ≈1.7px and breaks the seam (docs/dev/pitfalls §5). The
@@ -1535,7 +1539,7 @@ fn draw_texture_fit_width(
 
 /// Long-note body between the on-screen span `clip_top`..`clip_bottom`,
 /// following stable's `NoteBodyStyle` skin.ini setting (skin version ≥ 2.5;
-/// semantics per the osu! forum topic 445966 and lazer issue #35502):
+/// semantics per lazer issue #35502):
 /// 0 = stretch the whole texture over the body, 1 (default) = tile from
 /// NoteT to NoteH, 2 = tile from NoteH to NoteT. Tiles keep the texture's
 /// own aspect: one tile is `w` wide and `w·img_h/img_w` tall.
@@ -1704,9 +1708,9 @@ fn fill_block(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, rgba: [u8; 4]) {
     pm.fill_rect(rect, &paint, Transform::identity(), None);
 }
 
-/// Flat fallback colour per element kind. `pub(crate)`: the GPU spike's
-/// texture metadata uses the same mapping. **逐变体显式臂**（无 `_ =>` 通配
-/// ——新增 ElementKind 时此处在编译期报漏，重构 P2-1）。
+/// Flat fallback colour per element kind. `pub(crate)`: the GPU
+/// pipeline's texture metadata uses the same mapping. **逐变体显式臂**（无
+/// `_ =>` 通配——新增 ElementKind 时此处在编译期报漏）。
 pub(crate) fn fallback_color(kind: &ElementKind) -> [u8; 4] {
     match kind {
         ElementKind::Note { .. } => [220, 90, 160, 255],
@@ -1775,8 +1779,8 @@ pub(crate) fn fallback_color(kind: &ElementKind) -> [u8; 4] {
 
 impl NoteData {
     /// Tail time for the hold whose head sits at row `ri`, column `k`.
-    /// Tail time via the precomputed head→tail index (O(1); the old linear
-    /// scan made dense-LN charts O(rows²) per rendered frame).
+    /// Tail time via the precomputed head→tail index (O(1); a linear scan
+    /// would make dense-LN charts O(rows²) per rendered frame).
     pub fn tail_time(&self, ri: usize, k: usize) -> Option<f32> {
         let tail_ri = *self.tail_row.get(ri)?.get(k)?;
         if tail_ri < 0 {
@@ -1792,10 +1796,10 @@ impl NoteData {
         // TIME-domain window (SV/reverse-safe): the fastest segment reaches
         // a given distance in the least time, so scaling the lookback by
         // the model's peak velocity is conservative for every segment.
-        // Reverse-scroll segments (negative velocity — give's intro rewind,
-        // negative-BPM red lines) have no forward-time bound at all and are
-        // included from their start. A uniform chart (peak 1) reduces to
-        // the old linear bound.
+        // Reverse-scroll segments (negative velocity — some charts' intro
+        // rewind, negative-BPM red lines) have no forward-time bound at all
+        // and are included from their start. A uniform chart (peak 1)
+        // reduces to the plain linear bound.
         let peak = self.scroll.peak_velocity() as f32 * speed; // units/ms
         let lookback_ms = if peak > 0.0 {
             hit_position / peak + self.max_hold_ms + 500.0
@@ -1833,7 +1837,7 @@ impl NoteData {
 mod tests {
     use super::*;
 
-    /// 轨道 origin 三态（批次二 stage_origin_x）：居中 / 居中+平移 /
+    /// 轨道 origin 三态（stage_origin_x）：居中 / 居中+平移 /
     /// 皮肤屏幕空间折回（平移在皮肤模式下被忽略——皮肤位置是权威）。
     #[test]
     fn stage_origin_x_centres_pans_and_follows_skin() {
@@ -1850,14 +1854,14 @@ mod tests {
             (skin - (137.0 - 160.0 / 1.5)).abs() < 1e-4,
             "skin fold: {skin}"
         );
-        // FTR.LK 4K 实景值（实机标定 2026-10-10）：277 = 854 空间居中；
+        // 某 4K 皮肤实景值（stable 实机对照）：277 = 854 空间居中；
         // @1920×1080 折回 170.333 → 渲染像素 277×2.25 = 623.25（= stable
         // 同窗口像素）。
         let ftr = stage_origin_x(false, 0.0, 1920, 1080, 300.0, 277.0);
-        assert!((ftr - 170.333_33).abs() < 1e-2, "FTR.LK fold: {ftr}");
+        assert!((ftr - 170.333_33).abs() < 1e-2, "fold: {ftr}");
     }
 
-    /// 对拍 v6 通配时代的 fallback_color 映射：七类特例色 + 其余全暗灰。
+    /// fallback_color 映射对拍：七类特例色 + 其余全暗灰。
     #[test]
     fn fallback_color_matches_pre_refactor_mapping() {
         for k in crate::skin::all_kinds() {

@@ -1,24 +1,24 @@
-// 成片时间轴段常量与场景判定 — the SINGLE source (refactor P1-4/5).
+// 成片时间轴段常量与场景判定 — the SINGLE source.
 //
 // 三段结构：选曲 [playStartMs − SELECT_MS, playStartMs) / 游玩
 // [playStartMs, durationMs) / 结算 [durationMs, durationMs + RESULTS_MS]
 // nowMs is on the chart clock, including negative gameplay lead-in.
 // The retiring select layer overlaps the beginning of gameplay.
-// 禁止再写字面量或本地副本（v6 时代 25 处散落判据的收拢，附录 A）。
+// 各处段判定必须取用本模块常量，禁止再写字面量或本地副本。
 //
 // **必须与 wasm 侧相等**：SELECT_MS = songselect_draw::c::CONFIRM_MS、RESULTS_MS =
 // results_draw::c::SEGMENT_MS(6500)、APPLAUSE_AT_MS = COVER_HOLD_UNTIL_MS。
 // Rust 侧改这些值时此处必须跟
-// （JS 单独调小会让白闪放不完即冻结；后续由 wasm meta() 注入收口，总案 P2）。
+// （JS 单独调小会让白闪放不完即冻结；运行时由 wasm meta() 注入实际值）。
 
-// lazer 渲染模式下片头还含 PlayerLoader（L4.2），长度随会话而变：会话
+// lazer 渲染模式下片头还含 PlayerLoader，长度随会话而变：会话
 // meta().intro_ms 经 setSelectMs 写入（ES 模块导出为实时绑定）。
 export let SELECT_MS = 4200;
 export function setSelectMs(ms) {
   SELECT_MS = Number.isFinite(ms) && ms > 0 ? ms : 4200;
 }
 export const SELECT_EXIT_MS = 1000;
-// lazer 的结算段按真实毫秒算（L4.4），谱面毫秒长度随倍率变：会话
+// lazer 的结算段按真实毫秒算，谱面毫秒长度随倍率变：会话
 // meta().outro_ms 经 setResultsMs 写入。LAZER_RESULTS 标记结算段是 lazer
 // 结算页（不压低音乐、不放皮肤掌声，音效走会话的 cue 表）。
 export let RESULTS_MS = 6500;
