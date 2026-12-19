@@ -55,7 +55,7 @@ fn hehehe_accuracy_matches_prelude_test_value() {
 }
 
 /// stable 语义的 combo 载体是 hub（LN 合并判定 + 100ms hold tick 逐格门
-/// ——§21；ScoreProcessor 的 combo 是旧的头尾双计模型，仅供 tap 域参考）。
+/// ——ScoreProcessor 的 combo 是旧的头尾双计模型，仅供 tap 域参考）。
 fn hub_max_combo(osu: &str, osr: &str, rate: f32) -> i32 {
     use osr_reply_loader::hub::HubCalculator;
     let text = std::fs::read_to_string(osu).unwrap();
@@ -91,7 +91,7 @@ fn hehehe_combo_matches_osr_header() {
 fn donut_combo_matches_osr_header() {
     let (score, _) = score_pair(DONUT_OSU, DONUT_OSR, 1.5);
     // 对象级候选后 1462 vs stable 头 1459（差 3——判定/相位残差 + hub 的
-    // 列级 tick 槽在重叠 LN 下的近似，见 BACKLOG 对象级条目）。
+    // 列级 tick 槽在重叠 LN 下的近似）。
     assert_eq!(hub_max_combo(DONUT_OSU, DONUT_OSR, 1.5), 1462);
     // Ours = 99.02；header = 99.01（200+1/100−1 相位残差在 acc 上的投影，
     // 对象级候选重构 2026-10-11 后的在库基线）。

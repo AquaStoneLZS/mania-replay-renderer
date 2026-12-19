@@ -165,14 +165,14 @@ fn parity_hehehe_full_combo_of_counts() {
     assert_eq!(judge_fixture(HEHEHE_OSU, HEHEHE_OSR, 1.0), [1263, 735, 271, 69, 21, 34]);
 }
 
-/// §23 Aleph-0 回归（OD6.9，881 tap + 119 LN）：LN 和制重写后与 stable
+/// Aleph-0 回归（OD6.9，881 tap + 119 LN）：LN 和制重写后与 stable
 /// 头差 200+2/100−2——全部来自 held 到期事件的 num6 相位歧义（stable 的
 /// 判定帧 = 到期后 60fps 网格点，`now − tail` 比闸界多 0..16.7ms 且不可
 /// 从 .osr 反推；我们用固定闸界 106 → num6 偏小 1 档，见 pitfalls §17）。
 #[test]
 fn parity_aleph0_ln_release() {
-    const ALEPH_OSU: &str = "../testdata/fixtures/LeaF - Aleph-0 (jakads) [Cardinality].osu";
-    const ALEPH_OSR: &str = "../testdata/fixtures/WLlk2 - LeaF - Aleph-0 [Cardinality] (2026-07-20) OsuMania.osr";
+    const ALEPH_OSU: &str = "../testdata/fixtures/aleph-0.osu";
+    const ALEPH_OSR: &str = "../testdata/fixtures/aleph-0.osr";
     if !private_fixtures_present(&[ALEPH_OSU, ALEPH_OSR]) {
         return;
     }
@@ -184,8 +184,8 @@ fn parity_aleph0_ln_release() {
 /// 残差集中在极少数重叠极值（stable 头 = [883, 626, 75, 9, 6, 14]）。
 #[test]
 fn parity_gems_ln_master() {
-    const GEMS_OSU: &str = "../testdata/fixtures/gems - Gems Pack 13 - LN Master 5th (gemboyong) [69 ^ - Randy Mortimer, Penguin (Pinnacle Remix)].osu";
-    const GEMS_OSR: &str = "../testdata/fixtures/WLlk2 - gems - Gems Pack 13 - LN Master 5th [69 ^ - Randy Mortimer, Penguin (Pinnacle Remix)] (2026-09-20) OsuMania.osr";
+    const GEMS_OSU: &str = "../testdata/fixtures/gems-ln-master-5th.osu";
+    const GEMS_OSR: &str = "../testdata/fixtures/gems-ln-master-5th.osr";
     if !private_fixtures_present(&[GEMS_OSU, GEMS_OSR]) {
         return;
     }
@@ -603,7 +603,7 @@ OverallDifficulty: 8
     assert_eq!(k[0], 50.0, "the tap column's key release still stamps");
 }
 
-/// §18 miss 灰化：视觉 miss 集合在**各自晚窗**翻起（早于共享窗的强制
+/// miss 灰化：视觉 miss 集合在**各自晚窗**翻起（早于共享窗的强制
 /// 收场），DT rate 缩放同轴。
 #[test]
 fn render_sets_flags_visual_miss_at_own_window() {

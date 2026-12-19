@@ -283,7 +283,7 @@ fn dropped_ln_keeps_body_but_head_is_gone() {
     let body = &list[1];
     assert!(feq(body.dst[1], 435.0) && feq(body.dst[3], 285.0),
         "body spans tail_y 435 → canvas bottom (head at 855 clipped): {:?}", body.dst);
-    // §18：断连（dropped）= stable hold break 变灰——DarkGray 乘。fallback
+    // miss 灰化：断连（dropped）= stable hold break 变灰——DarkGray 乘。fallback
     // 块走 u8 量化路径（(c×169/255) as u8 → 79/255 等）。
     let k = 169.0 / 255.0;
     let q = |c: u8| -> f32 { ((c as f32 * k) as u8) as f32 / 255.0 };
@@ -821,7 +821,7 @@ fn hub_hud_reaches_the_draw_list() {
     assert!(feq(col.uv[1], 0.5), "art 左边缘(=新底)裁剪 ×hp");
 }
 
-/// HUD 动画批（§16）：弹跳/断连重影/追赶显示值经 HubDisplay 到达精灵层。
+/// HUD 动画批：弹跳/断连重影/追赶显示值经 HubDisplay 到达精灵层。
 #[test]
 fn hub_combo_animations_reach_the_draw_list() {
     use osr_reply_loader::hub::{HubDisplay, HubSnapshot};
@@ -1185,7 +1185,7 @@ fn scorebar_opaque_placeholder_clamps_fill_to_bar_edge() {
     );
 }
 
-/// ⑤ miss 灰化（§18）：视觉 miss 集合中的 tap = DarkGray tint；命中 =
+/// ⑤ miss 灰化：视觉 miss 集合中的 tap = DarkGray tint；命中 =
 /// 不存在；head miss 的 LN = body/tail 同灰（保贴图继续下坠）。
 #[test]
 fn missed_notes_carry_dark_gray_tint() {

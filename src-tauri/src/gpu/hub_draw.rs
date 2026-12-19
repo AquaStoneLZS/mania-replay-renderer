@@ -1,6 +1,6 @@
 //! hub HUD 绘制（GPU 管线专用，D11：hub 只铺 GPU、CPU fallback 无 HUD）。
 //!
-//! stable 语义依据 = 项目记忆 hub-mods-kaoju §9-15（2026-10-03 批 2 六路
+//! stable 语义依据 = stable 实机录像反推（2026-10-03 批 2 六路
 //! 深挖）。屏幕空间层：分数/acc/血条锚屏幕，combo/判定显示锚舞台。
 //! 绘制顺序 = 本函数内的 push 顺序（HUD 在既有轨道/光效之上）。
 //!
@@ -175,7 +175,7 @@ pub fn draw_hub(
     let stage_cx = col_x_px[0] + (stage_right - col_x_px[0]) / 2.0;
 
     // ---- 分数：8 位前导零、右对齐屏幕右缘、×0.96、定宽（按"5"推进）；
-    //      有追赶状态时画显示值（1000ms Out 爬升，§16），否则直绘目标值----
+    //      有追赶状态时画显示值（1000ms Out 爬升），否则直绘目标值----
     let score_disp = hub.display.as_ref().map(|d| d.score).unwrap_or(hub.score);
     let score_text = format!(
         "{:0>width$}",
@@ -226,7 +226,7 @@ pub fn draw_hub(
         }
     }
     let acc_disp = hub.display.as_ref().map(|d| d.acc).unwrap_or(hub.acc);
-    let acc_pct = (acc_disp * 100.0 * 100.0).round() / 100.0; // round 两位（stable 语义，底账 §20）
+    let acc_pct = (acc_disp * 100.0 * 100.0).round() / 100.0; // round 两位（stable 语义）
     // stable 格式 "{0:00.00}%"：整数两位补零（4.5% → "04.50%"）。
     let acc_text = format!("{:05.2}", acc_pct);
     // 数字走 "5" 字宽的等宽网格、**字形在格内居中**（stable 截图实证的
@@ -339,7 +339,7 @@ pub fn draw_hub(
     }
 
     // ---- combo：舞台水平中心、Y=ComboPosition（中心锚）、纯数字无补零。
-    //      动画（§16，lazer LegacyManiaComboCounter 逐字）：+1 瞬跳 + 纵向
+    //      动画（lazer LegacyManiaComboCounter 逐字）：+1 瞬跳 + 纵向
     //      弹跳 scaleY 1.4→1/300ms Out + 首现 FadeIn120；断连 = ColourBreak
     //      红 additive 重影 1→4×/200ms 淡出 + 主数字压暗 0.5/300ms +
     //      20ms/单位线性滚降 + 归零 FadeOut100；LN 按住 ColourHold 变色。----

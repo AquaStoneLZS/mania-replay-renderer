@@ -38,19 +38,24 @@ fn build_byte_map(skin_dir: &std::path::Path) -> HashMap<String, Vec<u8>> {
 }
 
 #[test]
-fn byte_map_probe_resolves_ftr_skin() {
-    let dir = std::path::Path::new("E:/OSU！/Skins/FTR.LK SKIN");
+fn byte_map_probe_resolves_local_skin() {
+    // Machine-local skin: set MANIA_RENDERER_TEST_SKIN_DIR to a 4K skin whose
+    // note files are numbered (LN body 4.png, tail 5.png) to run this check.
+    let dir = match std::env::var("MANIA_RENDERER_TEST_SKIN_DIR") {
+        Ok(d) => std::path::PathBuf::from(d),
+        Err(_) => return,
+    };
     if !dir.exists() {
-        return; // user-data skins are machine-local; skip on other machines
+        return;
     }
-    let map = build_byte_map(dir);
+    let map = build_byte_map(&dir);
     assert!(!map.is_empty(), "byte map should collect the skin's images");
 
     let probe = |rel: &str| map.get(rel).cloned();
     let skin = osr_reply_loader::skin::load_with(&probe, 4);
-    // SECOND repro (the shipped handover): only the RESOLVED names ride the
-    // byte map, PLUS skin.ini (the wasm host injects it — without it the
-    // layout falls back to defaults and 24 configured elements go missing).
+    // What the wasm host actually ships: only the RESOLVED names ride the byte
+    // map, plus skin.ini (the host injects it; without it the layout falls
+    // back to defaults and the configured elements go missing).
     let mut shipped: HashMap<String, Vec<u8>> = skin
         .found
         .iter()

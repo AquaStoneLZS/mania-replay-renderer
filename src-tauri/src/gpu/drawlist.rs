@@ -365,7 +365,7 @@ pub fn build_frame_draw_list(
             }
             let col_w = widths[k] as f32 * scale;
             let col_x = col_x_px[k];
-            // §18 miss 灰化：caps 按（未命中且过各自晚窗的）视觉 miss 集合；
+            // miss 灰化：caps 按（未命中且过各自晚窗的）视觉 miss 集合；
             // body/tail 还看断连与尾件 formal miss。CPU render() 逐字镜像。
             let head_missed = missed.contains(&(ri, k));
             let dropped_note = dropped.contains(&(ri, k));
@@ -679,7 +679,7 @@ fn push_cap(
     vflip: bool,
     gray: bool,
 ) {
-    // §18 miss 灰化：DarkGray 乘（lazer FadeColour(Colour4.DarkGray)，
+    // miss 灰化：DarkGray 乘（lazer FadeColour(Colour4.DarkGray)，
     // "matches stable" PR#37008；tint 即逐实例颜色乘）。
     let k = if gray { 169.0 / 255.0 } else { 1.0 };
     let Some(m) = tex else {

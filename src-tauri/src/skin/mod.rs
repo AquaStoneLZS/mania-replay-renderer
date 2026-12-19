@@ -43,8 +43,7 @@ pub enum ElementKind {
     Hit200,
     Hit300,
     Hit300g,
-    // ---- hub HUD（[Fonts] 数字字体 + 血条；stable 语义见项目记忆
-    // hub-mods-kaoju §10-13）----
+    // ---- hub HUD（[Fonts] 数字字体 + 血条）----
     /// 分数数字 `{ScorePrefix}-{0..9}`。
     ScoreDigit { digit: usize },
     ScoreComma,
