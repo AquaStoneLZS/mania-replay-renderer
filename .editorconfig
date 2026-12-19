@@ -1,0 +1,16 @@
+# 编辑器侧换行符统一：文本一律 LF（git 侧规则与理由见 .gitattributes）。
+root = true
+
+[*]
+end_of_line = lf
+charset = utf-8
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.rs]
+indent_size = 4
+
+[Makefile]
+indent_style = tab

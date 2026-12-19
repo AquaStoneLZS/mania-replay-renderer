@@ -1,0 +1,65 @@
+FFmpeg 工具来源
+
+随包二进制：Windows x64 自编精简版，FFmpeg 自报 e22a451。
+许可：GNU LGPL 第 3 版或后续版本；同目录 LICENSE.txt 附上游 LGPLv3、其引用的 GPLv3 和三项硬件编码依赖的许可声明。
+未启用 GPL、nonfree 或 libx264。FFmpeg 作为独立进程使用，未链接到渲染器。
+
+上游对应源码和固定版本（均可按提交下载）
+- FFmpeg e22a4510c982b048945052bd6a503475014b7ba0
+  https://github.com/FFmpeg/FFmpeg/tree/e22a4510c982b048945052bd6a503475014b7ba0
+- NVENC：nv-codec-headers 13.0.19.2.0，ced4f8eba3ba5dd431932cba17928f0dffdaeb2b
+  https://github.com/FFmpeg/nv-codec-headers/tree/ced4f8eba3ba5dd431932cba17928f0dffdaeb2b
+- AMF 1.5.3 头文件，57ee0cfb0e1a08d9041f77435653794c1b012be0
+  https://github.com/GPUOpen-LibrariesAndSDKs/AMF/tree/57ee0cfb0e1a08d9041f77435653794c1b012be0
+- Intel libvpl 2.17.0，412c5cffe3022d5ebb8a955c3b30afe7bd2e3929
+  https://github.com/intel/libvpl/tree/412c5cffe3022d5ebb8a955c3b30afe7bd2e3929
+- Media Foundation：使用 MinGW-w64 头文件及 Windows 自带运行库，无单独随包的 SDK。
+
+构建脚本：同目录 build.sh（仓库内为 tools/ffmpeg-build/build.sh）；工作流：仓库 .github/workflows/ffmpeg-build.yml
+随包 ffmpeg.exe 由上述工作流构建，所用构建脚本与同目录 build.sh 逐字节相同。
+
+ffmpeg.exe SHA-256：f36c2fd4377b8bfbf660fef054ddfd95daa5db08ecbb8a5fad74754b9ffe415d
+
+复建：Ubuntu 24.04，安装 gcc-mingw-w64-x86-64-posix、g++-mingw-w64-x86-64-posix、cmake、ninja-build、pkg-config、nasm，再执行 bash build.sh <输出目录>（仓库内为 bash tools/ffmpeg-build/build.sh <输出目录>）。
+从上述固定提交准备源码，不修改上游 C/C++ 文件。将 nv-codec-headers 以 make PREFIX="$prefix" install 安装到临时前缀；将 AMF 的 amf/public/include 放到 "$prefix/include/AMF"。
+
+在 Bash 中设置 work 为构建临时目录、prefix="$work/prefix"、cross=x86_64-w64-mingw32-、jobs=$(nproc)，四个源码目录分别为 "$work/ffmpeg"、"$work/nvcodec"、"$work/amf"、"$work/libvpl"。
+编译并静态安装 libvpl，然后把它和 NVENC 头文件加入 pkg-config 搜索路径：
+
+cmake -S "$work/libvpl" -B "$work/libvpl-build" -G Ninja \
+    -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
+    -DCMAKE_C_COMPILER="${cross}gcc-posix" -DCMAKE_CXX_COMPILER="${cross}g++-posix" \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
+    -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF
+cmake --build "$work/libvpl-build" --parallel "$jobs"
+cmake --install "$work/libvpl-build"
+# FFmpeg links as C; the static dispatcher also needs the MinGW C++ runtime.
+sed -i '/^Libs\.private:/s/$/ -lstdc++/' "$prefix/lib/pkgconfig/vpl.pc"
+
+export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
+unset PKG_CONFIG_PATH
+
+在 "$work/ffmpeg" 执行完整的 configure 命令：
+
+./configure \
+    --target-os=mingw32 --arch=x86_64 --cross-prefix="$cross" \
+    --cc="${cross}gcc-posix" --cxx="${cross}g++-posix" \
+    --enable-version3 --enable-static --disable-shared \
+    --pkg-config=pkg-config --pkg-config-flags=--static \
+    --extra-cflags="-I$prefix/include" --extra-ldflags=-static \
+    --disable-everything --disable-autodetect \
+    --disable-doc --disable-ffplay --disable-ffprobe --disable-network --disable-debug \
+    --enable-w32threads --enable-d3d11va --enable-dxva2 \
+    --enable-ffnvcodec --enable-nvenc --enable-amf --enable-libvpl --enable-mediafoundation \
+    --enable-swscale --enable-swresample --enable-avfilter --enable-avdevice \
+    --enable-encoder=h264_nvenc,h264_amf,h264_qsv,h264_mf,aac,pcm_f32le,wrapped_avframe \
+    --enable-decoder=rawvideo,wrapped_avframe,pcm_s16le,pcm_s24le,pcm_s32le,pcm_u8,pcm_f32le,pcm_f64le,pcm_alaw,pcm_mulaw,adpcm_ms,adpcm_ima_wav,mp3,mp3float,vorbis,opus,flac \
+    --enable-demuxer=rawvideo,pcm_f32le,wav,mp3,ogg,flac \
+    --enable-muxer=mp4,pcm_f32le,null \
+    --enable-parser=mpegaudio,vorbis,opus,flac \
+    --enable-protocol=file,pipe \
+    --enable-indev=lavfi \
+    --enable-filter=buffer,buffersink,abuffer,abuffersink,color,scale,format,aformat,aresample,null,anull,trim,atrim,setpts,asetpts
+
+最后执行 make -j "$jobs" ffmpeg.exe，再用 x86_64-w64-mingw32-strip 剥离发布用 ffmpeg.exe。
+运行 ffmpeg.exe -buildconf 可核对成品配置。复建只需本说明和上述公开源码，不需要下载该次构建产物。

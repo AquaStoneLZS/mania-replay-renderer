@@ -1,0 +1,156 @@
+// Single source of UI state + synchronous subscription. Every module reads
+// and writes through here; store.set notifies subscribers SYNCHRONOUSLY so
+// ordering-sensitive sequences keep their step (e.g. pipeline='gpu' must
+// swap the canvases BEFORE the next renderNow call runs).
+//
+// Shape follows docs/dev/frontend-redesign-spec.md §4 (session / now / playing /
+// rate / mods / skin / volume / loop).
+
+export const DEFAULT_BG_BRIGHTNESS = 0;
+export const DEFAULT_UI_VOLUME = 0.25;
+
+// 渲染模式（高级页下拉框，config.json `render_mode`）。以后加 Malody 等在此追加。
+// labelKey 走 i18n（lazer 模式见 PLAN Phase L）。
+export const RENDER_MODES = [
+  { value: 'stable', label: 'osu!stable' },
+  { value: 'lazer', labelKey: 'renderMode.lazer' },
+];
+
+export function normalizeBgBrightness(value) {
+  return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : DEFAULT_BG_BRIGHTNESS;
+}
+
+export function formatScrollSetting(s) {
+  const setting = s.scrollOverride ?? s.scrollSetting;
+  return String(Number(setting.toFixed(s.renderMode === 'lazer' ? 1 : 0)));
+}
+
+export function playbackOffsets(s) {
+  // lazer 渲染模式跟随 lazer 的偏移（L3.5：全局 = AudioOffset + 平台偏移，
+  // 单曲 = −谱面偏移），改过的仍以改过的为准。
+  const lazer = s.renderMode === 'lazer' ? s.lazerOffsets : null;
+  return {
+    globalOffsetMs: s.globalOffsetOverride ?? (lazer ? lazer.globalMs : s.osuGlobalOffsetMs) ?? 0,
+    localOffsetMs: s.localOffsetOverride ?? (lazer ? lazer.localMs : s.osuLocalOffsetMs) ?? 0,
+  };
+}
+
+const initialState = {
+  // shell
+  osuPath: null,
+  lazerInstalled: true, // main.js probes the local lazer install at start-up
+  status: '',
+  statusSeq: 0, // bumps on every setStatus, so a repeated text still toasts
+  locale: 'zh-CN',
+  // interface sounds (core/sfx, lazer's UI samples; Advanced settings)
+  uiSounds: true,
+  uiVolume: DEFAULT_UI_VOLUME,
+  // settings drawer (spec §2, the single settings entry) — features/chrome
+  // pins the auto-hide chrome while it is open
+  drawerOpen: false,
+  osuGlobalOffsetMs: null,
+  globalOffsetOverride: null,
+  lazerOffsets: null, // { globalMs, localMs }：lazer 场景带来的跟随值
+  // session — which entry built the current wasm preview
+  sessionKind: null, // 'replay' | 'auto' | null
+  osrPath: null,
+  chartPath: null,       // non-null iff the current session is an auto one
+  replayChartPath: null, // replay-matched chart (preview_load_bytes handover)
+  // recent-list entry the current replay was opened from (features/recent),
+  // { replayPath, playedAtMs, player, beatmap }; null for any other open.
+  // features/export names the video from it.
+  recentReplay: null,
+  open: false,
+  // chart meta (info bar)
+  title: '',
+  artist: '',
+  version: '',
+  keys: null,
+  mods: [], // replay: 识别到的 mod 缩写（.osr 头）；auto: 空
+  player: '', // replay: 玩家名（信息面板来源行）
+  dateText: '', // replay: 游玩时间（同上）
+  bpm: 0,
+  scrollSetting: 0,
+  scrollOverride: null,
+  osuLocalOffsetMs: null,
+  localOffsetOverride: null,
+  taps: null,   // plain note count (drawer 谱面 card)
+  holds: null,  // LN head count
+  playStartMs: 0, // 游玩段起点（歌曲轴 ms；选曲段在其前）
+  durationMs: 100000,
+  rate: 1.0, // replay: from the .osr mods; auto: mirrors autoRate
+  // 计分模式（批次四 F3）：'v1' | 'v2' | 'lazer'——会话内重建判定层+hub。
+  scoreMode: 'v1',
+  build: '',
+  skinStack: [], // enabled skins, top priority first (built-in default below)
+  lazerSkinStack: null, // lazer 模式的皮肤栈（lazer:<guid> / import:<id>）；null = 跟随 lazer 当前皮肤
+  // transport
+  nowMs: 0,
+  playing: false,
+  scrubbing: false,
+  // 分批加载（v6）：结算/选曲家族后台热更新完成标志——缓冲门消费
+  resultsReady: false,
+  selectReady: false,
+  // drawer 播放页 rate slider / Auto switch：autoRate 是 Auto 会话的倍率。
+  autoRate: 1.0,
+  // 轨道位置（批次二）：默认跟随 skin.ini ColumnStart；手动模式 = 居中
+  // + stagePanX（osu 单位，0=居中）。bootstrap 从 config.json 恢复，
+  // 抽屉的开关/滑块写这里，loop.applyStageLayout 推给 wasm 会话。
+  stageFollowSkin: true,
+  stagePanX: 0,
+  bgBrightness: DEFAULT_BG_BRIGHTNESS,
+  scoreMeter: 'error',
+  scoreMeterSize: 1,
+  progressBar: 'pie',
+  scoreboard: true,
+  // 前奏跳过（播放页）：'follow' 跟随回放 | 'at' 游玩开始后第 skipAtSec 秒点击 | 'off'。
+  // skipPlan = 会话算出的跳转（wasm skipPlan，null = 不可跳）。
+  skipMode: 'follow',
+  skipAtSec: 0,
+  skipPlan: null,
+  // 渲染模式（高级页）：画面按哪个游戏的界面来画；目前只有 'stable'。
+  renderMode: 'stable',
+  introActions: [],
+  lazerIntroActions: [],
+  lazerClockStart: null,
+  previewTimeMs: -1,
+  // pipeline
+  pipeline: 'cpu',  // 'cpu' | 'gpu'
+  gpuBackend: null, // 'WebGPU' | 'WebGL2' — what wgpu actually granted
+  gpuTier: 0,
+  // audio
+  audioPath: null,
+  audioReady: false,
+  // dock volume/loop/mute — volume is a Web Audio GainNode value (the clock
+  // is AudioContext.currentTime, unaffected by gain); persistence is
+  // localStorage (the backend Config struct has no volume field).
+  volume: 1.0,
+  muted: false,
+  loop: false,
+  // export overlay shown (features/export): true from the start of an export
+  // until the overlay is closed; keys and drops yield while it is set.
+  exporting: false,
+};
+
+const state = { ...initialState };
+const listeners = new Set();
+
+function get() {
+  return state;
+}
+
+function set(patch) {
+  Object.assign(state, patch);
+  listeners.forEach((fn) => fn(state));
+}
+
+function subscribe(fn) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+function setStatus(text) {
+  set({ status: text, statusSeq: state.statusSeq + 1 });
+}
+
+export default { get, set, subscribe, setStatus };

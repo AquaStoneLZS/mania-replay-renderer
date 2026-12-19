@@ -1,0 +1,7 @@
+# 换行符策略：文本一律 LF 入库与检出。
+# 理由（承自 metalwartale3-haxe 工作区 2026-09-18 事故）：Windows 默认 core.autocrlf=true
+# 会隐式改写换行符——曾把 .sh 检出成 CRLF（换环境即炸）、把需逐字节对拍的数据文件归一化，
+# 导致克隆出来的副本过不了判据。本项目同理：将来判定对账若涉及逐字节比对的基准文件，
+# 必须在此用 -text 标注禁掉转换。
+* text=auto eol=lf
+src-tauri/tests/fixtures/*.osu -text !eol whitespace=cr-at-eol

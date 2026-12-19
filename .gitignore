@@ -1,0 +1,29 @@
+# 构建产物（Rust/Tauri/前端）
+src-tauri/target/
+src-tauri/gen/
+dist/
+node_modules/
+/tools/ffmpeg/
+/tools/upx/
+
+# 日志与本地缓存
+*.log
+
+# 测试素材区（真实回放/谱面/皮肤 = 用户数据，不入库；只放行 README）
+testdata/*
+!testdata/README.md
+
+# 工作区临时区（临时产物用完即删；只放行 README）
+temp/*
+!temp/README.md
+
+# 编辑器/工具产物
+.zcode/
+/.claude/worktrees/
+__pycache__/
+*.pyc
+Thumbs.db
+.DS_Store
+
+# 用户测试素材（osu! 谱面/回放/皮肤不入库：用户数据 + 换行符归一化会破坏谱面 MD5 配对）
+"osu map/"

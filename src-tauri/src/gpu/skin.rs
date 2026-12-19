@@ -1,0 +1,350 @@
+//! The GPU pipeline's view of a loaded skin (PLAN D11 spike): the resolved
+//! layout plus, per element, texture metadata and the premultiplied RGBA
+//! bytes for the upload. Mirrors the private `Texture` table inside
+//! [`crate::render::StageRenderer`] — formulas copied verbatim (spike
+//! duplication is sanctioned; the CPU renderer stays the reference), while
+//! the decode helpers themselves are shared (`render::decode_pixmap_bytes`
+//! etc.) so there is exactly one decode path.
+
+use std::collections::HashMap;
+
+use crate::render::{decode_pixmap_bytes, fallback_color};
+use crate::skin::{ElementKind, LoadedSkin};
+
+/// Metadata for one skin texture as the draw-list builder needs it.
+#[derive(Debug, Clone)]
+pub struct GpuTextureMeta {
+    /// GPU texture slot ([`crate::gpu::SLOT_WHITE`] and
+    /// [`crate::gpu::SLOT_STATIC`] are reserved; skin slots start at 2).
+    pub slot: u32,
+    /// Decoded pixel size (0 when the element could not be decoded —
+    /// those draw as their fallback colour block and never upload).
+    pub w: u32,
+    pub h: u32,
+    /// h / w of the decoded image (1.0 for the fallback block).
+    pub aspect: f32,
+    /// Flat fallback colour per element kind (`render::fallback_color`).
+    pub fallback: [u8; 4],
+    /// `@2x` variant (absolute-size draws halve the pixel size).
+    pub is2x: bool,
+    /// Whether image bytes decoded at all (false = fallback block).
+    pub decoded: bool,
+    /// Fraction of pixels with alpha > 10 (same cutoff as the CPU table).
+    pub opaque_ratio: f32,
+    /// Any alpha > 0 — a fully transparent texture can skip its whole draw.
+    pub paints_any: bool,
+}
+
+impl GpuTextureMeta {
+    /// Height a cap draws at for column width `w`: width-fit with the
+    /// texture's own aspect; the undecoded fallback block is square
+    /// (mirror of `render::cap_height_px`).
+    pub fn cap_height(&self, w: f32) -> f32 {
+        w * self.aspect
+    }
+
+    /// Whether a cap drawn from this texture can cover the body's seam
+    /// overlap (verbatim mirror of `Texture::covers_seam`: coverage ratio
+    /// ≥ 0.25 AND a real ≥2px drawn height; the fallback colour block is
+    /// opaque by construction). See docs/dev/pitfalls §4/§5 for the 投皮
+    /// skins that motivated it.
+    pub fn covers_seam(&self, w: f32) -> bool {
+        if !self.decoded {
+            return true;
+        }
+        self.opaque_ratio >= 0.25 && w * self.aspect >= 2.0
+    }
+}
+
+/// One loaded frame sequence (mirror of the CPU renderer's `ElementAnim`):
+/// per-frame metadata plus the element class's timing. The frame INDEX is
+/// picked by the shared `skin::anim::frame_index` at draw-list build time.
+#[derive(Debug, Clone)]
+pub struct GpuAnim {
+    pub frames: Vec<GpuTextureMeta>,
+    pub timing: crate::skin::anim::AnimTiming,
+}
+
+/// Layout + texture table for the GPU pipeline. Built once per loaded skin
+/// (same probe the CPU renderer uses), kept alive in the preview session:
+/// the metadata drives draw-list generation, the bytes feed the GPU upload
+/// at attach time.
+pub struct GpuSkin {
+    /// The resolved `[Mania]` layout (column widths/positions, hit
+    /// position, NoteBodyStyle) — draw-list geometry input.
+    pub layout: crate::skin::ManiaLayout,
+    pub results_wide: bool,
+    pub results_score_overlap: i32,
+    textures: HashMap<ElementKind, GpuTextureMeta>,
+    /// Frame sequences; an entry takes draw priority over the same kind's
+    /// static texture.
+    anims: HashMap<ElementKind, GpuAnim>,
+    /// `(slot, w, h, premultiplied RGBA8 bytes)` for every decodable
+    /// element — uploaded to the GPU when the renderer attaches.
+    uploads: Vec<(u32, u32, u32, Vec<u8>)>,
+    /// 会话级动态纹理（场景 BG、栅格化文本等非皮肤元素），按名取用。
+    dynamic: HashMap<String, GpuTextureMeta>,
+    /// Next free GPU texture slot — the ONE slot counter for skin elements
+    /// (build) and session dynamics (add_dynamic) alike. Deriving the next
+    /// slot from `uploads.last()+1` instead was a latent collision: a
+    /// trailing slot that failed to decode (placeholder bytes, v6 batch
+    /// loading) has no uploads entry, so the derived number would reuse it.
+    next_slot: u32,
+}
+
+impl GpuSkin {
+    /// Build from a resolved skin: decode every found element (and every
+    /// animation frame) through the SAME probe the CPU renderer used (one
+    /// decode path, one fallback table). Mirrors
+    /// `StageRenderer::with_probe` line by line.
+    pub fn build(skin: &LoadedSkin, probe: &dyn Fn(&str) -> Option<Vec<u8>>) -> GpuSkin {
+        let mut textures = HashMap::new();
+        let mut anims = HashMap::new();
+        let mut uploads = Vec::new();
+        let mut next_slot = crate::gpu::SLOT_STATIC + 1;
+
+        // Frame sequences first; their names are skipped in the static walk
+        // below (an animated kind has no static entry).
+        for (kind, frames) in &skin.anims {
+            if frames.is_empty() {
+                continue;
+            }
+            let timing =
+                crate::skin::anim::timing_for(kind, frames.len(), &skin.layout);
+            let mut metas = Vec::with_capacity(frames.len());
+            for name in frames {
+                let name = name.to_string_lossy().to_string();
+                let pixmap = probe(&name).and_then(|bytes| decode_pixmap_bytes(&bytes));
+                if pixmap.is_none() {
+                    eprintln!(
+                        "warning: element {:?} failed to decode ({}), using fallback colour",
+                        kind, name
+                    );
+                }
+                // 血条贴图：横美术预旋转 CCW 90°（stable mania 竖置语义），
+                // 装载期转置绕开 shader 两角 uv 模型表达不了旋转的限制。
+                let pixmap =
+                    pixmap.map(|pm| rotate_scorebar(kind, pm));
+                metas.push(self::meta_from_pixmap(
+                    kind,
+                    &name,
+                    pixmap,
+                    &mut next_slot,
+                    &mut uploads,
+                ));
+            }
+            anims.insert(kind.clone(), GpuAnim { frames: metas, timing });
+        }
+
+        for (kind, name) in &skin.found {
+            let name = name.to_string_lossy().to_string();
+            if anims.contains_key(kind) {
+                continue;
+            }
+            let pixmap = probe(&name).and_then(|bytes| decode_pixmap_bytes(&bytes));
+            if pixmap.is_none() {
+                eprintln!(
+                    "warning: element {:?} failed to decode ({}), using fallback colour",
+                    kind, name
+                );
+            }
+            let pixmap = pixmap.map(|pm| rotate_scorebar(kind, pm));
+            let meta = self::meta_from_pixmap(kind, &name, pixmap, &mut next_slot, &mut uploads);
+            textures.insert(kind.clone(), meta);
+        }
+        if !textures.get(&ElementKind::WarningArrow).is_some_and(|m| m.decoded) {
+            let arrow = meta_from_pixmap_kindless(warning_arrow_pixmap(), &mut next_slot, &mut uploads);
+            textures.insert(ElementKind::WarningArrow, arrow);
+        }
+        GpuSkin {
+            layout: skin.layout.clone(),
+            results_wide: skin.results_wide,
+            results_score_overlap: skin.results_score_overlap,
+            textures,
+            anims,
+            uploads,
+            dynamic: HashMap::new(),
+            next_slot,
+        }
+    }
+
+    /// 注册会话级动态纹理（场景 BG / 栅格化文本）：分配下一槽位并入上传
+    /// 表。pixmap 必须已是预乘 RGBA。同幂等覆盖同名。
+    pub fn add_dynamic(&mut self, name: &str, pm: tiny_skia::Pixmap) -> GpuTextureMeta {
+        let meta = meta_from_pixmap_kindless(pm, &mut self.next_slot, &mut self.uploads);
+        self.dynamic.insert(name.to_string(), meta.clone());
+        meta
+    }
+
+    /// 动态纹理元数据（场景 draw-list 按名取用）。
+    pub fn meta_dynamic(&self, name: &str) -> Option<&GpuTextureMeta> {
+        self.dynamic.get(name)
+    }
+
+    /// Metadata for one element; `None` when the skin lacks it entirely
+    /// (the draw-list builder then takes the fallback-block branch, same
+    /// as `StageRenderer::texture` returning `None`).
+    pub fn meta(&self, kind: &ElementKind) -> Option<&GpuTextureMeta> {
+        self.textures.get(kind)
+    }
+
+    /// Frame-aware lookup (mirror of `StageRenderer::texture_anim`): the
+    /// shared `skin::anim::frame_index` keeps CPU and GPU on one clock.
+    pub fn meta_anim(&self, kind: &ElementKind, elapsed_ms: f32) -> Option<&GpuTextureMeta> {
+        if let Some(anim) = self.anims.get(kind) {
+            let idx =
+                crate::skin::anim::frame_index(anim.frames.len(), anim.timing, elapsed_ms);
+            return anim.frames.get(idx);
+        }
+        self.textures.get(kind)
+    }
+
+    /// `(slot, w, h, premultiplied RGBA8 bytes)` for every decodable
+    /// element — the GPU upload list.
+    pub fn uploads(&self) -> &[(u32, u32, u32, Vec<u8>)] {
+        &self.uploads
+    }
+
+    /// Replace a deferred static texture or animation frame in its original slot.
+    pub fn replace_texture(
+        &mut self,
+        kind: &ElementKind,
+        frame: Option<usize>,
+        pm: tiny_skia::Pixmap,
+        is2x: bool,
+    ) -> Option<GpuTextureMeta> {
+        let old = match frame {
+            Some(index) => self.anims.get_mut(kind)?.frames.get_mut(index)?,
+            None => self.textures.get_mut(kind)?,
+        };
+        let mut slot = old.slot;
+        *old = meta_common(
+            Some(rotate_scorebar(kind, pm)),
+            &mut slot,
+            &mut self.uploads,
+            old.fallback,
+            is2x,
+        );
+        Some(old.clone())
+    }
+}
+
+/// Neutral artwork for skins without a warning arrow.
+fn warning_arrow_pixmap() -> tiny_skia::Pixmap {
+    use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
+
+    let mut pm = Pixmap::new(36, 28).expect("warning arrow pixmap");
+    let mut path = PathBuilder::new();
+    path.move_to(2.0, 8.0);
+    path.line_to(7.0, 2.0);
+    path.line_to(18.0, 13.0);
+    path.line_to(29.0, 2.0);
+    path.line_to(34.0, 8.0);
+    path.line_to(18.0, 25.0);
+    path.close();
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(255, 255, 255, 220);
+    pm.fill_path(&path.finish().expect("warning arrow path"), &paint, FillRule::Winding, Transform::identity(), None);
+    pm
+}
+
+/// Texture metadata + upload entry for one decoded element (the verbatim
+/// body of the old `build` loop, factored so statics and frames share it).
+/// 血条两元素（横美术）在装载期预旋转 CCW 90°——stable mania 竖置语义；
+/// 装载期转置绕开 shader 两角 uv 插值表达不了旋转的限制（深审 M4）。
+fn rotate_scorebar(kind: &ElementKind, pm: tiny_skia::Pixmap) -> tiny_skia::Pixmap {
+    if !matches!(kind, ElementKind::ScorebarBg | ElementKind::ScorebarColour) {
+        return pm;
+    }
+    let (w, h) = (pm.width() as usize, pm.height() as usize);
+    let src = pm.data();
+    let mut out = tiny_skia::Pixmap::new(h as u32, w as u32).expect("rotated pixmap");
+    let dst = out.data_mut();
+    // new(nx, ny) = old(W−1−ny, nx)：art 左边缘 → 新底边、art 顶 → 新左（CCW）。
+    // di 行主序 = (ny, nx)（行 ny、列 nx，行距 = out 宽 h）——深审抓出的
+    // nx/ny 对调 bug：横美术不崩但写出"镜像美术横卧槽顶"的乱码（用户实机
+    // 截图逐像素证实），竖美术直接越界 panic。
+    for ny in 0..w {
+        for nx in 0..h {
+            let ox = w - 1 - ny;
+            let oy = nx;
+            let si = (oy * w + ox) * 4;
+            let di = (ny * h + nx) * 4;
+            dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
+        }
+    }
+    out
+}
+
+fn meta_from_pixmap(
+    kind: &ElementKind,
+    name: &str,
+    pixmap: Option<tiny_skia::Pixmap>,
+    next_slot: &mut u32,
+    uploads: &mut Vec<(u32, u32, u32, Vec<u8>)>,
+) -> GpuTextureMeta {
+    meta_common(
+        pixmap,
+        next_slot,
+        uploads,
+        fallback_color(kind),
+        name.to_lowercase().contains("@2x"),
+    )
+}
+
+/// 动态纹理（非皮肤元素）：fallback 概念不适用（解码失败直接不注册）。
+fn meta_from_pixmap_kindless(
+    pm: tiny_skia::Pixmap,
+    next_slot: &mut u32,
+    uploads: &mut Vec<(u32, u32, u32, Vec<u8>)>,
+) -> GpuTextureMeta {
+    meta_common(Some(pm), next_slot, uploads, [0, 0, 0, 0], false)
+}
+
+fn meta_common(
+    pixmap: Option<tiny_skia::Pixmap>,
+    next_slot: &mut u32,
+    uploads: &mut Vec<(u32, u32, u32, Vec<u8>)>,
+    fallback: [u8; 4],
+    is2x: bool,
+) -> GpuTextureMeta {
+    let opaque_ratio = pixmap.as_ref().map_or(1.0, |pm| {
+        let d = pm.data();
+        let n = d.len() / 4;
+        if n == 0 {
+            1.0
+        } else {
+            d.chunks_exact(4).filter(|px| px[3] > 10).count() as f32 / n as f32
+        }
+    });
+    // Same predicate as paints_anything(): ANY alpha > 0 (not the
+    // >10 cutoff of opaque_ratio) — the skip decision never flips
+    // on alpha 1..=10 pixels.
+    let paints_any = pixmap
+        .as_ref()
+        .map(|pm| pm.data().chunks_exact(4).any(|px| px[3] > 0))
+        .unwrap_or(true); // fallback colour block paints
+    let (w, h, bytes, aspect) = match &pixmap {
+        Some(pm) => {
+            let aspect = pm.height() as f32 / pm.width() as f32;
+            (pm.width(), pm.height(), pm.data().to_vec(), aspect)
+        }
+        None => (0, 0, Vec::new(), 1.0),
+    };
+    let slot = *next_slot;
+    *next_slot += 1;
+    if !bytes.is_empty() {
+        uploads.push((slot, w, h, bytes));
+    }
+    GpuTextureMeta {
+        slot,
+        w,
+        h,
+        aspect,
+        fallback,
+        is2x,
+        decoded: pixmap.is_some(),
+        opaque_ratio,
+        paints_any,
+    }
+}

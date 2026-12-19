@@ -1,0 +1,244 @@
+//! Native render target and a bounded readback queue for the shared pipeline.
+
+use std::collections::VecDeque;
+use std::io::Write;
+use std::sync::mpsc;
+use std::{thread, time::Duration};
+
+use super::pipeline::{GpuFrame, GpuRenderer, sampler_anisotropy};
+
+pub const WIDTH: u32 = 1920;
+pub const HEIGHT: u32 = 1080;
+const ROW_BYTES: u32 = WIDTH * 4;
+const FRAME_BYTES: u64 = ROW_BYTES as u64 * HEIGHT as u64;
+const NV12_BYTES: u64 = WIDTH as u64 * HEIGHT as u64 * 3 / 2;
+const BUFFER_COUNT: usize = 3;
+
+struct Nv12Converter {
+    pipeline: wgpu::ComputePipeline,
+    bindings: wgpu::BindGroup,
+    packed: wgpu::Buffer,
+}
+
+impl Nv12Converter {
+    async fn new(device: &wgpu::Device, view: &wgpu::TextureView) -> Option<Self> {
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("RGBA to NV12"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("nv12.wgsl").into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("RGBA to NV12"),
+            layout: None,
+            module: &shader,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        if let Some(error) = validation.pop().await {
+            eprintln!("GPU NV12 unavailable, using RGBA: {error}");
+            return None;
+        }
+        let packed = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("NV12 frame"),
+            size: NV12_BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("NV12 bindings"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                wgpu::BindGroupEntry { binding: 1, resource: packed.as_entire_binding() },
+            ],
+        });
+        Some(Self { pipeline, bindings, packed })
+    }
+
+    fn record(&self, encoder: &mut wgpu::CommandEncoder, buffer: &wgpu::Buffer) {
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bindings, &[]);
+            // 8x8 threads, each packing four columns and two rows.
+            pass.dispatch_workgroups(WIDTH.div_ceil(32), HEIGHT.div_ceil(16), 1);
+        }
+        encoder.copy_buffer_to_buffer(&self.packed, 0, buffer, 0, NV12_BYTES);
+    }
+}
+
+struct Pending {
+    device: wgpu::Device,
+    buffer: wgpu::Buffer,
+    submission: wgpu::SubmissionIndex,
+    mapped: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+}
+
+pub struct OffscreenRenderer {
+    gpu: GpuRenderer,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    nv12: Option<Nv12Converter>,
+    buffers: Vec<wgpu::Buffer>,
+    pending: VecDeque<Pending>,
+}
+
+impl OffscreenRenderer {
+    pub fn new() -> Result<Self, String> {
+        Self::for_export(false)
+    }
+
+    pub(crate) fn for_export(full_power: bool) -> Result<Self, String> {
+        pollster::block_on(Self::request(full_power))
+    }
+
+    pub(crate) fn pixel_format(&self) -> &'static str {
+        if self.nv12.is_some() { "nv12" } else { "rgba" }
+    }
+
+    async fn request(full_power: bool) -> Result<Self, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }).await.map_err(|e| format!("GPU adapter: {e}"))?;
+        let info = adapter.get_info();
+        if info.device_type == wgpu::DeviceType::Cpu {
+            return Err("no hardware GPU adapter for export".into());
+        }
+        eprintln!("GPU: {} ({:?})", info.name, info.backend);
+        let limits = adapter.limits();
+        let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("mania export"),
+            required_limits: wgpu::Limits::default().using_resolution(limits.clone()),
+            ..Default::default()
+        }).await.map_err(|e| format!("GPU device: {e}"))?;
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        if full_power {
+            usage |= wgpu::TextureUsages::TEXTURE_BINDING;
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("mania export color"),
+            size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let nv12 = if full_power { Nv12Converter::new(&device, &view).await } else { None };
+        let buffers = (0..BUFFER_COUNT).map(|_| device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mania export readback"),
+            size: if nv12.is_some() { NV12_BYTES } else { FRAME_BYTES },
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })).collect();
+        let gpu = GpuRenderer::new(
+            device, queue, format, limits.max_texture_dimension_2d, sampler_anisotropy(&adapter),
+        )?;
+        Ok(Self { gpu, texture, view, nv12, buffers, pending: VecDeque::new() })
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.buffers.is_empty()
+    }
+
+    pub fn submit(&mut self, frame: GpuFrame<'_>) -> Result<(), String> {
+        let pending = self.submit_frame(frame)?;
+        self.pending.push_back(pending);
+        Ok(())
+    }
+
+    fn submit_frame(&mut self, frame: GpuFrame<'_>) -> Result<Pending, String> {
+        let buffer = self.buffers.last().ok_or("GPU readback queue is full")?;
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        self.gpu.record(&mut encoder, &self.view, frame)?;
+        if let Some(nv12) = &self.nv12 {
+            nv12.record(&mut encoder, buffer);
+        } else {
+            encoder.copy_texture_to_buffer(
+                self.texture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(ROW_BYTES),
+                        rows_per_image: Some(HEIGHT),
+                    },
+                },
+                self.texture.size(),
+            );
+        }
+        let submission = self.gpu.queue.submit([encoder.finish()]);
+        let (tx, mapped) = mpsc::channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+        let buffer = self.buffers.pop().expect("reserved readback slot");
+        Ok(Pending { device: self.gpu.device.clone(), buffer, submission, mapped })
+    }
+
+    pub fn write_oldest(&mut self, writer: &mut impl Write) -> Result<bool, String> {
+        let Some(pending) = self.pending.pop_front() else { return Ok(false) };
+        let result = pending.write(writer);
+        self.buffers.push(pending.buffer);
+        result?;
+        Ok(true)
+    }
+
+    /// Stream in order without copying mapped pixels to a second CPU buffer.
+    /// Only the three readback slots can be in flight. The writer owns each
+    /// slot until the pipe has consumed its bytes.
+    pub(crate) fn stream_parallel(
+        &mut self,
+        pipe: &mut (impl Write + Send),
+        render: impl FnOnce(&mut dyn FnMut(GpuFrame<'_>) -> Result<(), String>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let (send, frames) = mpsc::channel::<Pending>();
+        let (recycle, slots) = mpsc::channel();
+        thread::scope(|scope| {
+            let writer = scope.spawn(move || {
+                for frame in frames {
+                    frame.write(pipe)?;
+                    if recycle.send(frame.buffer).is_err() { break; }
+                }
+                Ok::<(), String>(())
+            });
+            let rendered = render(&mut |frame| {
+                if self.is_full() {
+                    self.buffers.push(slots.recv().map_err(|_| "video writer stopped")?);
+                }
+                let pending = self.submit_frame(frame)?;
+                send.send(pending).map_err(|_| "video writer stopped".into())
+            });
+            drop(send);
+            writer.join().map_err(|_| "video writer panicked")??;
+            self.buffers.extend(slots);
+            rendered
+        })
+    }
+}
+
+impl Pending {
+    fn write(&self, writer: &mut impl Write) -> Result<(), String> {
+        self.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(self.submission.clone()),
+            timeout: Some(Duration::from_secs(15)),
+        }).map_err(|e| format!("GPU readback: {e}"))?;
+        // A concurrent queue submission can be invoking the callback.
+        self.mapped.recv_timeout(Duration::from_secs(15)).map_err(|e| format!("GPU map callback: {e}"))?
+            .map_err(|e| format!("GPU map: {e}"))?;
+        let buffer = &self.buffer;
+        let result = {
+            let view = buffer.slice(..).get_mapped_range()
+                .map_err(|e| format!("read mapped GPU buffer: {e}"))?;
+            writer.write_all(&view)
+        };
+        buffer.unmap();
+        result.map_err(|e| format!("write video frame: {e}"))
+    }
+}

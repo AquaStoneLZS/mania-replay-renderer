@@ -1,0 +1,428 @@
+// Export the open replay to MP4 from the dock. The backend runs the same
+// job as the export-replay CLI; this module asks for the video settings
+// (resolution / frame rate / bitrate, remembered in config.json) in a modal
+// dialog, collects the preview's settings (skin / score mode / background dim
+// / stage layout), asks where to save, and shows progress in a card at the
+// bottom right. store.exporting is true only while the settings dialog is
+// open (it gates keys and drops); once the job starts the window is free
+// again, because the job snapshots its settings at start. The backend runs a
+// single job (export_cancel has no job id), so the export button stays
+// disabled until the card reports done / failed / cancelled.
+
+import { $ } from '../../core/dom.js';
+import {
+  invoke, unwrap, errorMessage, localizeError, saveConfig, pickSaveFile, videoDir, revealInFolder, channel,
+} from '../../core/ipc.js';
+import { sessionRebuildActive } from '../../core/session-gate.js';
+import { playbackOffsets } from '../../core/store.js';
+import { play as playSound } from '../../core/sfx.js';
+
+let ctx = null;
+let exportBtn = null;
+let overlay = null;
+let toast = null;
+let fileEl = null;
+let barFill = null;
+let detailEl = null;
+let xBtn = null;
+let dialogCancelBtn = null;
+let startBtn = null;
+let settingsErrorEl = null;
+let resolutionSel = null;
+let fpsSel = null;
+let bitrateSel = null;
+let bitrateInput = null;
+let fullPowerSwitch = null;
+let dialogOpen = false; // the settings dialog (modal)
+let jobPhase = null; // the progress card: 'running' | 'done' | 'failed' | null
+let outputPath = null;
+let renderStart = null; // {at, done}: first rendering tick, for the ETA
+let lastKey = null;
+
+const t = (key, vars) => window.I18N.t(key, vars);
+
+// Video settings: presets + a custom bitrate (whole Mbps, 1–200).
+const DEFAULT_SETTINGS = { height: 1080, fps: 60, bitrateMbps: 12 };
+
+function exportable(s) {
+  return s.open && s.sessionKind === 'replay' && !!s.osrPath;
+}
+
+function fmtDuration(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function baseName(path) {
+  return path.split(/[\\/]/).pop() || path;
+}
+
+// Windows-safe file name part: illegal characters (<>:"/\|?* and control
+// characters) become "_", whitespace runs collapse, trailing dots / spaces go.
+function safeNamePart(text) {
+  return String(text ?? '')
+    .replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/, '');
+}
+
+const MAX_NAME_CHARS = 150; // before " (date).mp4"; full paths stay well under MAX_PATH
+
+// Opened from the recent list (store.recentReplay, same replay as now):
+// "Player - Artist - Title [Difficulty] (YYYY-MM-DD HHmm).mp4" from the
+// session's metadata and the play time; null otherwise.
+function recentFileName(s) {
+  const recent = s.recentReplay;
+  if (!recent || recent.replayPath !== s.osrPath) return null;
+  const map = recent.beatmap || {};
+  const player = s.player || recent.player;
+  const artist = s.artist || map.artist;
+  const title = s.title || map.title;
+  const version = s.version || map.version;
+  const song = [artist, title].filter(Boolean).join(' - ');
+  let base = [player, song].filter(Boolean).join(' - ');
+  if (version) base += ` [${version}]`;
+  base = safeNamePart(base);
+  if (!base) return null;
+  // Cut by code points, so an emoji is never split into a lone surrogate.
+  const chars = Array.from(base);
+  if (chars.length > MAX_NAME_CHARS) base = chars.slice(0, MAX_NAME_CHARS).join('').replace(/[. ]+$/, '');
+  // Windows allows 255 UTF-16 units per file name: keep the base well under
+  // that (an emoji is 2 units), leaving room for the date and extension.
+  while (base.length > 200) base = Array.from(base).slice(0, -1).join('');
+  base = base.replace(/[. ]+$/, '');
+  // Windows reserves device names before the first dot (CON.x, nul ...).
+  if (/^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])$/i.test(base.split('.')[0].trim())) base = `_${base}`;
+  const played = new Date(recent.playedAtMs);
+  if (Number.isFinite(played.getTime())) {
+    const p2 = (n) => String(n).padStart(2, '0');
+    base += ` (${played.getFullYear()}-${p2(played.getMonth() + 1)}-${p2(played.getDate())}`
+      + ` ${p2(played.getHours())}${p2(played.getMinutes())})`;
+  }
+  return `${base}.mp4`;
+}
+
+async function defaultSavePath(s) {
+  const name = recentFileName(s) ?? `${baseName(s.osrPath).replace(/\.osr$/i, '')}.mp4`;
+  let dir = null;
+  try {
+    dir = unwrap(await invoke('config_load')).export_dir || null;
+  } catch (e) {
+    /* config unreadable — fall back to the Videos folder */
+  }
+  if (!dir) {
+    try {
+      dir = await videoDir();
+    } catch (e) {
+      return name;
+    }
+  }
+  return `${dir.replace(/[\\/]+$/, '')}\\${name}`;
+}
+
+// The export button is also disabled while a job runs (single backend job).
+function syncButton() {
+  exportBtn.disabled = !exportable(ctx.store.get()) || jobPhase === 'running';
+}
+
+// × cancels a running job; on a finished card it dismisses it.
+function setXLabel() {
+  const label = t(jobPhase === 'running' ? 'export.cancel' : 'export.close');
+  xBtn.title = label;
+  xBtn.setAttribute('aria-label', label);
+}
+
+function setJob(state) {
+  jobPhase = state;
+  toast.hidden = state === null;
+  toast.dataset.phase = state ?? '';
+  toast.title = state === 'done' ? t('export.reveal') : '';
+  // Done: the card itself is the "reveal" control, reachable by Tab.
+  if (state === 'done') {
+    toast.tabIndex = 0;
+    toast.setAttribute('role', 'button');
+  } else {
+    toast.removeAttribute('tabindex');
+    toast.setAttribute('role', 'status');
+  }
+  xBtn.disabled = false;
+  setXLabel();
+  syncButton();
+}
+
+function setProgress(fraction, detail) {
+  barFill.style.width = `${Math.round(Math.min(1, Math.max(0, fraction)) * 1000) / 10}%`;
+  detailEl.textContent = detail;
+}
+
+function closeDialog() {
+  // Esc closes the native dialog before this runs: go by our own flag.
+  if (dialogOpen) playSound('UI/dialog-pop-out');
+  dialogOpen = false;
+  if (overlay.open) overlay.close();
+  ctx.store.set({ exporting: false });
+  exportBtn.blur();
+}
+
+function selectValue(select, value, fallback) {
+  const v = String(value);
+  select.value = [...select.options].some((o) => o.value === v) ? v : String(fallback);
+}
+
+function fillSettings(config) {
+  selectValue(resolutionSel, config.export_height ?? DEFAULT_SETTINGS.height, DEFAULT_SETTINGS.height);
+  selectValue(fpsSel, config.export_fps ?? DEFAULT_SETTINGS.fps, DEFAULT_SETTINGS.fps);
+  const mbps = config.export_bitrate_mbps ?? DEFAULT_SETTINGS.bitrateMbps;
+  const preset = [...bitrateSel.options].some((o) => o.value === String(mbps));
+  bitrateSel.value = preset ? String(mbps) : 'custom';
+  bitrateInput.value = String(mbps);
+  bitrateInput.hidden = preset;
+  fullPowerSwitch.checked = config.export_full_power === true;
+}
+
+// null = the custom bitrate is not a whole number in range.
+function readSettings() {
+  const raw = bitrateSel.value === 'custom' ? bitrateInput.value : bitrateSel.value;
+  const bitrateMbps = Number(raw);
+  if (!Number.isInteger(bitrateMbps) || bitrateMbps < 1 || bitrateMbps > 200) return null;
+  return {
+    height: Number(resolutionSel.value), fps: Number(fpsSel.value), bitrateMbps,
+    fullPower: fullPowerSwitch.checked,
+  };
+}
+
+function onEvent(msg) {
+  switch (msg.kind) {
+    case 'preparing':
+      setProgress(0, t('export.preparing'));
+      break;
+    case 'mixing':
+      setProgress(0, t('export.mixing'));
+      break;
+    case 'rendering': {
+      const { done, total } = msg;
+      const pct = total > 0 ? done / total : 0;
+      let text = t('export.rendering', { done, total, pct: Math.floor(pct * 100) });
+      const now = performance.now();
+      if (done > 0 && !renderStart) renderStart = { at: now, done };
+      // ETA once a couple of seconds of frames give a stable rate.
+      if (renderStart && now - renderStart.at > 2000 && done > renderStart.done) {
+        const perFrame = (now - renderStart.at) / (done - renderStart.done);
+        text += ` · ${t('export.eta', { time: fmtDuration(((total - done) * perFrame) / 1000) })}`;
+      }
+      if (!xBtn.disabled) setProgress(pct, text);
+      break;
+    }
+    case 'finalizing':
+      setProgress(1, t('export.finalizing'));
+      xBtn.disabled = true; // the MP4 is being closed; nothing left to stop
+      break;
+    case 'done':
+      setProgress(1, `${t('export.done')} · ${t('export.doneDetail', { time: fmtDuration(msg.wall_s) })}`);
+      setJob('done');
+      playSound('UI/notification-done');
+      ctx.store.setStatus(`${t('export.done')}: ${msg.path}`);
+      break;
+    case 'error':
+      if (msg.cancelled) {
+        setJob(null);
+        ctx.store.setStatus(t('export.cancelled'));
+        break;
+      }
+      detailEl.textContent = `${t('export.failed')}: ${localizeError(msg.message)}`;
+      setJob('failed');
+      playSound('UI/notification-error');
+      ctx.store.setStatus(errorMessage(msg.message));
+      break;
+    default:
+      break;
+  }
+}
+
+// Export button: open the modal settings step (the session is frozen while
+// it is open, so the snapshot taken at start matches what the user sees).
+async function openSettings() {
+  const s = ctx.store.get();
+  if (s.exporting || jobPhase === 'running' || !exportable(s)) return;
+  const osrPath = s.osrPath;
+  // Closing the drawer on mousedown can start a skin rebuild before click.
+  // Check the session gate only after that rebuild and any queued edits.
+  ctx.skins?.applyDraft?.();
+  ctx.drawer?.close?.();
+  await ctx.skins?.settled?.();
+  const now = ctx.store.get();
+  if (now.exporting || jobPhase === 'running' || !exportable(now)) return;
+  if (now.osrPath !== osrPath || sessionRebuildActive()) return;
+  ctx.transport.stop();
+  ctx.store.set({ exporting: true });
+  let config = {};
+  try {
+    config = unwrap(await invoke('config_load')) || {};
+  } catch (e) {
+    /* config unreadable — defaults */
+  }
+  fillSettings(config);
+  settingsErrorEl.textContent = '';
+  dialogOpen = true;
+  overlay.showModal();
+  playSound('UI/dialog-pop-in');
+  startBtn.focus();
+}
+
+async function startExport() {
+  if (!dialogOpen) return;
+  const settings = readSettings();
+  if (!settings) {
+    settingsErrorEl.textContent = t('export.badBitrate');
+    bitrateInput.focus();
+    return;
+  }
+  settingsErrorEl.textContent = '';
+  void saveConfig({
+    export_height: settings.height,
+    export_fps: settings.fps,
+    export_bitrate_mbps: settings.bitrateMbps,
+    export_full_power: settings.fullPower,
+  }).catch(() => { /* defaults next time */ });
+  const s = ctx.store.get();
+  let path;
+  startBtn.disabled = true;
+  try {
+    path = await pickSaveFile(await defaultSavePath(s), [{ name: 'MP4', extensions: ['mp4'] }]);
+  } catch (e) {
+    settingsErrorEl.textContent = errorMessage(e);
+    return;
+  } finally {
+    startBtn.disabled = false;
+  }
+  if (!path || !dialogOpen) return; // dialog dismissed: stay on the settings
+  if (!/\.mp4$/i.test(path)) path += '.mp4';
+  outputPath = path;
+  renderStart = null;
+  fileEl.textContent = baseName(path);
+  fileEl.title = path;
+  setProgress(0, t('export.preparing'));
+  setJob('running');
+  closeDialog(); // the window is free from here on; the card shows progress
+  try {
+    unwrap(await invoke('export_start', {
+      osrPath: s.osrPath,
+      chartPath: s.replayChartPath,
+      skinNames: ctx.skins.currentStack(),
+      outPath: path,
+      renderMode: s.renderMode,
+      lazerStack: s.lazerSkinStack,
+      scoreMode: s.scoreMode,
+      scoreMeter: s.scoreMeter,
+      scoreMeterSize: s.scoreMeterSize,
+      progressBar: s.progressBar,
+      scoreboard: s.scoreboard,
+      introActions: s.introActions,
+      lazerIntroActions: s.lazerIntroActions,
+      lazerClockStart: s.lazerClockStart,
+      bgBrightness: s.bgBrightness,
+      stageFollowSkin: s.stageFollowSkin,
+      stagePanX: s.stagePanX,
+      ...playbackOffsets(s),
+      scrollSetting: s.scrollOverride,
+      skipMode: s.skipMode,
+      skipAtMs: s.skipAtSec * 1000,
+      videoHeight: settings.height,
+      fps: settings.fps,
+      bitrateMbps: settings.bitrateMbps,
+      fullPower: settings.fullPower,
+      onEvent: channel(onEvent),
+    }));
+  } catch (e) {
+    onEvent({ kind: 'error', message: e?.message ?? String(e), cancelled: false });
+    return;
+  }
+  const dir = path.replace(/[\\/][^\\/]*$/, '');
+  if (dir && dir !== path) {
+    void saveConfig({ export_dir: dir }).catch(() => { /* default location only */ });
+  }
+}
+
+function onXClick(e) {
+  e.stopPropagation(); // the card itself reveals the file when done
+  if (jobPhase !== 'running') {
+    setJob(null);
+    return;
+  }
+  xBtn.disabled = true;
+  detailEl.textContent = t('export.cancelling');
+  void invoke('export_cancel').catch(() => { /* the job reports its own end */ });
+}
+
+function refreshLabels(s) {
+  syncButton();
+  const label = s.open && s.sessionKind === 'auto' ? t('export.autoUnsupported') : t('export.button');
+  exportBtn.title = label;
+  exportBtn.setAttribute('aria-label', label);
+  toast.setAttribute('aria-label', t('export.title'));
+  if (jobPhase) {
+    setXLabel();
+    if (jobPhase === 'done') toast.title = t('export.reveal');
+  }
+}
+
+export default {
+  id: 'export',
+  init(ctxRef) {
+    ctx = ctxRef;
+    exportBtn = $('export-btn');
+    overlay = $('export-overlay');
+    toast = $('export-toast');
+    fileEl = $('export-file');
+    barFill = $('export-bar-fill');
+    detailEl = $('export-detail');
+    xBtn = $('export-x-btn');
+    dialogCancelBtn = $('export-dialog-cancel-btn');
+    startBtn = $('export-start-btn');
+    settingsErrorEl = $('export-settings-error');
+    resolutionSel = $('export-resolution');
+    fpsSel = $('export-fps');
+    bitrateSel = $('export-bitrate');
+    bitrateInput = $('export-bitrate-custom');
+    fullPowerSwitch = $('export-full-power');
+    exportBtn.addEventListener('click', () => {
+      exportBtn.blur();
+      void openSettings();
+    });
+    bitrateSel.addEventListener('change', () => {
+      bitrateInput.hidden = bitrateSel.value !== 'custom';
+      if (!bitrateInput.hidden) bitrateInput.focus();
+    });
+    startBtn.addEventListener('click', () => void startExport());
+    dialogCancelBtn.addEventListener('click', closeDialog);
+    // keys.js is gated by store.exporting; Esc closes the modal natively,
+    // so sync our state on `close` (closeDialog itself is idempotent).
+    overlay.addEventListener('close', () => {
+      if (dialogOpen) closeDialog();
+    });
+    xBtn.addEventListener('click', onXClick);
+    // features/recent: new-replay toasts stay informational while a job runs.
+    ctx.exporter = { isRunning: () => jobPhase === 'running' };
+    const reveal = () => {
+      if (jobPhase === 'done' && outputPath) {
+        void revealInFolder(outputPath).catch((e) => ctx.store.setStatus(errorMessage(e)));
+      }
+    };
+    toast.addEventListener('click', reveal);
+    // Keyboard activation of the focused done card; stopPropagation keeps
+    // keys.js (window listener) from also taking Space / Enter.
+    toast.addEventListener('keydown', (e) => {
+      if (e.target !== toast || (e.key !== 'Enter' && e.key !== ' ')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      reveal();
+    });
+  },
+  onState(s) {
+    const key = `${s.open}|${s.sessionKind}|${!!s.osrPath}|${s.locale}`;
+    if (key === lastKey) return;
+    lastKey = key;
+    refreshLabels(s);
+  },
+};

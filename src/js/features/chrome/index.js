@@ -1,0 +1,138 @@
+// Hot-zone chrome (docs/dev/frontend-redesign-spec.md §2; extends the
+// region-gated rule of 2026-10-05). Three floating widgets, all hidden by
+// default so nothing covers the picture:
+//   dock          — bottom band (BOTTOM_BAND px);
+//   info wedge    — top-left: the wedge's own box grown by ZONE_PAD px;
+//                   also shown for INTRO_MS once a session has loaded;
+//   replay panel  — right edge (RIGHT_BAND px); its pin keeps it up.
+// A widget shows while the cursor is in its zone and has moved within
+// IDLE_MS, or while the cursor / keyboard focus is on the widget itself.
+// Shift+Tab (core/keys) shows all three until pressed again.
+// Pins: the settings panel open or the timeline being dragged keep the dock
+// up; while the settings panel is open the wedge stays away (same corner).
+// The settings panel itself shows only while open (no edge peek any more).
+// prefers-reduced-motion: transitions are disabled globally (tokens.css).
+
+import { $ } from '../../core/dom.js';
+import store from '../../core/store.js';
+import { sessionRebuildActive } from '../../core/session-gate.js';
+
+const IDLE_MS = 2500;
+const INTRO_MS = 3000;
+const BOTTOM_BAND = 150;
+const RIGHT_BAND = 40;
+const ZONE_PAD = 40;
+
+let drawer = null;
+let widgets = null; // { dock, wedge, panel }: elements
+let pinBtn = null;
+let lastMoveAt = Date.now();
+let inWindow = true;
+let cursor = { x: -1, y: -1 };
+let showAll = false;
+let pinned = false;
+let introUntil = 0;
+let introPending = false; // a session opened; start the window once it has loaded
+let lastSessionKey = null;
+let lastLocale = null;
+const hovered = { dock: false, wedge: false, panel: false };
+const lastShown = { dock: null, wedge: null, panel: null };
+
+// The wedge's layout box (offset* ignores the slide-out transform).
+function inWedgeZone() {
+  const w = widgets.wedge;
+  return cursor.x <= w.offsetLeft + w.offsetWidth + ZONE_PAD
+    && cursor.y <= w.offsetTop + w.offsetHeight + ZONE_PAD;
+}
+
+function evaluate() {
+  const s = store.get();
+  if (introPending && !sessionRebuildActive()) {
+    introPending = false;
+    introUntil = Date.now() + INTRO_MS;
+  }
+  const fresh = inWindow && Date.now() - lastMoveAt < IDLE_MS;
+  // Keyboard focus only: a mouse-used slider keeps focus but must not pin.
+  const focus = (key) => !!widgets[key].querySelector(':focus-visible');
+  const want = {
+    dock: showAll || s.drawerOpen || s.scrubbing || hovered.dock || focus('dock')
+      || (fresh && cursor.y > window.innerHeight - BOTTOM_BAND),
+    wedge: !!s.open && !s.drawerOpen && (showAll || hovered.wedge || focus('wedge')
+      || Date.now() < introUntil || (fresh && inWedgeZone())),
+    panel: showAll || pinned || hovered.panel || focus('panel')
+      || (fresh && cursor.x > window.innerWidth - RIGHT_BAND),
+  };
+  for (const key of Object.keys(want)) {
+    if (want[key] === lastShown[key]) continue;
+    lastShown[key] = want[key];
+    widgets[key].classList.toggle('is-shown', want[key]);
+  }
+  drawer.classList.toggle('is-shown', !!s.drawerOpen);
+}
+
+function setPinned(next) {
+  pinned = next;
+  pinBtn.setAttribute('aria-pressed', String(pinned));
+  refreshLabels();
+  evaluate();
+}
+
+function refreshLabels() {
+  const label = window.I18N.t(pinned ? 'panel.unpin' : 'panel.pin');
+  pinBtn.title = label;
+  pinBtn.setAttribute('aria-label', label);
+}
+
+export default {
+  id: 'chrome',
+  init(ctx) {
+    drawer = $('drawer');
+    widgets = { dock: $('dock'), wedge: $('info-wedge'), panel: $('replay-panel') };
+    pinBtn = $('panel-pin');
+    refreshLabels();
+    document.documentElement.addEventListener('mousemove', (e) => {
+      lastMoveAt = Date.now();
+      inWindow = true;
+      cursor = { x: e.clientX, y: e.clientY };
+      evaluate();
+    });
+    document.documentElement.addEventListener('mouseleave', () => {
+      inWindow = false;
+      evaluate();
+    });
+    // Cursor ON a widget pins it (never fades under the pointer).
+    for (const [key, node] of Object.entries(widgets)) {
+      node.addEventListener('mouseenter', () => { hovered[key] = true; evaluate(); });
+      node.addEventListener('mouseleave', () => { hovered[key] = false; evaluate(); });
+      node.addEventListener('focusin', evaluate);
+      node.addEventListener('focusout', () => setTimeout(evaluate, 0));
+    }
+    pinBtn.addEventListener('click', () => {
+      setPinned(!pinned);
+      pinBtn.blur(); // keep Space = play/pause
+    });
+    ctx.chrome = {
+      toggleAll() {
+        showAll = !showAll;
+        evaluate();
+      },
+    };
+    // Idle fade with no mouse movement and no frame-driven store broadcasts
+    // (paused): this 1 Hz tick lets the 2.5 s rule and the intro window end.
+    setInterval(evaluate, 1000);
+  },
+  onState(s) {
+    // A newly opened session shows its info for a moment (plan §2) — timed
+    // from the end of the load (the session gate), not from `open` flipping.
+    const sessionKey = s.open ? `${s.sessionKind}|${s.osrPath}|${s.chartPath}|${s.title}|${s.version}` : null;
+    if (sessionKey !== lastSessionKey) {
+      lastSessionKey = sessionKey;
+      if (sessionKey) introPending = true;
+    }
+    if (s.locale !== lastLocale) {
+      lastLocale = s.locale;
+      refreshLabels();
+    }
+    evaluate();
+  },
+};

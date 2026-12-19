@@ -1,0 +1,1431 @@
+/* v2 components: buttons, chips, selects, sliders, drop hint, HUD text,
+   stage bar, drawer internals, song select screen. Styled purely from
+   tokens.css. */
+
+/* --- scrollbars (global, osu-style) ------------------------------------------ */
+
+/* Slim pill thumb, no track, no arrow buttons. Do NOT set scrollbar-color /
+   scrollbar-width anywhere: in Chromium 121+ they disable these rules. */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  background: var(--osu-accent-pressed);
+  transition: background var(--dur-fast) var(--ease-out);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--osu-accent-dim);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background: var(--osu-accent);
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* --- buttons ---------------------------------------------------------------- */
+
+.qs-btn,
+.dock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--control-height);
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--osu-surface-hover);
+  color: var(--osu-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.qs-btn:hover:not(:disabled),
+.dock-btn:hover:not(:disabled) {
+  background: var(--lz-bg3);
+}
+
+.qs-btn:active:not(:disabled),
+.dock-btn:active:not(:disabled) {
+  background: var(--osu-accent-pressed);
+}
+
+.qs-btn:disabled,
+.dock-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+:where(.qs-btn, .dock-btn, .dock-export, .icon-btn, .link-btn, .qs-select, .dock-slider, .skin-search, .rate-slider, .drop-hint-card):focus-visible {
+  outline: 2px solid var(--osu-accent);
+  outline-offset: 2px;
+}
+
+.dock-btn {
+  width: var(--control-height);
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+}
+
+.dock-btn:hover:not(:disabled) {
+  border-color: transparent;
+}
+
+.dock-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.dock-btn--primary {
+  border-radius: 50%;
+  background: var(--osu-accent);
+  border-color: var(--osu-accent);
+  color: var(--osu-bg);
+}
+
+.dock-btn--primary:hover:not(:disabled) {
+  background: var(--osu-accent-dim);
+  border-color: var(--osu-accent-dim);
+}
+
+/* Main call to action: accent-filled like the play button. */
+.qs-btn--primary {
+  background: var(--osu-accent);
+  border-color: var(--osu-accent);
+  color: var(--osu-bg);
+  font-weight: 600;
+}
+
+.qs-btn--primary:hover:not(:disabled) {
+  background: var(--osu-accent-dim);
+  border-color: var(--osu-accent-dim);
+}
+
+/* Export is the flow's last step: lazer's sheared accent button (the box
+   carries .lz-sheared, its label .lz-unshear). */
+.dock-export {
+  height: 36px;
+  margin-left: 6px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--osu-accent);
+  color: var(--osu-bg);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out);
+}
+
+.dock-export svg {
+  width: 16px;
+  height: 16px;
+}
+
+.dock-export:hover:not(:disabled) {
+  background: var(--osu-accent-dim);
+}
+
+.dock-export:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Small icon-only button (replay panel pin): accent while pressed. */
+.icon-btn {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--osu-text-muted);
+  cursor: pointer;
+}
+
+.icon-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.icon-btn:hover {
+  color: var(--osu-text);
+  background: var(--osu-surface-hover);
+}
+
+.icon-btn[aria-pressed="true"] {
+  color: var(--osu-accent);
+}
+
+/* Text-only action (scroll speed reset). */
+.link-btn {
+  align-self: flex-end;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--osu-accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.link-btn:disabled {
+  color: var(--osu-text-muted);
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* Toggled-on dock buttons (loop): accent icon on the panel background. */
+.dock-btn.is-active {
+  color: var(--osu-accent);
+}
+
+/* --- selects / chips / sliders ------------------------------------------------- */
+
+.qs-select {
+  height: var(--control-height);
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--osu-surface-hover);
+  color: var(--osu-text);
+  font: inherit;
+  font-size: 13px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.offset-block .qs-btn {
+  margin-top: 6px;
+}
+
+.offset-block .qs-btn[aria-pressed="true"] {
+  color: var(--osu-accent);
+}
+
+/* lazer slider: 4px rounded track, travelled part in the accent colour
+   (--fill, kept current by core/range-fill.js), capsule nub with an accent
+   outline that fills on hover/drag. */
+input[type="range"].dock-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 16px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].dock-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background:
+    linear-gradient(var(--osu-accent), var(--osu-accent)) 0 / var(--fill, 0%) 100% no-repeat,
+    var(--lz-bg3);
+}
+
+input[type="range"].dock-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 22px;
+  height: 14px;
+  margin-top: -5px;
+  border: 2px solid var(--osu-accent);
+  border-radius: 7px;
+  background: var(--osu-surface);
+  transition: background var(--dur-fast) var(--ease-out);
+}
+
+input[type="range"].dock-slider:hover::-webkit-slider-thumb,
+input[type="range"].dock-slider:active::-webkit-slider-thumb {
+  background: var(--osu-accent);
+}
+
+input[type="range"].dock-slider:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+/* --- drop hint (empty state) ---------------------------------------------------- */
+
+/* Dark backdrop + faint triangles + a dashed drop card (plan §6) with a
+   headline and the accepted formats. The layer lets drops through; only the
+   card takes clicks. */
+.drop-hint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse at 50% 45%, var(--osu-surface) 0%, var(--osu-bg) 70%);
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* Same removal-only semantics as the legacy build: applied once a session
+   opens, never removed (there is no "close replay"). */
+.drop-hint--hidden {
+  display: none;
+}
+
+.drop-hint-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: var(--osu-accent);
+  opacity: 0.07;
+}
+
+.drop-hint-bg polygon:nth-child(odd) {
+  opacity: 0.6;
+}
+
+/* Hidden while the staged load card (core/loading.js) is up. */
+.drop-hint--loading {
+  display: none;
+}
+
+/* The whole card is one button (click = open the file picker). */
+.drop-hint-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  box-sizing: border-box;
+  width: min(720px, calc(100vw - 64px));
+  height: 300px;
+  margin: 0;
+  padding: 32px;
+  overflow: hidden;
+  border: 2px dashed var(--lz-bg2);
+  border-radius: 20px;
+  background: linear-gradient(160deg, rgba(255, 102, 170, 0.07) 0%, rgba(28, 23, 25, 0.6) 55%);
+  color: var(--osu-text);
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+  pointer-events: auto; /* the hint itself lets drops through */
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out);
+}
+
+.drop-hint-card:hover,
+.drop-hint-card:focus-visible,
+.stage--drop-over .drop-hint-card {
+  border-color: var(--osu-accent);
+}
+
+.drop-hint-card:focus-visible {
+  outline: 2px solid var(--osu-accent);
+  outline-offset: 4px;
+}
+
+.stage--drop-over .drop-hint-card {
+  background: linear-gradient(160deg, rgba(255, 102, 170, 0.22) 0%, rgba(255, 102, 170, 0.08) 70%);
+}
+
+/* Five faint vertical lines across the middle of the card (mania columns). */
+.drop-hint-lanes {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 30%;
+  right: 30%;
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.drop-hint-lanes i {
+  width: 1px;
+  background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.07) 30%, rgba(255, 255, 255, 0.07) 70%, transparent);
+}
+
+.drop-hint-icon {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  background: rgba(42, 34, 38, 0.85);
+  border: 1px solid rgba(255, 102, 170, 0.3);
+  color: var(--osu-accent);
+  box-shadow: 0 0 32px rgba(255, 102, 170, 0.28);
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.drop-hint-card:hover .drop-hint-icon,
+.drop-hint-card:focus-visible .drop-hint-icon,
+.stage--drop-over .drop-hint-icon {
+  transform: translateY(-3px);
+  box-shadow: 0 0 40px rgba(255, 102, 170, 0.45);
+}
+
+.drop-hint-icon svg {
+  width: 34px;
+  height: 34px;
+}
+
+.drop-hint-title {
+  position: relative;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--osu-text);
+}
+
+.drop-hint-formats {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 13px;
+  color: var(--osu-text-muted);
+}
+
+.drop-hint-rule {
+  width: 96px;
+  height: 2px;
+  border-radius: 1px;
+}
+
+.drop-hint-rule:first-child {
+  background: linear-gradient(90deg, transparent, var(--osu-accent-dim));
+}
+
+.drop-hint-rule:last-child {
+  background: linear-gradient(270deg, transparent, var(--osu-accent-dim));
+}
+
+/* --- staged load card (core/loading.js) ---------------------------------------------- */
+
+.load-card {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 6; /* above stage canvas + hud, below results / status */
+  box-sizing: border-box;
+  width: min(520px, calc(100vw - 64px));
+  padding: 24px;
+  border: 1px solid var(--osu-border);
+  border-radius: 16px;
+  background: var(--lz-panel);
+  box-shadow: var(--shadow-pop);
+  opacity: 0;
+  transform: translate(-50%, -50%);
+  transition: opacity var(--dur-slow) var(--ease-out);
+}
+
+.load-card.is-shown {
+  opacity: 1;
+}
+
+.load-card[hidden] {
+  display: none;
+}
+
+.load-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--osu-text);
+}
+
+.load-bar {
+  height: 6px;
+  margin: 16px 0 12px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--lz-bg3);
+}
+
+.load-bar-fill {
+  width: 0;
+  height: 100%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--osu-accent-dim), var(--osu-accent));
+}
+
+.load-detail {
+  min-height: 1.4em;
+  font-size: 12px;
+  color: var(--osu-text-muted);
+}
+
+/* --- HUD overlays ----------------------------------------------------------------- */
+
+.perf-hud {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.65);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.perf-hud {
+  color: #eeeeee;
+}
+
+/* --- stage bar（成片时间轴，规格 §8.4）--------------------------------------- */
+
+/* 选曲 | 谱面弹性 | 结算，分色 + 边界；段语义 = 成片时间段（§8.4）。改版后
+   (plan §2) 是贴在 dock 顶边的通栏细条，::before 把可点范围上下各扩 8px。 */
+.stagebar {
+  position: relative;
+  display: flex;
+  height: 6px;
+  flex-shrink: 0;
+  background: var(--lz-bg3);
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+
+.stagebar::before {
+  content: "";
+  position: absolute;
+  inset: -8px 0;
+}
+
+.stagebar.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.stagebar-seg {
+  position: relative;
+  height: 100%;
+}
+
+.stagebar-seg--select {
+  width: 6%;
+  background: #5b6a8c;
+}
+
+.stagebar-seg--chart {
+  flex: 1; /* 谱面弹性段：吃掉剩余宽度（不裁剪——播放头两端要出头） */
+}
+
+.stagebar-seg--results {
+  width: 9%;
+  background: #6b5a24;
+}
+
+.stagebar-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  background: var(--osu-accent);
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+.stagebar-head {
+  position: absolute;
+  top: -4px;
+  left: 0;
+  width: 14px;
+  height: 14px;
+  box-sizing: border-box;
+  transform: translateX(-7px);
+  border: 3px solid var(--osu-accent);
+  border-radius: 50%;
+  background: #ffffff;
+  pointer-events: none;
+}
+
+/* --- settings drawer internals (spec §2, 工序⑤) ----------------------------- */
+
+/* Chart info card (谱面 tab): label column + value column. */
+.info-card {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  gap: 10px 12px;
+  align-content: start;
+  font-size: 13px;
+}
+
+.info-card dt {
+  color: var(--osu-text-muted);
+}
+
+.info-card dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Slider head (label + value readout), shared by every labelled slider. */
+.rate-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 13px;
+}
+
+.rate-head span:first-child,
+.rate-head label {
+  color: var(--osu-text-muted);
+}
+
+.rate-value {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--osu-accent);
+}
+
+/* Scroll-speed readout doubles as a text field: click selects the number. */
+.scroll-value-input {
+  width: 4.5em;
+  padding: 0 2px;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: right;
+}
+
+.scroll-value-input:hover,
+.scroll-value-input:focus {
+  border-bottom-color: var(--osu-accent);
+  outline: none;
+}
+
+.rate-slider {
+  width: 100%;
+}
+
+/* 计分模式（批次四 F3）：三选一 chip 组（V1 / V2 / V3）。 */
+.score-mode-block {
+  margin-top: 4px;
+}
+
+/* lazer segmented control: dark trough, the active block accent-filled. */
+.score-mode-group {
+  display: flex;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--osu-bg);
+}
+
+.score-mode-btn {
+  flex: 1;
+  padding: 4px 0;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  user-select: none;
+  color: var(--osu-text-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out);
+}
+
+.score-mode-btn:hover {
+  color: var(--osu-text);
+}
+
+.score-mode-btn.is-active {
+  color: var(--osu-bg);
+  background: var(--osu-accent);
+  font-weight: 600;
+}
+
+/* Auto switch (播放 tab): label + a small toggle. */
+.auto-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.switch-input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+
+/* The visible toggle: lazer capsule with an accent outline — hollow with an
+   accent knob when off, filled with a white knob when on. Focus ring goes
+   on the pill (the input itself is visually hidden). */
+.switch-ui {
+  position: relative;
+  width: 32px;
+  height: 18px;
+  box-sizing: border-box;
+  border-radius: var(--radius-chip);
+  background: transparent;
+  border: 2px solid var(--osu-accent);
+  transition: background var(--dur-fast) var(--ease-out);
+  flex-shrink: 0;
+}
+
+.switch-ui::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--osu-accent);
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out);
+}
+
+.switch-input:checked + .switch-ui {
+  background: var(--osu-accent);
+}
+
+.switch-input:checked + .switch-ui::after {
+  transform: translateX(14px);
+  background: #ffffff;
+}
+
+.switch-input:focus-visible + .switch-ui {
+  outline: 2px solid var(--osu-accent);
+  outline-offset: 2px;
+}
+
+.switch-input:disabled + .switch-ui {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Debug stats (高级 tab): monospace-ish tabular block, always visible. */
+.debug-stats {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--osu-border);
+  border-radius: var(--radius-control);
+  background: var(--osu-bg);
+  color: var(--osu-text-muted);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.7;
+  font-variant-numeric: tabular-nums;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* General settings block (高级 tab lower half): pipeline / folder / language. */
+.settings-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-block > * {
+  width: 100%;
+  box-sizing: border-box; /* padding + border must not push past the panel */
+  min-width: 0;
+}
+
+.profile-title {
+  color: var(--osu-text-muted);
+  font-size: 12px;
+}
+
+/* --- skin list (drawer 皮肤 tab) --------------------------------------------- */
+
+.skin-search {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--osu-border);
+  border-radius: var(--radius-control);
+  background: var(--osu-bg);
+  color: var(--osu-text);
+  font: inherit;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.skin-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.skin-list--drawer {
+  flex: 1;
+  min-height: 0;
+}
+
+.skin-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0; /* rows keep their height; the list scrolls instead */
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  font-size: 13px;
+  color: var(--osu-text);
+  cursor: pointer;
+  user-select: none;
+}
+
+/* Hover and keyboard-active share one highlight; the check marks current. */
+.skin-item:hover,
+.skin-item.is-active {
+  background: var(--osu-surface-hover);
+}
+
+.skin-item.is-current {
+  color: var(--osu-accent);
+}
+
+.skin-item-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* lazer mode: where an available skin comes from. */
+.skin-item-meta {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--osu-text-muted);
+}
+
+.skin-note {
+  flex-shrink: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--osu-text-muted);
+}
+
+.skin-check {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  visibility: hidden;
+}
+
+.skin-item.is-current .skin-check {
+  visibility: visible;
+}
+
+.skin-empty {
+  padding: 8px 10px;
+  font-size: 13px;
+  text-align: center;
+  color: var(--osu-text-muted);
+}
+
+/* Skin stack: enabled skins (top wins), the built-in default fixed last. */
+.skin-stack {
+  flex-shrink: 0;
+  max-height: 40%;
+}
+
+.skin-stack .skin-item {
+  cursor: grab;
+  padding-right: 4px;
+}
+
+.skin-stack .skin-item.is-builtin {
+  cursor: default;
+  color: var(--osu-text-muted);
+}
+
+.skin-stack .skin-item.is-dragging {
+  opacity: 0.4;
+}
+
+/* Stack row not in the applied stack yet (draft only). */
+.skin-stack .skin-item.is-pending {
+  box-shadow: inset 2px 0 0 var(--osu-accent);
+}
+
+/* Drop markers come after .is-pending so a pending row still shows where
+   the dragged row lands (both marks combined). */
+.skin-stack .skin-item.is-drop-before {
+  box-shadow: inset 0 2px 0 var(--osu-accent);
+}
+
+.skin-stack .skin-item.is-drop-after {
+  box-shadow: inset 0 -2px 0 var(--osu-accent);
+}
+
+.skin-stack .skin-item.is-pending.is-drop-before {
+  box-shadow: inset 2px 0 0 var(--osu-accent), inset 0 2px 0 var(--osu-accent);
+}
+
+.skin-stack .skin-item.is-pending.is-drop-after {
+  box-shadow: inset 2px 0 0 var(--osu-accent), inset 0 -2px 0 var(--osu-accent);
+}
+
+/* Apply bar: shown while the skins page holds an unapplied draft. */
+.skin-apply-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.skin-apply-bar[hidden] {
+  display: none;
+}
+
+.skin-apply-note {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--osu-accent);
+}
+
+/* Replay panel quick button: looks like the panel's selects, opens the
+   skins page instead of a dropdown. */
+.skin-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--osu-surface-hover);
+  color: var(--osu-text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.skin-quick-btn:hover {
+  background: var(--lz-bg3);
+}
+
+.skin-quick-btn:focus-visible {
+  outline: 2px solid var(--osu-accent);
+  outline-offset: 2px;
+}
+
+.skin-quick-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skin-quick-btn svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--osu-text-muted);
+}
+
+.skin-order {
+  color: var(--osu-text-muted);
+  font-size: 12px;
+  min-width: 14px;
+}
+
+.skin-act {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--osu-text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.skin-act svg {
+  width: 14px;
+  height: 14px;
+}
+
+.skin-act:hover:not(:disabled) {
+  color: var(--osu-text);
+  background: var(--osu-surface-hover);
+}
+
+.skin-act:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+/* ⚙ in the dock (spec §2): open state echoes the drawer it owns. */
+.dock-btn.is-open {
+  color: var(--osu-accent);
+}
+
+/* --- 分批加载缓冲门（v6）--- */
+.buffer-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+  z-index: 5;
+}
+.buffer-overlay.is-visible {
+  opacity: 1;
+}
+.buffer-overlay-bg {
+  position: absolute;
+  inset: -32px; /* 放大抵消模糊边缘渗色 */
+  background-size: cover;
+  background-position: center;
+  background-color: #06080c;
+  filter: blur(26px) brightness(0.72);
+}
+.buffer-overlay-hint {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 10px 22px;
+  border-radius: 999px;
+  background: rgba(10, 12, 18, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 15px;
+  letter-spacing: 0.06em;
+}
+
+/* --- 导出视频（features/export）--- */
+/* Settings step: a modal dialog above the drawer (32) and the message toast
+   (25). Progress step: a card at the bottom right, between the canvas and
+   the settings panel (32), so the window stays usable while a job runs. */
+/* A modal <dialog> in the top layer: reset the UA box to a full-window
+   scrim that centres the card. */
+.export-overlay {
+  position: fixed;
+  inset: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--osu-scrim);
+  color: inherit;
+}
+.export-overlay:not([open]) {
+  display: none;
+}
+.export-overlay::backdrop {
+  background: transparent;
+}
+.export-dialog {
+  width: min(400px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 20px;
+  background: var(--osu-surface);
+  border: 1px solid var(--osu-border);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-modal);
+  user-select: none;
+}
+.export-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--osu-text);
+}
+.export-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+/* One rounded card per field: small label on top, the value below. */
+.export-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px 10px;
+  border-radius: var(--radius-control);
+  background: var(--osu-bg);
+}
+.export-field-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--lz-light1);
+}
+.export-power {
+  flex-direction: row;
+}
+.export-power small {
+  display: block;
+  margin-top: 3px;
+  color: var(--osu-text-muted);
+}
+.export-field .qs-select {
+  width: 100%;
+  background: var(--osu-surface-hover);
+}
+.export-bitrate {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.export-bitrate .qs-select {
+  flex: 1;
+}
+.export-number {
+  width: 72px;
+  height: var(--control-height);
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--osu-surface-hover);
+  color: var(--osu-text);
+  font: inherit;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.export-number[hidden] {
+  display: none;
+}
+.export-number:focus-visible,
+.export-btn:focus-visible,
+.export-x:focus-visible,
+.export-toast:focus-visible {
+  outline: 2px solid var(--osu-accent);
+  outline-offset: 2px;
+}
+.export-error {
+  font-size: 12px;
+  color: var(--osu-danger);
+}
+.export-error:empty {
+  display: none;
+}
+.export-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 4px;
+}
+/* Sheared button: the box skews (.lz-sheared), the label stays upright. */
+.export-btn {
+  height: 34px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--osu-surface-hover);
+  color: var(--osu-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition: background var(--dur-fast) var(--ease-out);
+}
+.export-btn:hover:not(:disabled) {
+  background: var(--lz-bg3);
+}
+.export-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.export-btn--primary {
+  background: var(--osu-accent);
+  color: var(--osu-bg);
+  font-weight: 600;
+}
+.export-btn--primary:hover:not(:disabled) {
+  background: var(--osu-accent-dim);
+}
+
+.export-toast {
+  position: absolute;
+  right: 12px;
+  bottom: calc(var(--dock-h, 64px) + 12px);
+  width: 300px;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  overflow: hidden;
+  background: var(--osu-bg);
+  border-left: 3px solid transparent;
+  border-radius: 8px;
+  box-shadow: var(--shadow-pop);
+  z-index: 31;
+  user-select: none;
+}
+.export-toast[hidden] {
+  display: none;
+}
+.export-toast[data-phase="done"] {
+  cursor: pointer;
+}
+.export-toast[data-phase="done"]:hover {
+  background: var(--osu-surface);
+}
+.export-toast[data-phase="failed"] {
+  border-left-color: var(--osu-danger);
+}
+.export-toast-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 8px 9px 12px;
+}
+.export-toast-icon {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--lz-bg3);
+  color: var(--osu-accent);
+}
+.export-toast-icon svg {
+  width: 14px;
+  height: 14px;
+}
+.export-toast[data-phase="done"] .export-toast-icon {
+  color: var(--osu-success);
+}
+.export-toast[data-phase="failed"] .export-toast-icon {
+  color: var(--osu-danger);
+}
+.export-toast-text {
+  flex: 1;
+  min-width: 0;
+}
+.export-file {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--osu-text);
+}
+.export-detail {
+  margin-top: 1px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--lz-light1);
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+  max-height: 7em;
+  overflow-y: auto;
+  user-select: text;
+}
+.export-toast[data-phase="failed"] .export-detail {
+  color: var(--osu-text);
+}
+.export-x {
+  flex: none;
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--osu-text-muted);
+  cursor: pointer;
+}
+.export-x:hover:not(:disabled) {
+  background: var(--lz-bg3);
+  color: var(--osu-text);
+}
+.export-x:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.export-x svg {
+  width: 14px;
+  height: 14px;
+}
+.export-bar {
+  height: 3px;
+  background: var(--lz-bg3);
+}
+.export-bar-fill {
+  width: 0;
+  height: 100%;
+  background: var(--osu-accent);
+  transition: width var(--dur-fast) linear;
+}
+.export-toast[data-phase="done"] .export-bar-fill {
+  background: var(--osu-success);
+}
+.export-toast[data-phase="failed"] .export-bar-fill {
+  background: var(--osu-danger);
+}
+
+/* --- lazer redesign building blocks (docs/dev/frontend-redesign-spec.md §1) --- */
+
+/* Sheared panel/button: the box skews, its content counter-skews upright. */
+.lz-sheared {
+  transform: var(--lz-shear);
+}
+
+.lz-unshear {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transform: var(--lz-unshear);
+}
+
+/* Settings section heading (icon + title) and accent sub-group title. */
+.lz-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.lz-section-title svg {
+  width: 16px;
+  height: 16px;
+  color: var(--osu-accent);
+}
+
+.lz-subtitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--osu-accent);
+}
+
+/* Mod tags (plan §1.4): soft scheme = the mod type hue darkened into the
+   fill, kept for the outline and lightened for the text. Ordered by type;
+   3+ tags overlap and spread on hover. */
+.mod-tags {
+  display: flex;
+  align-items: center;
+}
+
+.mod-tag {
+  --mod-c: var(--mod-unknown);
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 24px;
+  padding: 0 7px;
+  box-sizing: border-box;
+  border: 1.5px solid color-mix(in srgb, var(--mod-c) 75%, #000);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--mod-c) 16%, var(--osu-bg));
+  color: color-mix(in srgb, var(--mod-c) 60%, #fff);
+  box-shadow: 0 0 0 2px var(--osu-bg);
+  font-size: 12px;
+  font-weight: 600;
+  transform: var(--lz-shear);
+  transition: margin var(--dur-fast) var(--ease-out);
+}
+
+.mod-tag > span {
+  transform: var(--lz-unshear);
+  line-height: 1.1;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.mod-tag small {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.mod-tag:has(small) {
+  height: 32px;
+}
+
+.mod-tag + .mod-tag {
+  margin-left: 4px;
+}
+
+.mod-tags.is-stacked .mod-tag + .mod-tag {
+  margin-left: -14px;
+}
+
+.mod-tags.is-stacked:hover .mod-tag + .mod-tag {
+  margin-left: 4px;
+}
+
+.mod-tag[data-type="reduction"] { --mod-c: var(--mod-reduction); }
+.mod-tag[data-type="increase"] { --mod-c: var(--mod-increase); }
+.mod-tag[data-type="conversion"] { --mod-c: var(--mod-conversion); }
+.mod-tag[data-type="automation"] { --mod-c: var(--mod-automation); }
+.mod-tag[data-type="fun"] { --mod-c: var(--mod-fun); }
+.mod-tag[data-type="system"] { --mod-c: var(--mod-system); }
+.mod-tag--more { --mod-c: var(--lz-bg2); color: var(--osu-text); }

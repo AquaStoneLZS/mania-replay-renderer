@@ -1,0 +1,90 @@
+// The ONLY doorway to Tauri from the frontend. Backend commands answer
+// {success:true, data} | {success:false, error}; unwrap() surfaces failures
+// as exceptions so callers can catch and route them to the status line.
+// Parameter names stay camelCase — Tauri maps them to snake_case.
+
+export function invoke(cmd, args) {
+  return window.__TAURI__.core.invoke(cmd, args);
+}
+
+export function unwrap(res) {
+  if (!res || res.success === false) {
+    throw new Error(res?.error || 'unknown error');
+  }
+  return res.data ?? {};
+}
+
+export async function saveConfig(patch) {
+  unwrap(await invoke('config_save', { patch }));
+}
+
+// asset: protocol URL for audio fetch (CSP keeps asset: alive for this).
+export function convertFileSrc(path) {
+  return window.__TAURI__.core.convertFileSrc(path);
+}
+
+export async function pickFile(filters) {
+  return window.__TAURI__.dialog.open({ multiple: false, filters });
+}
+
+// Several files at once (resolves to an array, or null when cancelled).
+export async function pickFiles(filters) {
+  return window.__TAURI__.dialog.open({ multiple: true, filters });
+}
+
+export function pickDirectory() {
+  return window.__TAURI__.dialog.open({ directory: true });
+}
+
+// Save dialog: resolves to the chosen path, or null when cancelled. The OS
+// dialog itself asks before overwriting an existing file.
+export function pickSaveFile(defaultPath, filters) {
+  return window.__TAURI__.dialog.save({ defaultPath, filters });
+}
+
+export function videoDir() {
+  return window.__TAURI__.path.videoDir();
+}
+
+export function revealInFolder(path) {
+  return window.__TAURI__.opener.revealItemInDir(path);
+}
+
+// Streaming command reply (export progress): pass the returned channel as a
+// command argument; every backend send() lands in onMessage.
+export function channel(onMessage) {
+  const ch = new window.__TAURI__.core.Channel();
+  ch.onmessage = onMessage;
+  return ch;
+}
+
+// Backend errors a new user can hit (release 1 unzip-and-run check),
+// matched on the backend's wording and shown through I18N; anything else
+// passes through verbatim.
+const KNOWN_ERRORS = [
+  [/^missing bundled FFmpeg: (.+?) \(or use --ffmpeg\)$/, (m) => ['error.ffmpegMissing', { path: m[1] }]],
+  [/^beatmap MD5 not found/, () => ['error.beatmapNotFound']],
+  [/^osu! installation not found/, () => ['status.noOsuPath']],
+  [/^not an osu! folder: (.+)$/, (m) => ['error.notOsuDir', { path: m[1] }]],
+  [/^the beatmap is not an osu!mania chart$/, () => ['error.notMania']],
+  [/^no usable H\.264 encoder/, () => ['error.noEncoder']],
+  [/^Random \(RD\) replays are not supported/, () => ['error.random']],
+  [/^(.*osu!\.db): .*\(os error 2\)$/, (m) => ['error.osuDbMissing', { path: m[1] }]],
+];
+
+export function localizeError(message) {
+  const text = String(message ?? '');
+  for (const [pattern, toKey] of KNOWN_ERRORS) {
+    const m = text.match(pattern);
+    if (m) {
+      const [key, vars] = toKey(m);
+      return window.I18N.t(key, vars);
+    }
+  }
+  return text;
+}
+
+// Shared status-line formatting: "出错了: <message>".
+export function errorMessage(e) {
+  return `${window.I18N.t('error.prefix')}: ${localizeError(e?.message ?? e)}`;
+}

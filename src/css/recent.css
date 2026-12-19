@@ -1,0 +1,546 @@
+/* Start screen with recent replays (features/recent): the drop card on the
+   left, the recent list on the right as song-select style sheared cards
+   grouped by beatmap. The same start screen reopens over an open session
+   as an overlay (.drop-hint--overlay). Styled purely from tokens.css. */
+
+/* --- start screen layout -------------------------------------------------- */
+
+.start-screen {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 32px;
+  box-sizing: border-box;
+  width: min(1320px, calc(100vw - 64px));
+  height: calc(100% - 48px - var(--dock-h, 64px));
+  margin-bottom: calc(var(--dock-h, 64px) - 24px);
+}
+
+/* The drop card narrows to a left column next to the list. */
+.start-screen .drop-hint-card {
+  flex: 0 0 clamp(260px, 30%, 400px);
+  width: auto;
+  height: min(340px, 100%);
+}
+
+.start-screen .drop-hint-rule {
+  width: 40px;
+}
+
+.recent-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  pointer-events: auto; /* the hint layer itself lets drops through */
+}
+
+/* Over an open session (dock button): the start screen covers the stage and
+   the floating controls; Esc / × / picking a replay hides it. Still hidden
+   while a session loads (the load card shows instead). */
+.drop-hint--hidden.drop-hint--overlay {
+  display: flex;
+}
+
+.drop-hint--overlay {
+  z-index: 33; /* above the floating controls and the settings panel, below the export dialog */
+  pointer-events: auto;
+}
+
+.drop-hint--overlay.drop-hint--loading {
+  display: none;
+}
+
+/* --- header: title, source tabs, close ------------------------------------ */
+
+.recent-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 22px 12px;
+}
+
+.recent-title {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.recent-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--osu-bg);
+}
+
+.recent-tab {
+  height: 26px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--osu-text-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.recent-tab:hover {
+  color: var(--osu-text);
+}
+
+.recent-tab.is-current {
+  background: var(--osu-accent);
+  color: var(--osu-bg);
+  font-weight: 600;
+}
+
+.recent-close {
+  margin-left: auto;
+  width: 32px;
+  height: 32px;
+}
+
+.recent-close svg {
+  width: 20px;
+  height: 20px;
+}
+
+.recent-close[hidden] {
+  display: none;
+}
+
+/* --- search ---------------------------------------------------------------- */
+
+.recent-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 22px 12px;
+  padding: 0 6px 0 14px;
+  height: 38px;
+  border: 1px solid var(--osu-border);
+  border-radius: 8px;
+  background: var(--osu-bg);
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
+
+.recent-search:focus-within {
+  border-color: var(--osu-accent);
+}
+
+.recent-search-icon {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  color: var(--osu-text-muted);
+}
+
+.recent-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--osu-text);
+  font: inherit;
+  font-size: 14px;
+}
+
+.recent-search-input::placeholder {
+  color: var(--osu-text-muted);
+}
+
+.recent-search-count {
+  flex-shrink: 0;
+  color: var(--osu-text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.recent-search-clear[hidden] {
+  display: none;
+}
+
+.recent-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 22px;
+}
+
+.recent-notes:not(:empty) {
+  padding-bottom: 8px;
+}
+
+.recent-note {
+  padding: 5px 10px;
+  border-left: 3px solid var(--osu-danger);
+  border-radius: 4px;
+  background: var(--lz-panel);
+  color: var(--lz-light1);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* --- list ----------------------------------------------------------------- */
+
+/* Side padding leaves room for the sheared card edges. */
+.recent-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 22px 16px;
+}
+
+.recent-group + .recent-group {
+  margin-top: 6px;
+}
+
+.recent-card {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 78px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--osu-border);
+  border-radius: 8px;
+  background: var(--osu-surface);
+  color: var(--osu-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transform: var(--lz-shear);
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out);
+}
+
+.recent-card:hover {
+  border-color: var(--lz-bg2);
+  background: var(--osu-surface-hover);
+}
+
+.recent-card:focus-visible {
+  outline: 2px solid var(--osu-accent);
+  outline-offset: 2px;
+}
+
+.recent-group.is-expanded .recent-card {
+  border-color: var(--osu-accent);
+}
+
+/* Beatmap background: counter-sheared so the picture is not skewed, faded
+   into the card from the right. */
+.recent-card-bg {
+  position: absolute;
+  inset: 0 -20px;
+  background-position: center;
+  background-size: cover;
+  opacity: 0;
+  transform: var(--lz-unshear);
+  transition: opacity var(--dur-slow) var(--ease-out);
+}
+
+.recent-card-bg.has-image {
+  opacity: 0.55;
+}
+
+.recent-card-bg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgba(28, 23, 25, 0.92) 0%, rgba(28, 23, 25, 0.7) 45%, rgba(28, 23, 25, 0.35) 100%);
+}
+
+.recent-card-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  height: 100%;
+  padding: 0 22px;
+  transform: var(--lz-unshear);
+  min-width: 0;
+}
+
+.recent-card-title,
+.recent-card-version {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.recent-card-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.recent-card-version {
+  font-size: 12px;
+  color: var(--lz-light1);
+}
+
+.recent-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--osu-text-muted);
+  white-space: nowrap;
+}
+
+.recent-stars {
+  color: var(--osu-rank-s);
+  font-weight: 600;
+}
+
+.recent-source {
+  padding: 0 7px;
+  border: 1px solid var(--lz-bg2);
+  border-radius: var(--radius-chip);
+  color: var(--lz-light1);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.recent-source[data-source="lazer"] {
+  border-color: var(--osu-accent-dim);
+}
+
+.recent-row-spacer {
+  flex: 1 1 auto;
+}
+
+.recent-count {
+  color: var(--osu-text-muted);
+}
+
+.recent-card-time {
+  color: var(--osu-text);
+}
+
+.recent-new {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--osu-accent);
+  color: var(--osu-bg);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  letter-spacing: 0.04em;
+}
+
+/* Brief highlight on replays that just appeared. */
+@keyframes recent-flash {
+  from { box-shadow: 0 0 0 2px var(--osu-accent), 0 0 24px rgba(255, 102, 170, 0.55); }
+  to { box-shadow: 0 0 0 0 transparent, 0 0 0 transparent; }
+}
+
+.recent-card.is-flash,
+.recent-row.is-flash {
+  animation: recent-flash 2.4s var(--ease-out);
+}
+
+/* --- replay rows (expanded group) ------------------------------------------ */
+
+.recent-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 0 4px 26px;
+}
+
+.recent-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  height: 38px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--lz-panel);
+  color: var(--osu-text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transform: var(--lz-shear);
+  transition: background var(--dur-fast) var(--ease-out);
+}
+
+.recent-row > * {
+  transform: var(--lz-unshear);
+}
+
+.recent-row:hover {
+  background: var(--osu-surface-hover);
+}
+
+.recent-row:focus-visible {
+  outline: 2px solid var(--osu-accent);
+  outline-offset: 1px;
+}
+
+.recent-grade {
+  --grade-c: var(--osu-text-muted);
+  min-width: 30px;
+  font-size: 15px;
+  font-weight: 700;
+  text-align: center;
+  color: var(--grade-c);
+}
+
+.recent-grade[data-rank="X"],
+.recent-grade[data-rank="S"] { --grade-c: var(--osu-rank-s); }
+.recent-grade[data-rank="XH"],
+.recent-grade[data-rank="SH"] { --grade-c: var(--osu-rank-ss); }
+.recent-grade[data-rank="A"] { --grade-c: var(--osu-success); }
+.recent-grade[data-rank="B"] { --grade-c: var(--judge-100); }
+.recent-grade[data-rank="C"] { --grade-c: var(--mod-conversion); }
+.recent-grade[data-rank="D"],
+.recent-grade[data-rank="F"] { --grade-c: var(--osu-danger); }
+
+.recent-row-score {
+  min-width: 82px;
+  font-weight: 600;
+}
+
+.recent-row-acc {
+  min-width: 58px;
+  color: var(--lz-light1);
+}
+
+.recent-row-combo {
+  min-width: 48px;
+  color: var(--osu-text-muted);
+}
+
+.recent-mods {
+  display: inline-flex; /* spacing from `.mod-tag + .mod-tag` */
+}
+
+.recent-mods .mod-tag {
+  min-width: 26px;
+  height: 20px;
+  padding: 0 5px;
+  font-size: 11px;
+  box-shadow: none;
+}
+
+.recent-row-player {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 160px;
+  color: var(--lz-light1);
+}
+
+.recent-row-time {
+  min-width: 70px;
+  text-align: right;
+  color: var(--osu-text-muted);
+}
+
+/* --- empty / unavailable states -------------------------------------------- */
+
+.recent-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 24px 4px;
+  color: var(--osu-text-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.recent-empty p {
+  margin: 0;
+  max-width: 460px;
+}
+
+.recent-more {
+  padding: 14px 4px;
+  color: var(--osu-text-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+/* --- new-replay toast (session open) --------------------------------------- */
+
+.recent-toast {
+  position: absolute;
+  right: 12px;
+  bottom: calc(var(--dock-h, 64px) + 12px + var(--recent-toast-lift, 0px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  width: 320px;
+  max-width: calc(100vw - 24px);
+  padding: 10px 12px;
+  border-left: 3px solid var(--osu-accent);
+  border-radius: 8px;
+  background: var(--osu-bg);
+  box-shadow: var(--shadow-pop);
+  z-index: 31;
+  user-select: none;
+}
+
+.recent-toast[hidden] {
+  display: none;
+}
+
+.recent-toast.is-clickable {
+  cursor: pointer;
+}
+
+.recent-toast.is-clickable:hover {
+  background: var(--osu-surface);
+}
+
+.recent-toast:focus-visible {
+  outline: 2px solid var(--osu-accent);
+  outline-offset: 2px;
+}
+
+.recent-toast-badge {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--osu-accent);
+  color: var(--osu-bg);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+}
+
+.recent-toast-text {
+  min-width: 0;
+}
+
+.recent-toast-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.recent-toast-detail {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--osu-text-muted);
+}

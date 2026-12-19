@@ -1,0 +1,125 @@
+//! Export soundtrack across the results segment (user ruling 2026-11-19):
+//! the song keeps playing, ducking linearly to 0.7× over the first 300ms of
+//! results, then holds until the video ends. A constant (DC) "song" makes
+//! the gain readable sample by sample.
+
+use std::{collections::HashMap, sync::atomic::AtomicBool};
+
+use osr_reply_loader::{
+    audio::DecodedAudio,
+    export::{Timeline, soundtrack},
+    session::RenderSession,
+};
+
+const OSR: &str =
+    "tests/fixtures/Lylcaruis - Cardboard Box - He He He [SPEEEDDD!!!] (2023-09-29) OsuMania.osr";
+const OSU: &str = "tests/fixtures/Cardboard Box - He He He (DannyPX) [SPEEEDDD!!!].osu";
+
+#[test]
+fn song_ducks_to_seventy_percent_through_results() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let osr = std::fs::read(format!("{root}/{OSR}")).unwrap();
+    let chart = std::fs::read_to_string(format!("{root}/{OSU}")).unwrap()
+        .replace("AudioLeadIn: 0", "AudioLeadIn: 1200");
+    let images = HashMap::from([("skin.ini".to_string(), b"[Mania]\nKeys: 4\n".to_vec())]);
+    let mut session = RenderSession::from_replay(&osr, &chart, images, "").unwrap();
+    assert_eq!(session.rate(), 1.0, "NM fixture: samples pass through unstretched");
+
+    // 1 kHz keeps one sample per millisecond; the song outlasts the video.
+    let song_ms = f64::from(session.duration_ms()) + 30_000.0;
+    session.set_song_ms(song_ms as f32);
+    let frames = song_ms as usize;
+    let song = DecodedAudio { sample_rate: 1000, channels: 2, frames, samples: vec![0.5; frames * 2] };
+    let timeline = Timeline::new(&session, song_ms, false, 60);
+
+    let path = std::env::temp_dir().join(format!("osr-soundtrack-{}.f32le", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let hit = DecodedAudio { sample_rate: 1000, channels: 2, frames: 20, samples: vec![0.25; 40] };
+    let confirm = timeline.confirm_ms();
+    soundtrack::write_pcm(&timeline, &song, 1.0, 0.0, -1, Some(&hit), &[(confirm, &hit, [1.0; 2], 1.0)], &[], &path, &AtomicBool::new(false)).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let left: Vec<f32> = bytes
+        .chunks_exact(8)
+        .map(|b| f32::from_le_bytes(b[..4].try_into().unwrap()))
+        .collect();
+
+    let (confirm, song_start, results_start) = (
+        confirm as usize,
+        timeline.video_ms(0.0) as usize,
+        timeline.results_ms().round() as usize,
+    );
+    let near = |i: usize, want: f32| {
+        assert!((left[i] - want).abs() < 2e-3, "sample {i}: {} ≠ {want}", left[i]);
+    };
+    near(0, 0.0);
+    near(417, 0.25); // audition fade-in
+    near(1_000, 0.5);
+    near(confirm - 10, 0.05);
+    near(confirm, 0.25); // confirmation cue plays during the negative lead-in
+    near(confirm + 20, 0.0);
+    near(song_start - 1, 0.0);
+    near(song_start, 0.5);
+    near(results_start - 10, 0.5); // full volume through play
+    near(results_start + 150, 0.5 * (1.0 - 0.3 * 0.5)); // halfway down the ramp
+    near(results_start + 336, 0.35);
+    near(results_start + 337, 0.35 + 0.125);
+    near(results_start + 400, 0.35);
+    near(left.len() - 1, 0.35); // still playing when the video ends
+}
+
+/// The `.osr` header's mod mask offset (mode, version, three strings,
+/// six counts, score, combo, perfect).
+fn mods_offset(osr: &[u8]) -> usize {
+    let mut i = 5;
+    for _ in 0..3 {
+        if osr[i] == 0x0b {
+            i += 1;
+            let (mut len, mut shift) = (0usize, 0);
+            loop {
+                let b = osr[i];
+                i += 1;
+                len |= usize::from(b & 0x7f) << shift;
+                shift += 7;
+                if b < 0x80 { break; }
+            }
+            i += len;
+        } else {
+            i += 1;
+        }
+    }
+    i + 12 + 4 + 2 + 1
+}
+
+/// Stable-style NC (release 1, option B): the whole rate resamples (osu
+/// wiki: NC is DT with a higher pitch) and Nightcore's beat plays from the
+/// skin's `nightcore-*` samples; plain DT keeps stretching with no beat.
+#[test]
+fn stable_nightcore_resamples_and_beats() {
+    use osr_reply_loader::mods::bits::{DOUBLE_TIME, NIGHTCORE};
+    let root = env!("CARGO_MANIFEST_DIR");
+    let mut osr = std::fs::read(format!("{root}/{OSR}")).unwrap();
+    let chart = std::fs::read_to_string(format!("{root}/{OSU}")).unwrap();
+    let at = mods_offset(&osr);
+    let session = |osr: &[u8]| {
+        let images = HashMap::from([("skin.ini".to_string(), b"[Mania]\nKeys: 4\n".to_vec())]);
+        RenderSession::from_replay(osr, &chart, images, "").unwrap()
+    };
+
+    osr[at..at + 4].copy_from_slice(&(DOUBLE_TIME as i32).to_le_bytes());
+    let dt = session(&osr);
+    assert_eq!(dt.rate(), 1.5);
+    assert_eq!(dt.music_frequency(), 1.0, "DT stretches");
+    assert!(dt.gameplay_audio().cues.is_empty(), "DT has no beat");
+
+    osr[at..at + 4].copy_from_slice(&((DOUBLE_TIME | NIGHTCORE) as i32).to_le_bytes());
+    let nc = session(&osr);
+    assert_eq!(nc.rate(), 1.5);
+    assert_eq!(nc.music_frequency(), 1.5, "NC resamples the whole rate");
+    let audio = nc.gameplay_audio();
+    assert_eq!(audio.sounds, ["nightcore-hat", "nightcore-clap", "nightcore-kick", "nightcore-finish"]);
+    assert!(!audio.cues.is_empty());
+    let (start, end) = (f64::from(nc.play_start_ms()), f64::from(nc.duration_ms()));
+    assert!(audio.cues.iter().all(|c| c.time >= start && c.time < end && c.sound < 4 && c.rate == 1.0));
+    assert!(audio.cues.iter().any(|c| c.sound == 2), "kicks sound");
+}

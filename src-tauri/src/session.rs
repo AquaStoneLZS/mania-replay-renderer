@@ -1,0 +1,2622 @@
+//! Scene preparation and replay state shared by both hosts.
+
+use std::collections::HashMap;
+
+use crate::gpu::scoreboard_draw as board;
+use crate::judge::{
+    decode_osr_key_events, note_data, EventInner, GameplayEvent, ManiaJudge, Processor,
+};
+#[cfg(target_arch = "wasm32")]
+use crate::judge::WindowMode;
+use crate::osr::Replay;
+use crate::osu::Beatmap;
+use crate::render::{chart_scroll_speed_px_per_ms, scroll, FrameParams, StageRenderer};
+
+pub enum SceneFrame {
+    Select(f32),
+    Play(f32),
+    Results(f32),
+}
+
+/// Render mode (PLAN D14): which game's screens the scenes imitate.
+/// Independent of the replay's origin; scoring still follows the replay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RenderMode {
+    #[default]
+    Stable,
+    Lazer,
+}
+
+impl RenderMode {
+    /// config.json `render_mode` / CLI `--render-mode` value.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "stable" => Ok(Self::Stable),
+            "lazer" => Ok(Self::Lazer),
+            other => Err(format!("unknown render mode: {other}")),
+        }
+    }
+}
+
+/// The lazer gameplay scene and what it keeps between frames.
+struct LazerState {
+    scene: Option<crate::lazer_play::LazerPlay>,
+    chart_text: String,
+    /// Hold note states from the judge's events, keyed (head row, column).
+    holds: HashMap<(usize, usize), crate::lazer_play::HoldState>,
+    /// When each hold was held, keyed as `holds`.
+    intervals: HashMap<(usize, usize), Vec<(f64, f64)>>,
+    /// The judgements the lazer stage displays, by time.
+    results: Vec<crate::lazer_play::judgement::LazerResult>,
+    hud_events: Vec<crate::lazer_play::hud::HudEvent>,
+    pp_difficulty: Option<crate::lazer_play::difficulty::Difficulty>,
+    pp_mods: crate::lazer_play::hud::performance::Mods,
+    pp_missed_heads: u32,
+    hud_canvas: [f32; 2],
+    /// The hold each column is on (head row), for drop/regrab events.
+    current: Vec<Option<usize>>,
+    /// Judge events already folded into `holds`.
+    consumed: usize,
+    quads: Vec<crate::gpu::quad::Quad>,
+    blur_layers: Vec<crate::gpu::quad::BlurLayer>,
+    /// Whether the last prepared frame is a lazer frame.
+    drawn: bool,
+    /// A lazer replay (its own skip is not recorded).
+    lazer_replay: bool,
+    /// When the replay's last judgement lands (lazer
+    /// `ScoreProcessor.HasCompleted`), chart ms.
+    completed_at: Option<f64>,
+    /// Song select's carousel simulation, kept between frames.
+    select_cache: Option<crate::lazer_play::select::carousel::Carousel>,
+    select_actions: Vec<crate::intro::Action>,
+}
+
+impl LazerState {
+    fn new(chart_text: &str, replay: Option<&Replay>) -> Self {
+        LazerState {
+            scene: None,
+            chart_text: chart_text.to_string(),
+            holds: HashMap::new(),
+            intervals: HashMap::new(),
+            results: Vec::new(),
+            hud_events: Vec::new(),
+            pp_difficulty: None,
+            pp_mods: crate::lazer_play::hud::performance::Mods::from_replay(replay),
+            pp_missed_heads: 0,
+            hud_canvas: [1920.0, 1080.0],
+            current: Vec::new(),
+            consumed: 0,
+            quads: Vec::new(),
+            blur_layers: Vec::new(),
+            drawn: false,
+            lazer_replay: replay.is_some_and(|r| r.score_info_json.is_some()),
+            completed_at: None,
+            select_cache: None,
+            select_actions: Vec::new(),
+        }
+    }
+
+    fn reset_judgements(&mut self) {
+        self.holds.clear();
+        self.intervals.clear();
+        self.results.clear();
+        self.hud_events.clear();
+        self.pp_missed_heads = 0;
+        self.current.clear();
+        self.consumed = 0;
+    }
+}
+
+/// Ends a hold's open holding interval at `t`.
+fn close_interval(intervals: &mut HashMap<(usize, usize), Vec<(f64, f64)>>, key: (usize, usize), t: f64) {
+    if let Some(last) = intervals.get_mut(&key).and_then(|v| v.last_mut()) {
+        if last.1.is_infinite() {
+            last.1 = t;
+        }
+    }
+}
+
+/// The row at `time` in column `k` holding `cell`.
+fn row_at(notes: &crate::judge::NoteData, time: f32, k: usize, cell: crate::judge::NoteCell) -> Option<usize> {
+    let mut i = notes.rows.partition_point(|r| r.time < time);
+    while i < notes.rows.len() && notes.rows[i].time == time {
+        if notes.rows[i].cells.get(k) == Some(&cell) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Scene and judgement state shared by preview and export.
+pub struct RenderSession {
+    pub(crate) notes: crate::judge::NoteData,
+    renderer: StageRenderer,
+    key_events: Vec<(i64, u16)>,
+    judge: ManiaJudge,
+    rate: f32,
+    /// The replay's rate mod (DT/NC/HT/DC and its settings).
+    rate_mod: Option<crate::osr::RateMod>,
+    stable_scroll_setting: f32,
+    scroll_override: Option<f64>,
+    scroll_px_per_ms: f32,
+    scroll_playback_rate: f32,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) bpm: f32,
+    now_offset_ms: f32,
+    /// 游玩段 [play_start_ms, duration_ms)（歌曲轴 ms）：选曲段在其前、
+    /// 结算段在其后（[`Self::fit_play_window`]）。
+    play_start_ms: f32,
+    duration_ms: f32,
+    /// 末个 note 离开画面的时刻（游玩段尾 = 此刻 + 1s，受音频长度截短）。
+    notes_end_ms: f32,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) keys: usize,
+    /// 轨道布局（UI 开关/滑块，setStageLayout）：true = 跟随皮肤
+    /// ColumnStart（默认）；false = 居中 + `stage_pan_x`。
+    stage_follow_skin: bool,
+    /// 手动平移量（osu units，仅居中模式生效；setStageLayout 摄入
+    /// clamp+NaN 归 0——静态层键的有限值契约）。
+    stage_pan_x: f32,
+    bg_brightness: f32,
+    render_mode: RenderMode,
+    missing: Vec<String>,
+    processor: Option<Processor>,
+    last_now_rel: f32,
+    /// hub 数据层（ScoreV1/combo/acc/HP）；预计算于载入、逐帧喂事件。
+    hub: crate::hub::HubCalculator,
+    /// 计分体系（批次四 F3）：V1 默认；切换重建判定层 + hub（换规则重判）。
+    score_mode: crate::hub::ScoreMode,
+    /// 回放 mod（Auto 会话为空）：计分倍率随计分体系重算时要用。
+    mods: crate::mods::ReplayMods,
+    hub_consumed: usize,
+    hub_last_judgement: Option<(usize, f64)>,
+    meter_mode: crate::gpu::score_meter::Mode,
+    meter_size: f32,
+    progress_bar: crate::hub::ProgressBar,
+    meter_history: crate::gpu::score_meter::History,
+    /// hub 预计算参数（seek 回拖重建 HubCalculator 用）。
+    hub_params: crate::hub::HubParams,
+    /// FC 徽记（结算场景）：replay = .osr 标志，auto = 恒 true。
+    full_combo: bool,
+    #[cfg(target_arch = "wasm32")]
+    skin_texture_slots: SkinTextureSlots,
+    /// 等第银牌位（结算场景）：回放带 HD/FL → XH/SH；auto 恒 false。
+    silver_grade: bool,
+    /// mod 图标行（游玩右上 + 结算；Auto 为空）。
+    mod_icons: Vec<crate::gpu::mod_icons::ModIconSlot>,
+    watching_replay: bool,
+    results_curve: Option<crate::gpu::results_draw::HpCurve>,
+    /// 选曲场景（工 B）：系统字体（BG/标题同源字节图）+ 前端注入的组数据。
+    ss_font: Option<crate::text::SceneFont>,
+    ss_data: Option<crate::gpu::songselect_draw::SsData>,
+    /// Red lines (song ms, beat length) for the song-select beat pulse.
+    red_lines: Vec<(f64, f64)>,
+    /// Beat at the start of the song-select audition (set once the audio
+    /// position is known; survives a later `set_songselect`).
+    ss_pulse: Option<crate::gpu::songselect_draw::Pulse>,
+    intro_actions: Vec<crate::intro::Action>,
+    countdown: Option<crate::intro::Countdown>,
+    /// 前奏跳过：可跳时的目标、回放里记下的玩家点击、按当前模式算出的跳转。
+    skip_target: Option<f64>,
+    skip_recorded: Option<(f64, Option<(f64, f64)>)>,
+    skip: Option<crate::intro::Skip>,
+    skip_mode: crate::intro::SkipMode,
+    /// stable's play start; lazer mode replaces it once its scene is set.
+    stable_play_start_ms: f32,
+    /// Live leaderboard rank changes (chart ms, list index) and current rank.
+    board_changes: Vec<(f32, usize)>,
+    board_index: usize,
+    board_visible: bool,
+    player_name: String,
+    /// 选曲信息第 5 行的构造期值（keys/od/hp；SR 行等 payload 的 stars）。
+    ss_ctx: Option<(usize, f32, f32)>,
+    /// 进度盘 playable 边界（首物件/末物件收尾，歌曲轴 ms，载入期一次扫描）。
+    first_hit_ms: f32,
+    last_hit_ms: f32,
+    /// Reused per-frame state sets (render_sets clears them) -- four fresh
+    /// HashSets every frame showed up on high-object-count charts.
+    sets_hidden: std::collections::HashSet<(usize, usize)>,
+    sets_held: std::collections::HashSet<(usize, usize)>,
+    sets_reheld: std::collections::HashSet<(usize, usize)>,
+    sets_dropped: std::collections::HashSet<(usize, usize)>,
+    sets_missed: std::collections::HashSet<(usize, usize)>,
+    /// Resident transport buffer (header + RGBA8), reused across frames —
+    /// JS reads it through framePtr/frameLen as a direct memory view.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) out: Vec<u8>,
+    /// GPU spike (PLAN D11): the skin's texture table for the draw-list
+    /// builder (metadata + upload bytes).
+    gpu_skin: crate::gpu::GpuSkin,
+    /// GPU spike: the current frame's sprite list (built by
+    /// framePrepareGpu, drawn by gpuDraw).
+    gpu_draw_list: Vec<crate::gpu::Sprite>,
+    select_overlay: Vec<crate::gpu::Sprite>,
+    /// Black-canvas bisection: the active render tier (0 static-only /
+    /// 1 +white receptors / 2 +tap+receptor textures / 3 full). The JS
+    /// host cycles it with G; the draw-list build filters by it.
+    gpu_tier: u32,
+    /// The lazer gameplay scene (PLAN D14, L3).
+    lazer: LazerState,
+}
+
+
+/// Padding after the last visible note, capped by the song's end.
+const PLAY_EDGE_MS: f32 = 1_000.0;
+
+#[cfg(target_arch = "wasm32")]
+type SkinTextureSlots = HashMap<String, Vec<(crate::skin::ElementKind, Option<usize>)>>;
+
+#[cfg(target_arch = "wasm32")]
+fn skin_texture_slots(skin: &crate::skin::LoadedSkin) -> SkinTextureSlots {
+    let frames: HashMap<_, _> = skin.anims.iter().map(|(kind, frames)| (kind, frames)).collect();
+    let mut slots = SkinTextureSlots::new();
+    for (kind, name) in &skin.found {
+        let frame = frames
+            .get(kind)
+            .and_then(|frames| frames.iter().position(|p| p == name));
+        slots
+            .entry(name.to_string_lossy().into_owned())
+            .or_default()
+            .push((kind.clone(), frame));
+    }
+    slots
+}
+
+/// Elements the user's skins lack: filled from the built-in default
+/// skin, or (truly missing everywhere) drawn as placeholders.
+fn skin_report(skin: &crate::skin::LoadedSkin) -> Vec<String> {
+    skin.from_base
+        .iter()
+        .map(|kind| format!("{kind:?}"))
+        .chain(skin.missing.iter().map(|(kind, names)| {
+            format!("{kind:?}: {}", names.first().cloned().unwrap_or_default())
+        }))
+        .collect()
+}
+
+fn playable_bounds(notes: &crate::judge::NoteData) -> (f32, f32) {
+    let first = notes.rows.first().map(|r| r.time).unwrap_or(0.0);
+    let mut last = first;
+    for (ri, row) in notes.rows.iter().enumerate() {
+        for (k, cell) in row.cells.iter().enumerate() {
+            let t = if *cell == crate::judge::NoteCell::HoldHead {
+                let tr = notes.tail_row[ri][k];
+                if tr >= 0 {
+                    notes.rows[tr as usize].time
+                } else {
+                    row.time
+                }
+            } else {
+                row.time
+            };
+            last = last.max(t);
+        }
+    }
+    (first, last)
+}
+
+impl RenderSession {
+    pub fn from_replay(
+        osr_bytes: &[u8],
+        chart_text: &str,
+        images: HashMap<String, Vec<u8>>,
+        date_text: &str,
+    ) -> Result<Self, String> {
+        // 大小写不敏感兜底别名：native 按候选名发货，此处置小写键——
+        // 大写/混合命名皮肤的整族 miss（实机 bug 1）不再发生。
+        let lower: HashMap<String, Vec<u8>> = images
+            .iter()
+            .map(|(k, v)| (k.to_lowercase(), v.clone()))
+            .collect();
+        let probe = |rel: &str| {
+            images
+                .get(rel)
+                .cloned()
+                .or_else(|| lower.get(&rel.to_lowercase()).cloned())
+        };
+
+        let replay =
+            Replay::parse(osr_bytes).map_err(|e| format!("replay: {e}"))?;
+        let chart_text = chart_text.strip_prefix('\u{feff}').unwrap_or(chart_text);
+        let chart =
+            Beatmap::parse(chart_text).map_err(|e| format!("chart: {e}"))?;
+        let mods = crate::mods::ReplayMods(replay.mods);
+        let mut notes = note_data(&chart).map_err(|e| format!("notes: {e}"))?;
+        if mods.mirror() {
+            notes.mirror();
+        }
+        let keys = notes.keys;
+
+        let loaded = crate::skin::load_stack(&probe, keys);
+        let missing = skin_report(&loaded);
+        // CRITICAL: the renderer must read textures from the SAME byte map
+        // — `StageRenderer::new` probes the filesystem, which does not
+        // exist under wasm (every texture silently degraded to a fallback
+        // colour block while `missing` stayed empty).
+        let renderer = StageRenderer::with_probe(&loaded, &probe);
+
+        let rate = replay.rate();
+        let bpm = chart
+            .timing_points
+            .iter()
+            .find_map(|tp| match tp {
+                crate::osu::TimingPoint::Uninherited { beat_length, .. } => {
+                    Some(60_000.0 / *beat_length as f32)
+                }
+                _ => None,
+            })
+            .unwrap_or(120.0);
+        let marker = scroll::y_marker(&replay).unwrap_or(0.0);
+        let scroll_setting = scroll::scroll_setting(marker, bpm, rate).unwrap_or(28.0);
+        let scroll_px_per_ms = chart_scroll_speed_px_per_ms(scroll_setting, rate);
+
+        let mut judge = ManiaJudge::create(chart.overall_difficulty, mods.window_mode())
+            .map_err(|e| format!("judge: {e}"))?;
+        judge.set_rate(rate); // 窗口整数化随会话 rate（判定/判档同源）
+        let key_events = decode_osr_key_events(&replay);
+
+        let (first_hit_ms, last_hit_ms) = playable_bounds(&notes);
+        let now_offset_ms = first_hit_ms;
+
+        // hub 预计算：全时间轴判定（确定性重放）→ 总对象数 + HP 乘数。
+        let hub_mod_multiplier =
+            crate::hub::mod_multiplier(mods.hub_mods(crate::hub::ScoreMode::V1));
+        let hub_params = crate::hub::HubParams::precompute(
+            &judge,
+            &notes,
+            rate,
+            &key_events,
+            mods.hp_drain(chart.hp_drain),
+            hub_mod_multiplier,
+        );
+        let mut gpu_skin = crate::gpu::GpuSkin::build(&loaded, &probe);
+        let (census_taps, census_holds) = note_census(&notes);
+        // Song-select metadata ends at the last object, before the playfield tail.
+        let bpm_text = bpm_display_text(&chart, last_hit_ms, bpm);
+        let ss_font = setup_scene_assets(
+            &mut gpu_skin,
+            &images,
+            &chart.artist,
+            &chart.title,
+            &chart.version,
+            &chart.creator,
+            &replay.player_name,
+            date_text,
+            chart.overall_difficulty,
+            chart.hp_drain,
+            keys,
+            census_taps,
+            census_holds,
+            last_hit_ms,
+            &bpm_text,
+        );
+        let mod_icons = crate::gpu::mod_icons::slots(mods, |bit| {
+            gpu_skin.meta(&crate::skin::ElementKind::ModIcon(bit)).is_some()
+        });
+        if let Some(font) = &ss_font {
+            crate::gpu::mod_icons::add_badges(&mut gpu_skin, font, &mod_icons);
+        }
+        let resources = crate::beatmap_resources::collect(
+            chart_text,
+            &crate::beatmap_resources::SetFiles::Folder(std::path::PathBuf::new()),
+        );
+        let play_start_ms = crate::intro::play_start(first_hit_ms, resources.audio_lead_in_ms);
+        let countdown = crate::intro::Countdown::new(&chart, &resources);
+        let skip_target = crate::intro::skip_target(
+            &chart, countdown, f64::from(play_start_ms), f64::from(loaded.layout.hit_position),
+        );
+        let skip_recorded = crate::intro::recorded_skip(&replay);
+        let mut session = RenderSession {
+            notes,
+            renderer,
+            key_events,
+            judge,
+            rate,
+            rate_mod: replay.rate_mod(),
+            stable_scroll_setting: scroll_setting,
+            scroll_override: None,
+            scroll_px_per_ms,
+            scroll_playback_rate: rate,
+            #[cfg(target_arch = "wasm32")]
+            bpm,
+            now_offset_ms,
+            play_start_ms,
+            duration_ms: last_hit_ms,
+            notes_end_ms: last_hit_ms,
+            #[cfg(target_arch = "wasm32")]
+            keys,
+            stage_follow_skin: true,
+            stage_pan_x: 0.0,
+            bg_brightness: crate::render::DEFAULT_BG_BRIGHTNESS,
+            render_mode: RenderMode::Stable,
+            missing,
+            processor: None,
+            hub: hub_params.calculator(),
+            score_mode: crate::hub::ScoreMode::V1,
+            mods,
+            hub_params,
+            hub_consumed: 0,
+            hub_last_judgement: None,
+            meter_mode: Default::default(),
+            meter_size: 1.0,
+            progress_bar: Default::default(),
+            meter_history: Default::default(),
+            full_combo: replay.full_combo,
+            // HD=1<<3、FI=1<<10（osu! mod 位掩码）——stable 银牌语义。
+            silver_grade: mods.has(crate::mods::bits::HIDDEN | crate::mods::bits::FLASHLIGHT),
+            mod_icons,
+            #[cfg(target_arch = "wasm32")]
+            skin_texture_slots: skin_texture_slots(&loaded),
+            // 渲染成玩家游玩的画面：结算页右上角是重试按钮，不是回放按钮。
+            watching_replay: false,
+            results_curve: None,
+            ss_font,
+            ss_data: None,
+            red_lines: red_lines(&chart),
+            ss_pulse: None,
+            intro_actions: Vec::new(),
+            countdown,
+            skip_target,
+            skip_recorded,
+            skip: crate::intro::Skip::new(
+                skip_target, skip_recorded, crate::intro::SkipMode::Follow,
+                f64::from(play_start_ms), f64::from(rate),
+            ),
+            skip_mode: crate::intro::SkipMode::Follow,
+            stable_play_start_ms: play_start_ms,
+            board_changes: Vec::new(),
+            board_index: 0,
+            board_visible: true,
+            player_name: replay.player_name.clone(),
+            ss_ctx: Some((keys, chart.overall_difficulty, chart.hp_drain)),
+            first_hit_ms,
+            last_hit_ms,
+            sets_hidden: std::collections::HashSet::new(),
+            sets_held: std::collections::HashSet::new(),
+            sets_reheld: std::collections::HashSet::new(),
+            sets_dropped: std::collections::HashSet::new(),
+            sets_missed: std::collections::HashSet::new(),
+            last_now_rel: f32::MIN,
+            #[cfg(target_arch = "wasm32")]
+            out: Vec::new(),
+            gpu_skin,
+            gpu_draw_list: Vec::new(),
+            select_overlay: Vec::new(),
+            gpu_tier: crate::gpu::GPU_TIER_FULL,
+            lazer: LazerState::new(chart_text, Some(&replay)),
+        };
+        session.prepare_opening();
+        session.fit_play_window();
+        Ok(session)
+    }
+
+    /// Auto session: no replay — the synthetic autoplay stream (lazer
+    /// ManiaAutoGenerator port, `judge::auto_key_events`) drives judgement;
+    /// `rate` replaces the .osr mods lookup. The scroll marker is
+    /// replay-embedded, so the default speed applies (the same fallback a
+    /// marker-less replay gets). Mirrors `new` minus the replay branch.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn from_auto(
+        chart_text: &str,
+        images: HashMap<String, Vec<u8>>,
+        rate: f32,
+        date_text: &str,
+    ) -> Result<Self, String> {
+        let probe = |rel: &str| images.get(rel).cloned();
+
+        let chart_text = chart_text.strip_prefix('\u{feff}').unwrap_or(chart_text);
+        let chart =
+            Beatmap::parse(chart_text).map_err(|e| format!("chart: {e}"))?;
+        let notes = note_data(&chart).map_err(|e| format!("notes: {e}"))?;
+        let keys = notes.keys;
+
+        let loaded = crate::skin::load_stack(&probe, keys);
+        let missing = skin_report(&loaded);
+        let renderer = StageRenderer::with_probe(&loaded, &probe);
+
+        let rate = if rate > 0.0 { rate } else { 1.0 };
+        let bpm = chart
+            .timing_points
+            .iter()
+            .find_map(|tp| match tp {
+                crate::osu::TimingPoint::Uninherited { beat_length, .. } => {
+                    Some(60_000.0 / *beat_length as f32)
+                }
+                _ => None,
+            })
+            .unwrap_or(120.0);
+        let scroll_setting = 28.0;
+        let scroll_px_per_ms = chart_scroll_speed_px_per_ms(scroll_setting, rate);
+
+        let mut judge = ManiaJudge::create(chart.overall_difficulty, WindowMode::NoMod)
+            .map_err(|e| format!("judge: {e}"))?;
+        judge.set_rate(rate); // 窗口整数化随会话 rate（判定/判档同源）
+        let key_events = crate::judge::auto_key_events(&notes);
+
+        let (first_hit_ms, last_hit_ms) = playable_bounds(&notes);
+        let now_offset_ms = first_hit_ms;
+
+        // hub 预计算（auto）：mod 域接入前的 v1 = NM 倍率。
+        let hub_params = crate::hub::HubParams::precompute(
+            &judge, &notes, rate, &key_events, chart.hp_drain as f64, 1.0,
+        );
+        let mut gpu_skin = crate::gpu::GpuSkin::build(&loaded, &probe);
+        let (census_taps, census_holds) = note_census(&notes);
+        let bpm_text = bpm_display_text(&chart, last_hit_ms, bpm);
+        let ss_font = setup_scene_assets(
+            &mut gpu_skin,
+            &images,
+            &chart.artist,
+            &chart.title,
+            &chart.version,
+            &chart.creator,
+            "osu!", // stable autoplay 的玩家名
+            date_text,
+            chart.overall_difficulty,
+            chart.hp_drain,
+            keys,
+            census_taps,
+            census_holds,
+            last_hit_ms,
+            &bpm_text,
+        );
+        let resources = crate::beatmap_resources::collect(
+            chart_text,
+            &crate::beatmap_resources::SetFiles::Folder(std::path::PathBuf::new()),
+        );
+        let play_start_ms = crate::intro::play_start(first_hit_ms, resources.audio_lead_in_ms);
+        let countdown = crate::intro::Countdown::new(&chart, &resources);
+        let skip_target = crate::intro::skip_target(
+            &chart, countdown, f64::from(play_start_ms), f64::from(loaded.layout.hit_position),
+        );
+        let skip_recorded = None;
+        let mut session = RenderSession {
+            notes,
+            renderer,
+            key_events,
+            judge,
+            rate,
+            rate_mod: None,
+            stable_scroll_setting: scroll_setting,
+            scroll_override: None,
+            scroll_px_per_ms,
+            scroll_playback_rate: rate,
+            #[cfg(target_arch = "wasm32")]
+            bpm,
+            now_offset_ms,
+            play_start_ms,
+            duration_ms: last_hit_ms,
+            notes_end_ms: last_hit_ms,
+            #[cfg(target_arch = "wasm32")]
+            keys,
+            stage_follow_skin: true,
+            stage_pan_x: 0.0,
+            bg_brightness: crate::render::DEFAULT_BG_BRIGHTNESS,
+            render_mode: RenderMode::Stable,
+            missing,
+            processor: None,
+            hub: hub_params.calculator(),
+            score_mode: crate::hub::ScoreMode::V1,
+            mods: crate::mods::ReplayMods::default(),
+            hub_params,
+            hub_consumed: 0,
+            hub_last_judgement: None,
+            meter_mode: Default::default(),
+            meter_size: 1.0,
+            progress_bar: Default::default(),
+            meter_history: Default::default(),
+            full_combo: true,
+            silver_grade: false,
+            mod_icons: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            skin_texture_slots: skin_texture_slots(&loaded),
+            watching_replay: false,
+            results_curve: None,
+            ss_font,
+            ss_data: None,
+            red_lines: red_lines(&chart),
+            ss_pulse: None,
+            intro_actions: Vec::new(),
+            countdown,
+            skip_target,
+            skip_recorded,
+            skip: crate::intro::Skip::new(
+                skip_target, skip_recorded, crate::intro::SkipMode::Follow,
+                f64::from(play_start_ms), f64::from(rate),
+            ),
+            skip_mode: crate::intro::SkipMode::Follow,
+            stable_play_start_ms: play_start_ms,
+            board_changes: Vec::new(),
+            board_index: 0,
+            board_visible: true,
+            player_name: "osu!".into(),
+            ss_ctx: Some((keys, chart.overall_difficulty, chart.hp_drain)),
+            first_hit_ms,
+            last_hit_ms,
+            sets_hidden: std::collections::HashSet::new(),
+            sets_held: std::collections::HashSet::new(),
+            sets_reheld: std::collections::HashSet::new(),
+            sets_dropped: std::collections::HashSet::new(),
+            sets_missed: std::collections::HashSet::new(),
+            last_now_rel: f32::MIN,
+            #[cfg(target_arch = "wasm32")]
+            out: Vec::new(),
+            gpu_skin,
+            gpu_draw_list: Vec::new(),
+            select_overlay: Vec::new(),
+            gpu_tier: crate::gpu::GPU_TIER_FULL,
+            lazer: LazerState::new(chart_text, None),
+        };
+        session.prepare_opening();
+        session.fit_play_window();
+        Ok(session)
+    }
+
+    /// Song-select audition start (song ms): the leaderboard rows pulse on
+    /// the beat of the red line playing there. Scene time runs `rate`
+    /// times faster than the audition audio, so the beat is scaled by it.
+    pub fn set_audition_ms(&mut self, source_ms: f64) {
+        self.ss_pulse = beat_at(&self.red_lines, source_ms).map(|(beat, phase)| {
+            crate::gpu::songselect_draw::Pulse { beat_ms: (beat * f64::from(self.rate)) as f32, phase: phase as f32 }
+        });
+        if let Some(data) = self.ss_data.as_mut() {
+            data.pulse = self.ss_pulse;
+        }
+    }
+
+    /// 选曲场景数据注入（工 B）：JS 在构造后调用；解析 payload 的
+    /// songselect 字段、栅格化榜单/难度行文本进动态纹理表（selected
+    /// 已由 payload 按 md5 标好）。缺字体 → 整个场景文本缺席（与皮肤
+    /// 缺元素同降级）。
+    pub fn set_songselect(&mut self, json: &str) -> Result<(), String> {
+        let Ok(data) = serde_json::from_str::<crate::gpu::songselect_draw::SsData>(json) else {
+            return Err("songselect: invalid scene payload".into());
+        };
+        // 用户裁定 2026-12-07：偏离 stable，游玩内榜排除正在播放的回放
+        // (song-select rows keep it).
+        let play_board = board::without_current(&data.scores);
+        self.ss_data = Some(crate::gpu::songselect_draw::SsData { pulse: self.ss_pulse, play_board, ..data });
+        // Rebuild rank history against the new local scores on the next frame.
+        self.processor = None;
+        self.last_now_rel = f32::NEG_INFINITY;
+        let Some(font) = self.ss_font.as_ref() else { return Ok(()) };
+        let data = self.ss_data.as_ref().unwrap();
+        let gpu_skin = &mut self.gpu_skin;
+        use crate::text::TextStyle;
+        // 榜单行（stable 取证 2026-11-21）：名字 16 号带投影；zh-CHS 分数行
+        // "得分：…　(…x)" 12 号带投影；右侧 "mod 准确率 分差" 10 号带描边，
+        // 在 100 宽框里逐词一行、右对齐；新成绩时间 10 号带描边。名次数字
+        // 建出时透明（只在悬停时出现），不栅格化。
+        use crate::gpu::songselect_draw::c as lb;
+        let rows = data.scores.iter().take(lb::LB_ROWS);
+        for (r, score) in rows.enumerate() {
+            let diff = data.scores.get(r + 1)
+                .map_or("-".to_string(), |next| format!("+{}", group_thousands(score.score - next.score)));
+            let right = format!("{} {:.2}% {diff}", crate::mods::short_string(score.mods), score.acc);
+            add_text(gpu_skin, font, &format!("__ss_lb{r}_name"), &score.player, &TextStyle::new(16.0).shadow());
+            let line = format!("得分：{}\u{3000}({}x)", group_thousands(score.score), group_thousands(score.combo));
+            add_text(gpu_skin, font, &format!("__ss_lb{r}_line"), &line, &TextStyle::new(12.0).shadow());
+            add_text(gpu_skin, font, &format!("__ss_lb{r}_right"), &right,
+                &TextStyle::new(10.0).outline().word_lines(100.0).far());
+            if let Some(age) = &score.age {
+                add_text(gpu_skin, font, &format!("__ss_lb{r}_age"), age, &TextStyle::new(10.0).outline());
+            }
+        }
+        // 游玩内榜单：名字 14 号带投影，框宽超过 90 时逐字删去再补 "..."；
+        // Tab 提示 12 号；缺 scoreentry 字形时用系统字补齐。
+        if !data.play_board.is_empty() {
+            use board::{c as bc, UNIT};
+            let raster = |text: &str, px: f32| font.rasterize(text, px)
+                .and_then(|(w, h, rgba)| tiny_skia::Pixmap::from_vec(rgba, tiny_skia::IntSize::from_wh(w, h)?));
+            let name_style = TextStyle::new(bc::NAME_SIZE).shadow();
+            let names = data.play_board.iter().map(|s| s.player.as_str())
+                .chain(std::iter::once(self.player_name.as_str()));
+            for name in names {
+                let key = board::name_texture(name);
+                if gpu_skin.meta_dynamic(&key).is_some() {
+                    continue;
+                }
+                let mut chars: Vec<char> = name.chars().collect();
+                let mut cut = false;
+                while chars.len() > 1 && font.stable_text(&chars.iter().collect::<String>(), &name_style, 1080.0)
+                    .is_some_and(|image| image.w as f32 / UNIT > bc::NAME_MAX_W)
+                {
+                    chars.pop();
+                    cut = true;
+                }
+                let text = chars.iter().collect::<String>() + if cut { "..." } else { "" };
+                add_text(gpu_skin, font, &key, &text, &name_style);
+            }
+            add_text(gpu_skin, font, "__sb_hint", bc::HINT_TEXT, &TextStyle::new(bc::HINT_SIZE).shadow());
+            for i in 0..board::GLYPH_NAMES.len() {
+                let skinned = gpu_skin.meta(&crate::skin::ElementKind::ScoreEntryGlyph(i)).is_some_and(|m| m.decoded);
+                if !skinned {
+                    if let Some(pm) = raster(&board::glyph_char(i).to_string(), bc::FALLBACK_GLYPH_PX) {
+                        gpu_skin.add_dynamic(&board::fallback_glyph(i), pm);
+                    }
+                }
+            }
+        }
+        use crate::gpu::songselect_draw::c;
+        // 成绩范围下拉头："本地排行" 14 号带投影；空态框是客户端内置图，
+        // 这里只是近似（英文文本）。
+        add_text(gpu_skin, font, "__ss_lb_title", "本地排行", &TextStyle::new(14.0).shadow());
+        add_scene_line(gpu_skin, font, "__ss_lb_empty", "No records set!", c::LB_EMPTY_TEXT.2, false);
+        // 信息第 5 行：Keys/OD/HP（构造期值）+ Star Rating（选中难度的
+        // payload stars；无 → 占位破折号），8 号。
+        if let Some((keys, od, hp)) = self.ss_ctx {
+            let star_text = data
+                .diffs
+                .iter()
+                .find(|d| d.selected)
+                .and_then(|d| d.stars)
+                .map_or("—".to_string(), |v| format!("{v:.2}"));
+            // stable 版式：OD/HP 整数无小数尾（9.0 → 9），★ 跟随星级。
+            let num = |v: f32| -> String {
+                if (v - v.round()).abs() < 0.05 {
+                    format!("{:.0}", v)
+                } else {
+                    format!("{v:.1}")
+                }
+            };
+            // 星值缺失（AUTO 兜底路径无 osu!.db 星级）时留破折号、不接 ★。
+            let star_suffix = if star_text == "—" { "" } else { "★" };
+            let text = format!(
+                "Keys:{keys} OD:{} HP:{} Star Rating: {star_text}{star_suffix}",
+                num(od),
+                num(hp)
+            );
+            add_text(gpu_skin, font, "__ss_info4", &text, &c::INFO_STYLES[4]);
+        }
+        // 分组/排序下拉头（读玩家 osu! 设置）：13 号带投影。
+        add_text(gpu_skin, font, "__ss_group", &data.group_label, &TextStyle::new(13.0).shadow());
+        add_text(gpu_skin, font, "__ss_sort", &data.sort_label, &TextStyle::new(13.0).shadow());
+        // carousel 行三行文字：标题 16 号、"Artist // Creator" 12 号、难度名
+        // (nK) 12 号粗体，均无投影；选中态与行状态色由渲染侧 tint 处理。
+        let mut row_texts = |name: String, title: &str, sub: String, version: Option<String>| {
+            add_text(gpu_skin, font, &format!("{name}_title"), title, &TextStyle::new(16.0));
+            add_text(gpu_skin, font, &format!("{name}_sub"), &sub, &TextStyle::new(12.0));
+            if let Some(version) = version {
+                add_text(gpu_skin, font, &format!("{name}_ver"), &version, &TextStyle::new(12.0).bold());
+            }
+        };
+        for (i, d) in data.diffs.iter().enumerate() {
+            row_texts(
+                format!("__ss_car{i}"),
+                &data.set_title,
+                format!("{} // {}", data.set_artist, data.creator),
+                Some(format!("{} ({}K)", d.version, d.keys)),
+            );
+        }
+        for (prefix, panels) in [("__ss_up", &data.above), ("__ss_dn", &data.below)] {
+            for (j, p) in panels.iter().enumerate() {
+                row_texts(
+                    format!("{prefix}{j}"),
+                    &p.title,
+                    format!("{} // {}", p.artist, p.creator),
+                    p.version.as_ref().map(|v| format!("{v} ({}K)", p.keys)),
+                );
+            }
+        }
+        // 用户面板：名字 14 号带投影；"Performance:…pp Accuracy:…% Lv…"
+        // 10 号带投影，在 150×33 框里逐词一行（皮肤贴图盖住的部分照画）。
+        let profile = &data.profile;
+        add_text(gpu_skin, font, "__ss_user_name", &profile.name, &TextStyle::new(14.0).shadow());
+        let stats: Vec<String> = [
+            profile.pp.map(|pp| format!("Performance:{}pp", group_digits(pp.round() as usize))),
+            profile.accuracy.map(|acc| format!("Accuracy:{acc:.2}%")),
+            profile.level.map(|level| format!("Lv{}", level.floor() as u64)),
+        ].into_iter().flatten().collect();
+        if !stats.is_empty() {
+            add_text(gpu_skin, font, "__ss_user_stats", &stats.join(" "),
+                &TextStyle::new(10.0).shadow().word_lines(150.0).box_height(33.0));
+        }
+        Ok(())
+    }
+
+    pub fn set_intro_actions(&mut self, actions: Vec<crate::intro::Action>) -> Result<(), String> {
+        let lazer = self.lazer_select();
+        let rows = lazer.map_or_else(|| self.ss_data.as_ref().map_or(0, |data| data.diffs.len()), |spec| spec.carousel.rows.len());
+        let use_lazer = lazer.is_some();
+        if actions.len() > crate::intro::MAX_ACTIONS
+            || actions.iter().any(|action| {
+                !action.time_ms.is_finite()
+                    || !(0.0..crate::intro::ACTION_END_MS).contains(&action.time_ms)
+                    || action.row >= rows
+                    || (use_lazer && !action.expanded)
+            })
+            || actions.windows(2).any(|pair| pair[0].time_ms > pair[1].time_ms)
+        {
+            return Err("invalid selection actions".into());
+        }
+        if use_lazer {
+            self.lazer.select_actions = actions;
+        } else {
+            self.intro_actions = actions;
+        }
+        Ok(())
+    }
+
+    fn lazer_select(&self) -> Option<&crate::lazer_play::select::SelectSpec> {
+        (self.render_mode == RenderMode::Lazer).then_some(())?;
+        self.lazer.scene.as_ref()?.spec().select.as_ref()
+    }
+
+    pub fn has_lazer_select(&self) -> bool {
+        self.lazer_select().is_some()
+    }
+
+    /// The intro's length (chart ms before play start): song select, plus
+    /// lazer's PlayerLoader (real ms, at the track's rate) after it.
+    pub fn intro_ms(&self) -> f32 {
+        let select = crate::gpu::songselect_draw::c::CONFIRM_MS;
+        let loader = self.lazer_select().and_then(|spec| spec.loader.as_ref());
+        select + loader.map_or(0.0, |loader| (loader.push() * f64::from(self.rate)) as f32)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn edit_intro(&mut self, time: f32, command: &str, x: f32, y: f32) -> Option<String> {
+        use crate::{gpu::songselect_draw as select, intro::{Action, Selection}};
+
+        if !(0.0..crate::intro::ACTION_END_MS).contains(&time) { return None; }
+        if self.has_lazer_select() {
+            return self.edit_lazer_intro(time, command, x, y);
+        }
+        let data = self.ss_data.as_ref()?;
+        let diffs = &data.diffs;
+        if diffs.is_empty() { return None; }
+        let target = diffs.iter().position(|diff| diff.selected).unwrap_or(0);
+        let state = Selection::at(time, target, &self.intro_actions);
+        let (row, expanded) = match command {
+            "previous" => (state.row.saturating_sub(1), true),
+            "next" => ((state.row + 1).min(diffs.len() - 1), true),
+            "toggle" => (state.row, !state.expanded),
+            "click" => match select::hit_row(x, y, time, state, data, &self.gpu_skin)? {
+                Some(row) => (row, true),
+                None => (state.row, !state.expanded),
+            },
+            _ => return None,
+        };
+        if row == state.row && expanded == state.expanded { return None; }
+        let end = self.intro_actions.partition_point(|action| action.time_ms < time);
+        if end == crate::intro::MAX_ACTIONS { return None; }
+        self.intro_actions.truncate(end);
+        self.intro_actions.push(Action { time_ms: time, row, expanded });
+        serde_json::to_string(&self.intro_actions).ok()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn edit_lazer_intro(&mut self, time: f32, command: &str, x: f32, y: f32) -> Option<String> {
+        use crate::lazer_play::select::{self, timeline};
+        let spec = self.lazer_select()?;
+        let rows = &spec.carousel.rows;
+        let target = rows.iter().position(|&item| item == spec.carousel.selected)?;
+        let actions = &self.lazer.select_actions;
+        let end = actions.partition_point(|a| a.time_ms < time);
+        if end == crate::intro::MAX_ACTIONS {
+            return None;
+        }
+        let current = actions.iter().rev().find(|a| a.time_ms <= time).map_or(target, |a| a.row);
+        let row = match command {
+            "previous" => current.saturating_sub(1),
+            "next" => (current + 1).min(rows.len() - 1),
+            "click" => {
+                let rate = f64::from(self.rate);
+                let t = timeline::real(f64::from(time), rate);
+                let changes = timeline::changes(&spec.carousel, actions, rate);
+                let size = crate::lazer_play::hud::HudViewport::new(self.lazer.hud_canvas).size;
+                select::hit_difficulty(spec, size, &changes, t, x * size[0] / (768.0 * 16.0 / 9.0), y * size[1] / 768.0)?
+            }
+            _ => return None,
+        };
+        if row == current {
+            return None;
+        }
+        let actions = &mut self.lazer.select_actions;
+        actions.truncate(end);
+        actions.push(crate::intro::Action { time_ms: time, row, expanded: true });
+        serde_json::to_string(actions).ok()
+    }
+
+    pub fn set_score_meter(&mut self, mode: crate::gpu::score_meter::Mode, size: f32) {
+        self.meter_mode = mode;
+        self.meter_size = if size.is_finite() { size.clamp(0.5, 5.0) } else { 1.0 };
+    }
+
+    pub fn set_progress_bar(&mut self, style: crate::hub::ProgressBar) {
+        self.progress_bar = style;
+    }
+
+    /// Replace every slot that resolved to this file, including animation frames.
+    #[cfg(target_arch = "wasm32")]
+    pub fn load_skin_element(&mut self, name: &str, bytes: &[u8]) -> bool {
+        let Some(slots) = self.skin_texture_slots.get(name) else {
+            return false;
+        };
+        let Some(pm) = crate::render::decode_pixmap_bytes(bytes) else {
+            return false;
+        };
+        let is2x = name.to_lowercase().contains("@2x");
+        let mut loaded = true;
+        for ((kind, frame), pm) in slots.iter().zip(std::iter::repeat_n(pm, slots.len())) {
+            loaded &= self.gpu_skin.replace_texture(kind, *frame, pm, is2x).is_some();
+        }
+        loaded
+    }
+
+    /// Shared per-frame prefix of both pipelines (verbatim from the old
+    /// frame_prepare): judgement advance, the visible-row state sets, the
+    /// pressed bitmask, and the frame params. Code motion only — zero
+    /// behaviour change.
+    fn advance(&mut self, now_ms: f32) -> FrameParams {
+        self.advance_rows(now_ms, None)
+    }
+
+    /// [`Self::advance`] with the judge's render sets filled for `rows`
+    /// instead of the stable stage's visible rows (the lazer stage scrolls
+    /// differently).
+    fn advance_rows(&mut self, now_ms: f32, rows: Option<(usize, usize)>) -> FrameParams {
+        let now_rel = now_ms - self.now_offset_ms;
+        let rewind_tolerance = if rows.is_some() { 0.0 } else { 1.0 };
+        if self.processor.is_none() || now_rel < self.last_now_rel - rewind_tolerance {
+            let mut proc = Processor::new(
+                self.judge.clone(),
+                self.notes.clone(),
+                self.rate,
+                &self.key_events,
+            );
+            proc.update(now_rel);
+            self.processor = Some(proc);
+            // hub 随判定层一并归零重放（确定性前缀一致）——否则回拖窗口
+            // 内 HUD 冻结在未来值。
+            self.hub = self.hub_params.calculator();
+            self.hub.set_mode(self.score_mode);
+            self.hub_consumed = 0;
+            self.hub_last_judgement = None;
+            self.meter_history.clear();
+            self.lazer.reset_judgements();
+            self.board_changes.clear();
+            self.board_index = self.ss_data.as_ref()
+                .map_or(0, |d| board::live_index(&d.play_board, 0, &self.player_name));
+        }
+        let processor = self.processor.as_mut().unwrap();
+        processor.update(now_rel);
+        self.last_now_rel = now_rel;
+        // Row-visit window shared with the renderer's loop (semantics:
+        // sets are never queried outside it -- see judge::render_sets).
+        // While the preview's rate slider is moving, the audio clock may
+        // change before the session's judgement rate is rebuilt.
+        let scroll_px_per_ms = self.scroll_px_per_ms * (self.rate / self.scroll_playback_rate);
+        let hit = self.renderer.hit_position();
+        let (start, end) = rows.unwrap_or_else(|| {
+            (
+                self.notes.first_visible_row(now_ms, scroll_px_per_ms, hit),
+                self.notes.visible_end_row(now_ms, scroll_px_per_ms, self.renderer.horizon_units()),
+            )
+        });
+        processor.render_sets(
+            now_rel,
+            start,
+            end,
+            &mut self.sets_hidden,
+            &mut self.sets_held,
+            &mut self.sets_reheld,
+            &mut self.sets_dropped,
+            &mut self.sets_missed,
+        );
+        // Binary search the last key event at/below now (events are
+        // time-sorted) — the old linear walk re-scanned the whole replay
+        // history every frame.
+        let idx = self
+            .key_events
+            .partition_point(|&(t, _)| (t as f32 - self.now_offset_ms) <= now_rel);
+        let pressed = if idx > 0 { self.key_events[idx - 1].1 } else { 0 };
+        // hub：喂判定层新增的事件 → ScoreV1/combo/acc/HP 状态推进。
+        {
+            // 增量事件克隆到局部（脱离 processor 的可变借用，hub/judge
+            // 字段互不冲突）。
+            let consumed = self.hub_consumed;
+            let first = processor.first_note();
+            let new_events: Vec<GameplayEvent> = processor.events[consumed..].to_vec();
+            for ev in &new_events {
+                self.meter_history.push(ev, &self.judge, self.rate);
+                match &ev.inner {
+                    EventInner::Hit { .. } | EventInner::Release { .. } => {
+                        if let Some(j) = self.judge.judgement_of_event(ev) {
+                            self.hub_last_judgement = Some((j, ev.time as f64));
+                        }
+                    }
+                    // LN 头命中同样弹判定显示（stable 观感；mania 图 LN 密度高）。
+                    EventInner::Hold { delta, missed, .. } if !*missed => {
+                        let j = self.judge.ms_to_judgement(*delta);
+                        self.hub_last_judgement = Some((j, ev.time as f64));
+                    }
+                    _ => {}
+                }
+                if rows.is_some() && self.score_mode == crate::hub::ScoreMode::V1 {
+                    // Legacy hold ticks increase the highest combo between judgements.
+                    // Sample the last unjudged millisecond before applying the event,
+                    // so the lazer leaderboard sees the same peak after a seek.
+                    let relative = self.lazer.hud_events.last()
+                        .map_or(f32::NEG_INFINITY, |last| last.time - self.now_offset_ms);
+                    if ev.time > relative {
+                        self.hub.display(ev.time - 1.0);
+                    }
+                }
+                self.hub.apply(&self.judge, ev);
+                if rows.is_some() {
+                    let lazer = &mut self.lazer;
+                    let values = self.hub.snapshot();
+                    let pp = lazer.pp_difficulty.as_ref().and_then(|difficulty| {
+                        // Lazer source: osu.Game.Rulesets.Mania/Objects/Drawables/
+                        // DrawableNote.cs. A missed hold head is a Miss for PP.
+                        let missed_head = self.judge.set == crate::judge::WindowSet::Lazer
+                            && matches!(ev.inner, EventInner::Hold { missed: true, .. });
+                        lazer.pp_missed_heads += u32::from(missed_head);
+                        if !missed_head && self.judge.judgement_of_event(ev).is_none() {
+                            return None;
+                        }
+                        let end = crate::lazer_play::hud::performance::judgement_end(ev, first)?;
+                        let mut counts = values.counts;
+                        counts[5] += lazer.pp_missed_heads;
+                        lazer.pp_mods.target(difficulty, end, counts)
+                    });
+                    let events = &mut lazer.hud_events;
+                    let time = ev.time + self.now_offset_ms;
+                    // The judgement queue defines update order for the bindables.
+                    let time = events.last().map_or(time, |last| last.time.max(time));
+                    events.push(crate::lazer_play::hud::HudEvent {
+                        time,
+                        values,
+                        accuracy_bounds: self.hub.accuracy_bounds(),
+                        judgement: ev.clone(),
+                        pp,
+                    });
+                }
+                if let Some(data) = self.ss_data.as_ref().filter(|d| !d.play_board.is_empty()) {
+                    let live = self.hub.snapshot().score.round() as i64;
+                    let index = board::live_index(&data.play_board, live, &self.player_name);
+                    if index != self.board_index {
+                        // Keep the animation causal if a late judgement carries an earlier timestamp.
+                        let at = ev.time + self.now_offset_ms;
+                        let at = self.board_changes.last().map_or(at, |&(previous, _)| at.max(previous));
+                        match self.board_changes.last_mut() {
+                            // A chord can pass several scores in a single update.
+                            Some((time, rank)) if *time == at => *rank = index,
+                            _ => self.board_changes.push((at, index)),
+                        }
+                        self.board_index = index;
+                    }
+                }
+            }
+            self.hub_consumed += new_events.len();
+        }
+        // lightingN flash clock: per-column elapsed since the last real
+        // hit, on the processor's chart-relative axis (f32::MAX = none).
+        let hit_elapsed_ms = processor
+            .hit_elapsed(now_rel)
+            .into_iter()
+            .map(|e| e.unwrap_or(f32::MAX))
+            .collect();
+        // Lighting fade clocks: hold start/release + key release edges.
+        let (since_hold_start_ms, since_hold_release_ms, since_key_release_ms) =
+            processor.light_fx_elapsed(now_rel);
+        FrameParams {
+            now_ms,
+            scroll_px_per_ms,
+            // 预览渲染分辨率（1080p）：与 gpu/mod.rs VIEWPORT、index.html
+            // canvas 属性三处同步；WRFO 帧头 w/h 消费方全部动态适配。
+            canvas_w: 1920,
+            canvas_h: 1080,
+            stage_centered: !self.stage_follow_skin,
+            stage_pan_x: self.stage_pan_x,
+            pressed,
+            hit_elapsed_ms,
+            light_fx: crate::render::LightFx {
+                since_hold_start_ms,
+                since_hold_release_ms,
+                since_key_release_ms,
+            },
+            bg_brightness: self.bg_brightness,
+            hub: {
+                // display 先于 snapshot：hold tick 的 max_combo 折入要被
+                // 本帧快照看到。
+                let disp = self.hub.display(now_rel);
+                let mut snap = self.hub.snapshot();
+                snap.judgement = self
+                    .hub_last_judgement
+                    .map(|(idx, t)| (idx, now_rel - t as f32));
+                snap.display = Some(disp);
+                snap.first_hit_ms = self.first_hit_ms;
+                snap.last_hit_ms = self.last_hit_ms;
+                snap.progress_bar = self.progress_bar;
+                snap.mod_icons = self.mod_icons.clone();
+                snap.gameplay_elapsed_ms = self.video_elapsed_ms(now_ms);
+                Some(snap)
+            },
+        }
+    }
+
+    /// Render one frame into the resident output buffer. JS then reads it
+    /// via `framePtr`/`frameLen` as a direct view into wasm memory — no
+    /// Vec↔JS copy, no glue `.slice()`. No allocations after warmup, so
+    /// the buffer stays stable between `framePrepare` and the JS read.
+    #[cfg(target_arch = "wasm32")]
+    pub fn frame_prepare(&mut self, now_ms: f32) {
+        // CPU 管线：场景缺席（hub 同款纪律）——钳进游玩段冻结，
+        // 前端会挂"场景仅 GPU 管线"提示。
+        let params = self.advance(now_ms.clamp(self.play_start_ms, self.duration_ms));
+        let RenderSession {
+            notes,
+            renderer,
+            sets_hidden,
+            sets_held,
+            sets_reheld,
+            sets_dropped,
+            sets_missed,
+            out,
+            ..
+        } = self;
+        renderer.render_into(
+            notes,
+            sets_hidden,
+            sets_held,
+            sets_reheld,
+            sets_dropped,
+            sets_missed,
+            &params,
+            out,
+        );
+    }
+
+    /// GPU spike: per-frame COLLECT half of the GPU pipeline — judgement
+    /// advance (shared with the CPU path) + draw-list generation. No CPU
+    /// rastering happens here; JS times this call as the "collect" HUD
+    /// segment, then calls [`Self::gpu_draw`] (the "gpu" segment).
+    fn render_play_frame(&mut self, now_ms: f32) {
+        let params = self.advance(now_ms);
+        let tier = self.gpu_tier;
+        let tail_fade_end = self.tail_fade_end_ms();
+        {
+            let RenderSession {
+                notes,
+                gpu_skin,
+                sets_hidden,
+                sets_held,
+                sets_reheld,
+                sets_dropped,
+                sets_missed,
+                gpu_draw_list,
+                ..
+            } = self;
+            // 尾奏（§8 v5，三源交叉定稿）：命中后 200ms 正常（判定字自然
+            // 停留）→ [200,500] 整帧（含 HUD、含旧压暗）300ms 交叉淡出，
+            // 揭示**全亮**谱面 BG（亮 BG 打底 + 旧帧 alpha 淡出——底下不
+            // 透明，品红安全）→ 呼吸拍至段尾（段尾 = 末 note 离开画面 +1s，
+            // 用户裁定 2026-11-19，取代 stable 触发常数"末物件+3000"）。
+            // v4 的"瞬间全隐"用户否（太生硬）。
+            let tail_fade_start = tail_fade_end - crate::gpu::results_draw::c::TAIL_FADE_MS;
+            if now_ms > tail_fade_end {
+                // 呼吸拍：hub 全隐，只留全亮谱面 BG。
+                gpu_draw_list.clear();
+                if let Some(meta) = gpu_skin.meta_dynamic("__bg__") {
+                    if meta.decoded && meta.w > 0 && meta.h > 0 {
+                        let (bw, bh) = (meta.w as f32, meta.h as f32);
+                        let cover = (1920.0 / bw).max(1080.0 / bh);
+                        gpu_draw_list.push(crate::gpu::Sprite {
+                            tex: meta.slot,
+                            tint: [1.0, 1.0, 1.0, 1.0],
+                            dst: [(1920.0 - bw * cover) / 2.0, (1080.0 - bh * cover) / 2.0, bw * cover, bh * cover],
+                            uv: [0.0, 0.0, 1.0, 1.0],
+                            angle: 0.0,
+                            mode: crate::gpu::SpriteBlend::Normal,
+                        });
+                    }
+                }
+                // 无 BG 兜底：不透明黑（品红清屏不可见；gpuDraw 非空守卫）。
+                if gpu_draw_list.is_empty() {
+                    gpu_draw_list.push(crate::gpu::Sprite {
+                        tex: crate::gpu::SLOT_WHITE,
+                        tint: [0.0, 0.0, 0.0, 1.0],
+                        dst: [0.0, 0.0, 1920.0, 1080.0],
+                        uv: [0.0, 0.0, 1.0, 1.0],
+                        angle: 0.0,
+                        mode: crate::gpu::SpriteBlend::Normal,
+                    });
+                }
+            } else {
+                crate::gpu::build_frame_draw_list(
+                    gpu_draw_list,
+                    gpu_skin,
+                    notes,
+                    sets_hidden,
+                    sets_held,
+                    sets_reheld,
+                    sets_dropped,
+                    sets_missed,
+                    &params,
+                    tier,
+                );
+                if tier == crate::gpu::GPU_TIER_FULL {
+                    let arrow = gpu_skin
+                        .meta(&crate::skin::ElementKind::EditorRateArrow)
+                        .filter(|m| m.decoded)
+                        .map(|m| {
+                            let density = if m.is2x { 2.0 } else { 1.0 };
+                            crate::gpu::score_meter::ArrowTexture {
+                                slot: m.slot, w: m.w as f32 / density, h: m.h as f32 / density,
+                            }
+                        });
+                    self.meter_history.draw(
+                        gpu_draw_list, self.meter_mode, self.meter_size,
+                        now_ms - self.now_offset_ms, &self.judge, arrow,
+                    );
+                }
+                if now_ms > tail_fade_start {
+                    // 交叉淡出：全亮 BG 打底（不透明），旧帧（静态层含旧
+                    // BG/压暗/舞台）整体 alpha 淡出——底下不透明，四通道
+                    // 同乘安全。
+                    let f =
+                        1.0 - (now_ms - tail_fade_start) / (tail_fade_end - tail_fade_start);
+                    if let Some(meta) = gpu_skin.meta_dynamic("__bg__") {
+                        if meta.decoded && meta.w > 0 && meta.h > 0 {
+                            let (bw, bh) = (meta.w as f32, meta.h as f32);
+                            let cover = (1920.0 / bw).max(1080.0 / bh);
+                            gpu_draw_list.insert(
+                                0,
+                                crate::gpu::Sprite {
+                                    tex: meta.slot,
+                                    tint: [1.0, 1.0, 1.0, 1.0],
+                                    dst: [
+                                        (1920.0 - bw * cover) / 2.0,
+                                        (1080.0 - bh * cover) / 2.0,
+                                        bw * cover,
+                                        bh * cover,
+                                    ],
+                                    uv: [0.0, 0.0, 1.0, 1.0],
+                                    angle: 0.0,
+                                    mode: crate::gpu::SpriteBlend::Normal,
+                                },
+                            );
+                        }
+                    }
+                    for s in gpu_draw_list.iter_mut().skip(1) {
+                        s.tint = [
+                            f * s.tint[0],
+                            f * s.tint[1],
+                            f * s.tint[2],
+                            f * s.tint[3],
+                        ];
+                    }
+                }
+            }
+        }
+        // The static layer is CPU-rastered once per canvas size and
+        // uploaded as one texture — ensure it exists before gpuDraw reads
+        // it (same cache the CPU blit uses). 场景帧不引用 SLOT_STATIC，
+        // 但 gpuDraw 的 None 检查仍要求它存在。
+        self.renderer.static_layer_rgba(&params);
+    }
+
+    /// 尾奏交叉淡出结束时刻：此后游玩场景只画全亮 BG（note 全部离场）。
+    fn tail_fade_end_ms(&self) -> f32 {
+        self.last_hit_ms
+            + crate::gpu::results_draw::c::TAIL_HOLD_MS
+            + crate::gpu::results_draw::c::TAIL_FADE_MS
+    }
+
+    /// 该时刻游玩画面里是否有 note 落在画布内——与游玩帧同一条判定推进
+    /// 与 draw list（SV、LN 按住、击中消失、miss 下落都按实际画法算）。
+    fn notes_on_screen(&mut self, now_ms: f32) -> bool {
+        if now_ms > self.tail_fade_end_ms() {
+            return false;
+        }
+        let mut params = self.advance(now_ms);
+        params.hub = None; // HUD 不影响 note 可见性
+        let RenderSession {
+            notes,
+            gpu_skin,
+            sets_hidden,
+            sets_held,
+            sets_reheld,
+            sets_dropped,
+            sets_missed,
+            gpu_draw_list,
+            gpu_tier,
+            ..
+        } = self;
+        crate::gpu::build_frame_draw_list(
+            gpu_draw_list,
+            gpu_skin,
+            notes,
+            sets_hidden,
+            sets_held,
+            sets_reheld,
+            sets_dropped,
+            sets_missed,
+            &params,
+            *gpu_tier,
+        ) > 0
+    }
+
+    /// Probe the last visible note at 60 fps. The next backward seek
+    /// resets the judgement state advanced during this probe.
+    fn fit_play_window(&mut self) {
+        const STEP_MS: f32 = 1000.0 / 60.0;
+        let last = self.last_hit_ms;
+        let fade_end = self.tail_fade_end_ms();
+        // 末个 note 离场 = 最后一个可见帧之后的首个空帧（淡出结束必空）。
+        let mut gone = last;
+        let mut t = (last - PLAY_EDGE_MS).max(self.first_hit_ms);
+        while t <= fade_end + STEP_MS {
+            if self.notes_on_screen(t) {
+                gone = t + STEP_MS;
+            }
+            t += STEP_MS;
+        }
+        self.notes_end_ms = gone;
+        self.duration_ms = gone + PLAY_EDGE_MS;
+    }
+
+    /// 得知音频长度后截短段尾：末 note 离场后的外推不越过音频结尾，
+    /// 但段尾不早于 note 离场（音频先于 note 结束时以静音补足）。返回
+    /// 新的段尾（JS 刷新时间轴用）。
+    pub fn set_song_ms(&mut self, song_ms: f32) -> f32 {
+        if song_ms.is_finite() {
+            self.duration_ms = (self.notes_end_ms + PLAY_EDGE_MS)
+                .min(song_ms)
+                .max(self.notes_end_ms);
+        }
+        self.duration_ms()
+    }
+
+    /// lazer's push to its results screen (L4.4), when the session shows
+    /// them: `Player.progressToResults` waits `RESULTS_DISPLAY_DELAY` after
+    /// the score completes, then the score's preparation (started by that
+    /// first run, done well within the 50 ms repeat) holds it one repeat.
+    fn lazer_results_push(&self) -> Option<f32> {
+        self.lazer_select()?.results.as_ref()?;
+        let completed = self.lazer.completed_at?;
+        let wait = crate::lazer_play::select::results::RESULTS_DISPLAY_DELAY + crate::lazer_play::select::results::PREPARE_REPEAT;
+        Some((completed + wait * f64::from(self.rate)) as f32)
+    }
+
+    /// Whether the results segment is lazer's results screen.
+    pub fn lazer_results(&self) -> bool {
+        self.lazer_results_push().is_some()
+    }
+
+    /// The results segment's length (chart ms): stable's 6500, or 6500
+    /// real ms of lazer's results screen.
+    pub fn outro_ms(&self) -> f32 {
+        let segment = crate::gpu::results_draw::c::SEGMENT_MS;
+        if self.lazer_results() { segment * self.rate } else { segment }
+    }
+
+    fn build_select_layer(&self, list: &mut Vec<crate::gpu::Sprite>, t: f32) {
+        let empty = crate::gpu::songselect_draw::SsData::default();
+        let (bg, data) = match self.ss_data.as_ref() {
+            Some(data) => (self.gpu_skin.meta_dynamic("__bg__").map(|m| (m, m.w, m.h)), data),
+            None => (None, &empty),
+        };
+        let target = data.diffs.iter().position(|diff| diff.selected).unwrap_or(0);
+        let selection = crate::intro::Selection::at(t, target, &self.intro_actions);
+        crate::gpu::songselect_draw::build_interactive_draw_list(
+            list,
+            &self.gpu_skin,
+            1920.0,
+            1080.0,
+            bg,
+            data,
+            t,
+            selection,
+            &self.intro_actions,
+        );
+    }
+
+    fn render_select_frame(&mut self, now_ms: f32) {
+        let mut list = std::mem::take(&mut self.gpu_draw_list);
+        self.build_select_layer(&mut list, now_ms + crate::gpu::songselect_draw::c::CONFIRM_MS);
+        self.gpu_draw_list = list;
+        self.select_static_layer();
+    }
+
+    fn select_static_layer(&mut self) {
+        // 静态层仅为 gpuDraw 的存在性检查（场景帧不引用它）。P2-5 解耦：
+        // 不再 advance(0.0)（每帧重放判定前缀纯属浪费）——静态层键只看
+        // canvas 尺寸/亮度/stage 布局（ensure_static_layer）。stage 参数
+        // 必须与游玩帧一致：键是实现细节，参数失配会让每次进出场景段
+        // 都白重建一轮静态层。尺寸 1920×1080 与 advance/VIEWPORT 的
+        // 画布常量同源（gpu/mod.rs、index.html 三处同步纪律）。
+        let params = crate::render::FrameParams {
+            now_ms: 0.0,
+            scroll_px_per_ms: 0.0,
+            canvas_w: 1920,
+            canvas_h: 1080,
+            stage_centered: !self.stage_follow_skin,
+            stage_pan_x: self.stage_pan_x,
+            pressed: 0,
+            hit_elapsed_ms: Vec::new(),
+            light_fx: crate::render::LightFx::default(),
+            bg_brightness: self.bg_brightness,
+            hub: None,
+        };
+        self.renderer.static_layer_rgba(&params);
+    }
+
+    fn blend_select_exit(&mut self, now_ms: f32) {
+        use crate::gpu::songselect_draw::c;
+        let elapsed = self.video_elapsed_ms(now_ms);
+        if !(0.0..c::TRANSITION_MS).contains(&elapsed) {
+            return;
+        }
+        let mut overlay = std::mem::take(&mut self.select_overlay);
+        self.build_select_layer(&mut overlay, c::CONFIRM_MS + elapsed);
+        let reveal = crate::intro::play_reveal(elapsed);
+        for sprite in &mut self.gpu_draw_list {
+            sprite.tint = sprite.tint.map(|channel| channel * reveal);
+        }
+        // Select's background and dim go under play. Its retiring UI goes over play.
+        let [bg, dim, ui @ ..] = overlay.as_slice() else { unreachable!("select background") };
+        self.gpu_draw_list.splice(..0, [bg.clone(), dim.clone()]);
+        self.gpu_draw_list.extend_from_slice(ui);
+        self.select_overlay = overlay;
+    }
+
+    fn prepare_opening(&mut self) {
+        let Some(font) = self.ss_font.as_ref().filter(|_| self.countdown.is_some()) else { return };
+        for (index, (name, label)) in crate::intro::COUNTDOWN_IMAGES.into_iter()
+            .zip(["Ready", "3", "2", "1", "Go"]).enumerate()
+        {
+            if self.gpu_skin.meta(&crate::skin::ElementKind::Countdown(index)).is_some_and(|m| m.decoded) {
+                continue;
+            }
+            if let Some((w, h, pixels)) = font.rasterize(label, 54.0) {
+                if let Some(pm) = tiny_skia::IntSize::from_wh(w, h)
+                    .and_then(|size| tiny_skia::Pixmap::from_vec(pixels, size))
+                {
+                    self.gpu_skin.add_dynamic(name, pm);
+                }
+            }
+        }
+    }
+
+    pub fn opening_cues(&self, include_select: bool) -> Vec<crate::intro::Cue> {
+        let start = f64::from(self.play_start_ms);
+        // L4.4 owns the lazer select confirmation sample.
+        let confirmation = crate::intro::Cue {
+            sample: "menuhit", time_ms: start, fallback_count: false, lazer: false,
+        };
+        let jump = self.skip.and_then(|skip| skip.jump);
+        // Clicking skip plays menuhit (lazer: the skip button's
+        // `UI/submit-select`, SkipOverlay.cs); cues inside the cut are
+        // never reached.
+        let lazer = self.lazer_timing().is_some();
+        let skip_click = jump.map(|(click, _)| crate::intro::Cue {
+            sample: if lazer { crate::lazer_play::skip_overlay::CONFIRM_SAMPLE } else { "menuhit" },
+            time_ms: click, fallback_count: false, lazer,
+        });
+        (include_select && !self.has_lazer_select()).then_some(confirmation).into_iter()
+            .chain(self.countdown.into_iter().flat_map(|countdown| countdown.cues()))
+            .filter(|cue| cue.time_ms >= start)
+            .filter(|cue| !jump.is_some_and(|(click, land)| cue.time_ms >= click && cue.time_ms < land))
+            .chain(skip_click)
+            .collect()
+    }
+
+    /// 前奏跳过模式（播放页）：跟随回放 / 游玩开始后第 N 成片毫秒点击 / 不跳。
+    pub fn set_skip_mode(&mut self, mode: crate::intro::SkipMode) {
+        self.skip_mode = mode;
+        self.apply_play_timing();
+    }
+
+    /// lazer's play clock, once lazer mode has its scene.
+    fn lazer_timing(&self) -> Option<crate::lazer_play::skip::PlayTiming> {
+        (self.render_mode == RenderMode::Lazer).then_some(())?;
+        self.lazer.scene.as_ref().map(|scene| scene.timing())
+    }
+
+    /// The play start and skip of the active render mode: lazer's clock
+    /// start and skip rules (stable's recorded click for `Follow`), else
+    /// stable's.
+    fn apply_play_timing(&mut self) {
+        let rate = f64::from(self.rate);
+        match self.lazer_timing() {
+            Some(timing) => {
+                self.play_start_ms = timing.start as f32;
+                let recorded = self.skip_recorded
+                    .and_then(|(_, jump)| jump)
+                    .map(|(click, _)| click)
+                    .filter(|_| !self.lazer.lazer_replay);
+                self.skip = timing.skip(self.skip_mode, recorded, rate);
+            }
+            None => {
+                self.play_start_ms = self.stable_play_start_ms;
+                self.skip = crate::intro::Skip::new(
+                    self.skip_target, self.skip_recorded, self.skip_mode,
+                    f64::from(self.play_start_ms), rate,
+                );
+            }
+        }
+    }
+
+    pub fn skip(&self) -> Option<crate::intro::Skip> { self.skip }
+
+    /// In-game leaderboard visibility (enabled by default).
+    pub fn set_scoreboard(&mut self, visible: bool) {
+        self.board_visible = visible;
+    }
+
+    fn draw_scoreboard(&mut self, now_ms: f32) {
+        let Some(data) = self.ss_data.as_ref().filter(|d| self.board_visible && !d.play_board.is_empty()) else {
+            return;
+        };
+        let snap = self.hub.snapshot();
+        let changes: Vec<(f32, usize)> = self.board_changes.iter()
+            .map(|&(time, index)| (self.video_elapsed_ms(time), index))
+            .collect();
+        let state = board::Board {
+            locals: &data.play_board,
+            player: &self.player_name,
+            score: snap.score.round() as i64,
+            combo: i64::from(snap.max_combo),
+            changes: &changes,
+            elapsed_ms: self.video_elapsed_ms(now_ms),
+        };
+        board::draw(&mut self.gpu_draw_list, &self.gpu_skin, &state);
+    }
+
+    /// 游玩开始后的成片毫秒（剪掉的前奏不计）。
+    fn video_elapsed_ms(&self, now_ms: f32) -> f32 {
+        crate::intro::Skip::video_elapsed(
+            self.skip, f64::from(now_ms), f64::from(self.play_start_ms), f64::from(self.rate),
+        ) as f32
+    }
+
+
+    /// 结算场景帧（工 A）：终局判定推进 + 场景 draw list。
+    fn render_results_frame(&mut self, t_rel: f32) {
+        let params = self.advance(self.duration_ms); // 判定/hub 推到终局
+        self.results_curve
+            .get_or_insert_with(|| crate::gpu::results_draw::HpCurve::new(&self.hub.curve));
+        {
+            let RenderSession {
+                gpu_skin,
+                hub,
+                watching_replay,
+                results_curve,
+                full_combo,
+                silver_grade,
+                mod_icons,
+                gpu_draw_list,
+                ..
+            } = self;
+            let snap = hub.snapshot();
+            // rank_of 吃 0-1 小数（hub 语义）；round2 百分数只用于显示。
+            let grade_idx = match crate::hub::rank_of(snap.acc) {
+                "SS" => 0usize,
+                "S" => 1,
+                "A" => 2,
+                "B" => 3,
+                "C" => 4,
+                _ => 5,
+            };
+            let bg = gpu_skin.meta_dynamic("__bg__").map(|m| (m, m.w, m.h));
+            let scene = crate::gpu::results_draw::ResultsScene {
+                gpu_skin,
+                score: snap.score.round() as i64,
+                acc: hub.acc_percent_round2(), // 显示用百分数（stable 语义）
+                max_combo: snap.max_combo.max(0) as u32,
+                counts: snap.counts,
+                grade: grade_idx,
+                full_combo: *full_combo,
+                silver: *silver_grade,
+                watching_replay: *watching_replay,
+                hp_curve: results_curve.as_ref(),
+                title_text_names: ["__res_title0", "__res_title1", "__res_title2"],
+                mod_icons,
+            };
+            crate::gpu::results_draw::build_results_draw_list(
+                gpu_draw_list,
+                &scene,
+                1920.0,
+                1080.0,
+                bg,
+                t_rel,
+            );
+        }
+        // 场景帧必然非空（BG/dim 恒在）；静态层仅为 gpuDraw 的存在性检查。
+        self.renderer.static_layer_rgba(&params);
+    }
+
+    /// Black-canvas bisection: switch the GPU draw-list tier (0..=3,
+    /// clamped). Takes effect on the next framePrepareGpu; the JS host
+    /// re-renders immediately after calling this.
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_gpu_tier(&mut self, tier: u32) {
+        self.gpu_tier = tier.min(crate::gpu::GPU_TIER_FULL);
+    }
+
+    /// 轨道布局（播放页开关+滑块）：`follow_skin` = 跟随 skin.ini
+    /// ColumnStart（默认）；false = 居中 + `pan_x`（osu units，摄入
+    /// clamp ±[`crate::render::STAGE_PAN_LIMIT`] + NaN 归 0——静态层键
+    /// 的有限值契约）。下一帧生效（静态层键变化触发重建；JS 侧调用后
+    /// 立即重绘）。
+    pub fn set_stage_layout(&mut self, follow_skin: bool, pan_x: f32) {
+        self.stage_follow_skin = follow_skin;
+        self.stage_pan_x = if pan_x.is_finite() {
+            pan_x.clamp(
+                -crate::render::STAGE_PAN_LIMIT,
+                crate::render::STAGE_PAN_LIMIT,
+            )
+        } else {
+            0.0
+        };
+    }
+
+    pub fn set_bg_brightness(&mut self, brightness: f64) {
+        self.bg_brightness = crate::render::normalize_bg_brightness(brightness);
+    }
+
+    pub fn set_render_mode(&mut self, mode: RenderMode) {
+        if mode == RenderMode::Lazer && self.render_mode != mode {
+            // Capture the same judgement prefix as a session opened in lazer mode.
+            self.processor = None;
+        }
+        self.render_mode = mode;
+        self.apply_play_timing();
+    }
+
+    /// Requested canvas dimensions of the native frame sampler.
+    pub fn set_lazer_hud_canvas(&mut self, width: u32, height: u32) {
+        if width > 0 && height > 0 {
+            self.lazer.hud_canvas = [width as f32, height as f32];
+        }
+    }
+
+    /// The replay's game-clock HUD animation inputs through the prepared frame.
+    pub fn lazer_hud_events(&self) -> &[crate::lazer_play::hud::HudEvent] {
+        &self.lazer.hud_events
+    }
+
+    /// 计分体系（播放页"计分模式"）：v1 / v2 / lazer（v3 = lazer 俗称）。
+    /// 重建判定层（窗口族随 V2 切换）与 hub（对象数口径随 V2 变），会话
+    /// 时间轴/音频不动——画面全链（判定图/combo/血条/结算）随重判结果。
+    pub fn set_score_mode(&mut self, mode: &str) -> Result<(), String> {
+        let (set, hub_mode) = match mode {
+            "v1" => (crate::judge::WindowSet::V1, crate::hub::ScoreMode::V1),
+            "v2" => (crate::judge::WindowSet::ScoreV2, crate::hub::ScoreMode::V2),
+            "lazer" | "v3" => (crate::judge::WindowSet::Lazer, crate::hub::ScoreMode::Lazer),
+            other => {
+                return Err(format!("unknown score mode: {other}"))
+            }
+        };
+        if self.score_mode == hub_mode && self.judge.set == set {
+            return Ok(());
+        }
+        let mut judge = ManiaJudge::create_with(self.judge.od, self.judge.mode, set)
+            .map_err(|e| format!("judge: {e}"))?;
+        judge.set_rate(self.rate);
+        // hub 预计算重跑（对象数口径随 V2 变）；drain 沿用，mod 倍率随计分
+        // 体系重算（ScoreV2 下 NF 不扣分）。
+        self.hub_params = crate::hub::HubParams::precompute(
+            &judge,
+            &self.notes,
+            self.rate,
+            &self.key_events,
+            self.hub_params.drain_rate,
+            crate::hub::mod_multiplier(self.mods.hub_mods(hub_mode)),
+        );
+        self.judge = judge;
+        self.score_mode = hub_mode;
+        self.hub = self.hub_params.calculator();
+        self.hub.set_mode(hub_mode);
+        self.hub_consumed = 0;
+        self.hub_last_judgement = None;
+        self.meter_history.clear();
+        // 判定层重建（advance 内 Processor::new 用新 judge）。
+        self.processor = None;
+        self.last_now_rel = f32::NEG_INFINITY;
+        // Rebuild the results curve from the new scoring mode on the next results frame.
+        self.results_curve = None;
+        if self.lazer.scene.is_some() {
+            self.lazer.completed_at = self.last_judgement_ms();
+        }
+        Ok(())
+    }
+
+    /// Sprites in the last built GPU draw list — HUD/status diagnostic.
+    #[cfg(target_arch = "wasm32")]
+    pub fn gpu_sprite_count(&self) -> u32 {
+        self.gpu_draw_list.len() as u32
+    }
+
+    pub fn prepare_gpu(&mut self, frame: SceneFrame) {
+        self.lazer.drawn = false;
+        match (self.render_mode, frame) {
+            // Until its scene arrives the lazer stage is a blank frame (not
+            // a flash of the stable stage).
+            (RenderMode::Lazer, SceneFrame::Play(ms)) => self.render_lazer_play_frame(ms, true),
+            (RenderMode::Lazer, SceneFrame::Select(ms)) if self.has_lazer_select() => {
+                self.render_lazer_select_frame(ms)
+            }
+            (RenderMode::Lazer, SceneFrame::Results(ms)) if self.lazer_select().is_some_and(|s| s.results.is_some()) => {
+                self.render_lazer_results_frame(ms)
+            }
+            // Results and song select without a lazer spec use the stable path.
+            (_, frame) => self.prepare_gpu_stable(frame),
+        }
+    }
+
+    /// Sets the lazer gameplay scene (its skin and settings resolved by the
+    /// native side).
+    pub fn set_lazer_scene(&mut self, mut spec: crate::lazer_play::SceneSpec) -> Result<(), String> {
+        if spec.stage.columns.len() != self.notes.keys {
+            return Err(format!("lazer scene: {} columns for a {}K chart", spec.stage.columns.len(), self.notes.keys));
+        }
+        let chart = Beatmap::parse(&self.lazer.chart_text).map_err(|e| format!("chart: {e}"))?;
+        let new_difficulty = spec.hud.uses_pp() && self.lazer.pp_difficulty.is_none();
+        if new_difficulty && self.hub_consumed > 0 {
+            // Rebuild the judgement history if a skin adds a PP counter
+            // after a frame was already prepared.
+            self.last_now_rel = f32::INFINITY;
+        }
+        if new_difficulty {
+            self.lazer.pp_difficulty = Some(crate::lazer_play::difficulty::Difficulty::new(
+                &chart, self.lazer.pp_mods.rate,
+            ));
+        }
+        let gpu_skin = &mut self.gpu_skin;
+        let assets = crate::lazer_play::assets::Assets::load(&mut spec, &mut |file, bytes| {
+            let name = format!("lazer:{file}");
+            let meta = match gpu_skin.meta_dynamic(&name) {
+                Some(meta) => meta.clone(),
+                None => gpu_skin.add_dynamic(&name, crate::render::decode_pixmap_bytes(bytes)?),
+            };
+            meta.decoded.then_some((meta.slot, meta.w, meta.h))
+        });
+        // Key presses stay in their recorded columns (Mirror flips the
+        // notes only, as the judge does).
+        self.lazer.scene = Some(crate::lazer_play::LazerPlay::new(
+            spec,
+            assets,
+            &chart,
+            &self.lazer.chart_text,
+            f64::from(self.rate),
+            &self.key_events,
+            self.hub_params.drain_rate,
+        ));
+        self.update_lazer_scroll();
+        self.lazer.completed_at = self.last_judgement_ms();
+        self.apply_play_timing();
+        Ok(())
+    }
+
+    /// The chart time of the replay's last judgement under the current
+    /// judge: lazer's score completes once every judgement is applied.
+    fn last_judgement_ms(&self) -> Option<f64> {
+        let mut all = Processor::new(self.judge.clone(), self.notes.clone(), self.rate, &self.key_events);
+        all.update(f32::MAX / 4.0);
+        all.events.iter().map(|e| e.time).reduce(f32::max).map(|t| f64::from(t + self.now_offset_ms))
+    }
+
+    /// Folds new judge events into the hold note states.
+    fn index_lazer_holds(&mut self) {
+        use crate::judge::NoteCell;
+        let Some(processor) = self.processor.as_ref() else { return };
+        let first = processor.first_note();
+        let lazer = &mut self.lazer;
+        let judge = &self.judge;
+        lazer.current.resize(self.notes.keys, None);
+        for ev in &processor.events[lazer.consumed.min(processor.events.len())..] {
+            let t = f64::from(ev.time + first);
+            let k = ev.column;
+            // Scoring follows the replay: the judge's grades, best first.
+            // lazer also shows a missed hold head, which the lazer judge
+            // leaves ungraded.
+            let grade = judge.judgement_of_event(ev).or(match ev.inner {
+                EventInner::Hold { missed: true, .. } if judge.set == crate::judge::WindowSet::Lazer => {
+                    Some(crate::judge::DEFAULT_JUDGEMENT)
+                }
+                _ => None,
+            });
+            if let Some(grade) = grade {
+                let result = crate::lazer_play::judgement::LazerResult { time: t, column: k, result: 5 - grade.min(5) };
+                let at = lazer.results.partition_point(|r| r.time <= t);
+                lazer.results.insert(at, result);
+            }
+            match ev.inner {
+                EventInner::Hold { missed: false, head_time, .. } => {
+                    if let Some(head) = row_at(&self.notes, head_time + first, k, NoteCell::HoldHead) {
+                        lazer.current[k] = Some(head);
+                        lazer.holds.entry((head, k)).or_default().holding_since = Some(t);
+                        lazer.intervals.entry((head, k)).or_default().push((t, f64::INFINITY));
+                    }
+                }
+                EventInner::RegrabHold => {
+                    if let Some(head) = lazer.current[k] {
+                        lazer.holds.entry((head, k)).or_default().holding_since = Some(t);
+                        lazer.intervals.entry((head, k)).or_default().push((t, f64::INFINITY));
+                    }
+                }
+                EventInner::DropHold => {
+                    if let Some(head) = lazer.current[k] {
+                        close_interval(&mut lazer.intervals, (head, k), t);
+                        let state = lazer.holds.entry((head, k)).or_default();
+                        if state.drop.is_none() && t > f64::from(self.notes.rows[head].time) {
+                            state.drop = Some(t);
+                        }
+                    }
+                }
+                EventInner::Release { tail_time, missed, .. } => {
+                    let head = row_at(&self.notes, tail_time + first, k, NoteCell::HoldTail).and_then(|tail| {
+                        (0..=tail).rev().find(|&i| {
+                            self.notes.rows[i].cells[k] == NoteCell::HoldHead && self.notes.tail_row[i][k] == tail as i32
+                        })
+                    });
+                    if let Some(head) = head {
+                        close_interval(&mut lazer.intervals, (head, k), t);
+                        lazer.holds.entry((head, k)).or_default().settle = Some((t, missed));
+                        if lazer.current[k] == Some(head) {
+                            lazer.current[k] = None;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        lazer.consumed = processor.events.len();
+    }
+
+    /// The gameplay frame; without `background` only the player's own
+    /// layers (the background stack is separate in lazer).
+    fn render_lazer_play_frame(&mut self, now_ms: f32, background: bool) {
+        let rows = self.lazer.scene.as_ref().map_or((0, 0), |scene| scene.visible_rows(&self.notes, f64::from(now_ms)));
+        let params = self.advance_rows(now_ms, Some(rows));
+        self.index_lazer_holds();
+        let late_window = self.processor.as_ref().map_or(0.0, |p| f64::from(p.late_note_window()));
+        let (skip, start, rate) = (self.skip, f64::from(self.play_start_ms), f64::from(self.rate));
+        let clock = crate::lazer_play::skip_overlay::PlayClock { start, rate, skip };
+        let RenderSession { notes, sets_hidden, sets_held, sets_reheld, sets_missed, lazer, .. } = self;
+        let judged = crate::lazer_play::Judged {
+            hidden: sets_hidden,
+            held: sets_held,
+            reheld: sets_reheld,
+            missed: sets_missed,
+            late_window,
+            holds: &lazer.holds,
+            intervals: &lazer.intervals,
+            results: &lazer.results,
+            events: &lazer.hud_events,
+            completed: lazer.completed_at,
+        };
+        lazer.quads.clear();
+        lazer.blur_layers.clear();
+        if let Some(scene) = lazer.scene.as_ref() {
+            if background {
+                scene.draw_background(
+                    &mut lazer.quads, &mut lazer.blur_layers, crate::gpu::SLOT_WHITE, lazer.hud_canvas,
+                    f64::from(now_ms), lazer.completed_at, &clock,
+                );
+            }
+            let under = lazer.quads.len();
+            scene.draw(&mut lazer.quads, crate::gpu::SLOT_WHITE, notes, f64::from(now_ms), &judged);
+            let frame = crate::lazer_play::hud::legacy::Frame {
+                now: f64::from(now_ms),
+                play_start: f64::from(self.play_start_ms),
+                first_hit: f64::from(self.first_hit_ms),
+                last_hit: f64::from(self.last_hit_ms),
+                events: &lazer.hud_events,
+                snapshot: params.hub.as_ref(),
+                player: &self.player_name,
+                judge: &self.judge,
+                score_mode: self.score_mode,
+                rate: self.rate,
+                health_rules: scene.health_rules,
+                completed: lazer.completed_at,
+                pp_available: lazer.pp_difficulty.as_ref()
+                    .is_some_and(|difficulty| !difficulty.timed_attributes().is_empty()),
+                clock,
+                no_fail: self.mods.has(crate::mods::bits::NO_FAIL),
+                breaks: scene.breaks(),
+            };
+            let (lowest_top, hud_alpha) = scene.draw_hud(&mut lazer.quads, crate::gpu::SLOT_WHITE, lazer.hud_canvas, frame);
+            // `ModHidden.AdjustRank` (mania's FadeIn derives from it) and
+            // `ModFlashlight.AdjustRank`.
+            use crate::mods::bits::{FADE_IN, FLASHLIGHT, HIDDEN};
+            let progress = crate::lazer_play::break_overlay::Progress::at(
+                params.hub.as_ref(), self.mods.has(HIDDEN | FLASHLIGHT | FADE_IN),
+            );
+            scene.draw_break(
+                &mut lazer.quads, &mut lazer.blur_layers, crate::gpu::SLOT_WHITE, lazer.hud_canvas, f64::from(now_ms), &progress,
+            );
+            scene.draw_skip(
+                &mut lazer.quads, crate::gpu::SLOT_WHITE, lazer.hud_canvas, f64::from(now_ms), &clock, lazer.completed_at,
+            );
+            // The HUD's mod display; the replay player's own overlay is
+            // not drawn, so the render looks like a local play.
+            scene.draw_replay(
+                &mut lazer.quads, crate::gpu::SLOT_WHITE, lazer.hud_canvas, clock.real(f64::from(now_ms)), lowest_top, hud_alpha,
+            );
+            // The PlayerLoader under the entering player (L4.2); without
+            // one, song select's fade over the start of gameplay.
+            let real = clock.real(f64::from(now_ms));
+            scene.draw_loader_exit(&mut lazer.quads, crate::gpu::SLOT_WHITE, lazer.hud_canvas, real, under);
+            let loader = scene.spec().select.as_ref().is_some_and(|s| s.loader.is_some());
+            if !loader && scene.spec().select.is_some() && (0.0..crate::lazer_play::select::timeline::EXIT_MS).contains(&real) {
+                let rate = f64::from(self.rate);
+                let t = crate::lazer_play::select::timeline::confirm(rate) + clock.real(f64::from(now_ms));
+                scene.draw_select(&mut lazer.quads, &mut lazer.blur_layers, crate::gpu::SLOT_WHITE, lazer.hud_canvas,
+                    &lazer.select_actions, &mut lazer.select_cache, t, rate);
+            }
+        }
+        lazer.drawn = true;
+        // One opaque black sprite under the quads; the static layer only
+        // has to exist for the frame (gpuDraw sizes the surface by it).
+        self.gpu_draw_list.clear();
+        self.gpu_draw_list.push(crate::gpu::Sprite {
+            tex: crate::gpu::SLOT_WHITE,
+            tint: [0.0, 0.0, 0.0, 1.0],
+            dst: [0.0, 0.0, 1920.0, 1080.0],
+            uv: [0.0, 0.0, 1.0, 1.0],
+            angle: 0.0,
+            mode: crate::gpu::SpriteBlend::Normal,
+        });
+        self.renderer.static_layer_rgba(&params);
+    }
+
+    /// lazer's song select (L4.1); `now_ms` runs up to 0 at play start.
+    fn render_lazer_select_frame(&mut self, now_ms: f32) {
+        let rate = f64::from(self.rate);
+        let t = crate::lazer_play::select::timeline::real(f64::from(now_ms) + f64::from(self.intro_ms()), rate);
+        let lazer = &mut self.lazer;
+        lazer.quads.clear();
+        lazer.blur_layers.clear();
+        if let Some(scene) = lazer.scene.as_ref() {
+            scene.draw_select(&mut lazer.quads, &mut lazer.blur_layers, crate::gpu::SLOT_WHITE, lazer.hud_canvas,
+                &lazer.select_actions, &mut lazer.select_cache, t, rate);
+        }
+        lazer.drawn = true;
+        self.gpu_draw_list.clear();
+        self.gpu_draw_list.push(crate::gpu::Sprite {
+            tex: crate::gpu::SLOT_WHITE,
+            tint: [0.0, 0.0, 0.0, 1.0],
+            dst: [0.0, 0.0, 1920.0, 1080.0],
+            uv: [0.0, 0.0, 1.0, 1.0],
+            angle: 0.0,
+            mode: crate::gpu::SpriteBlend::Normal,
+        });
+        self.select_static_layer();
+    }
+
+    /// lazer's results screen (L4.3); `ms` is chart ms since the push.
+    fn render_lazer_results_frame(&mut self, ms: f32) {
+        let rate = f64::from(self.rate);
+        let r = f64::from(ms) / rate;
+        let play_end = f64::from(self.duration_ms());
+        // `Player.OnSuspending` → `fadeOut`: the suspended player fades out
+        // over 250 ms under the results screen, its clock running on.
+        let fade = crate::lazer_play::select::results::PLAYER_FADE_OUT;
+        let player = if r < fade {
+            self.render_lazer_play_frame((play_end + r * rate) as f32, false);
+            let alpha = 1.0 - (r / fade) as f32;
+            std::mem::take(&mut self.lazer.quads).into_iter().map(|mut q| {
+                q.colours.iter_mut().for_each(|c| c[3] *= alpha);
+                if let Some(mask) = &mut q.mask {
+                    mask.border_colour[3] *= alpha;
+                }
+                q
+            }).collect()
+        } else {
+            self.lazer.blur_layers.clear();
+            Vec::new()
+        };
+        let params = self.advance(self.duration_ms());
+        let fin = self.lazer_final();
+        // The toolbar's clock runs on through song select, the loader and
+        // the played video; the track plays on from the play's end.
+        let clock = crate::lazer_play::skip_overlay::PlayClock { start: f64::from(self.play_start_ms), rate, skip: self.skip };
+        let toolbar = crate::lazer_play::select::timeline::real(f64::from(self.intro_ms()), rate) + clock.real(play_end) + r;
+        let preview = self.lazer_select().map_or(0.0, |s| s.preview_ms);
+        let beat = (play_end + r * rate - preview) / rate;
+        let lazer = &mut self.lazer;
+        lazer.quads.clear();
+        if let Some(scene) = lazer.scene.as_ref() {
+            scene.draw_results(
+                &mut lazer.quads, &mut lazer.blur_layers, crate::gpu::SLOT_WHITE, lazer.hud_canvas, &fin, r, toolbar, beat, player,
+            );
+        }
+        lazer.drawn = true;
+        self.gpu_draw_list.clear();
+        self.gpu_draw_list.push(crate::gpu::Sprite {
+            tex: crate::gpu::SLOT_WHITE,
+            tint: [0.0, 0.0, 0.0, 1.0],
+            dst: [0.0, 0.0, 1920.0, 1080.0],
+            uv: [0.0, 0.0, 1.0, 1.0],
+            angle: 0.0,
+            mode: crate::gpu::SpriteBlend::Normal,
+        });
+        self.renderer.static_layer_rgba(&params);
+    }
+
+    fn prepare_gpu_stable(&mut self, frame: SceneFrame) {
+        match frame {
+            SceneFrame::Select(ms) => self.render_select_frame(ms),
+            SceneFrame::Play(ms) => {
+                self.render_play_frame(ms);
+                if let Some(countdown) = self.countdown {
+                    countdown.draw(&mut self.gpu_draw_list, &self.gpu_skin, ms);
+                }
+                let (now, start, rate) = (f64::from(ms), f64::from(self.play_start_ms), f64::from(self.rate));
+                if let Some(skip) = self.skip {
+                    skip.draw_button(&mut self.gpu_draw_list, &self.gpu_skin, now, start, rate);
+                }
+                self.draw_scoreboard(ms);
+                self.blend_select_exit(ms);
+                if let Some(skip) = self.skip {
+                    skip.draw_flash(&mut self.gpu_draw_list, now, start, rate);
+                }
+            }
+            SceneFrame::Results(ms) => self.render_results_frame(ms),
+        }
+    }
+
+    pub fn gpu_frame(&self) -> Result<crate::gpu::pipeline::GpuFrame<'_>, String> {
+        if self.gpu_draw_list.is_empty() {
+            return Err(format!("gpu: empty draw list at tier {}", self.gpu_tier));
+        }
+        let static_layer = self.renderer.cached_static_layer()
+            .ok_or("gpu: static layer missing (prepare first)")?;
+        Ok(crate::gpu::pipeline::GpuFrame {
+            skin: &self.gpu_skin,
+            sprites: &self.gpu_draw_list,
+            quads: if self.lazer.drawn { &self.lazer.quads } else { &[] },
+            blur_layers: if self.lazer.drawn { &self.lazer.blur_layers } else { &[] },
+            static_layer,
+            tier: self.gpu_tier,
+        })
+    }
+
+    /// Current rendered state for native/WebView fixture comparisons.
+    pub fn render_state(&self) -> serde_json::Value {
+        let snapshot = self.hub.snapshot();
+        let judgements: Vec<_> = self.processor.iter().flat_map(|p| &p.events)
+            .filter_map(|ev| {
+                self.judge.judgement_of_event(ev)
+                    .map(|grade| (ev.time, ev.column, grade))
+            })
+            .collect();
+        serde_json::json!({
+            "score": snapshot.score.round() as i64,
+            "accuracy": snapshot.acc,
+            "combo": snapshot.combo,
+            "max_combo": snapshot.max_combo,
+            "counts": snapshot.counts,
+            "last_judgement": self.hub_last_judgement,
+            "board_index": self.board_index,
+            "board_changes": self.board_changes,
+            "judgements": judgements,
+            "full_combo": self.full_combo,
+            "silver": self.silver_grade,
+            "play_start_ms": self.play_start_ms,
+            "skip": self.skip.map(|skip| serde_json::json!({ "target": skip.target_ms, "jump": skip.jump })),
+        })
+    }
+
+    pub fn rate(&self) -> f32 { self.rate }
+
+    /// The lazer scene's gameplay samples (L3.5): what each hit and
+    /// press plays, and Nightcore's beat, with lazer's mixer gains
+    /// relative to the music. Empty outside lazer mode.
+    pub fn gameplay_audio(&self) -> crate::lazer_play::samples::GameplayAudio {
+        use crate::lazer_play::samples::{
+            balance_gains, chart_samples, hit_cues, nightcore_cues, plays_hats, AudioCue, GameplayAudio, Settled,
+        };
+        if self.render_mode == RenderMode::Stable {
+            return self.stable_nightcore_audio();
+        }
+        let Some(scene) = self.lazer.scene.as_ref().filter(|_| self.render_mode == RenderMode::Lazer) else {
+            return GameplayAudio::default();
+        };
+        let spec = scene.spec();
+        let Ok(chart) = Beatmap::parse(&self.lazer.chart_text) else { return GameplayAudio::default() };
+        let objects = chart_samples(&chart, &self.lazer.chart_text, self.mods.mirror());
+        let sounds: std::collections::HashMap<_, _> = spec.sounds.hit.iter().cloned().collect();
+
+        // How the judge settled each object, and which presses judged.
+        let keys = self.notes.keys;
+        let mut all = Processor::new(self.judge.clone(), self.notes.clone(), self.rate, &self.key_events);
+        all.update(f32::MAX / 4.0);
+        let first = f64::from(all.first_note());
+        let mut settled = vec![Settled::default(); objects.len()];
+        let mut judged = vec![Vec::new(); keys];
+        let locate = |column: usize, time: f64, hold: bool, end: bool| {
+            objects.iter().position(|o| {
+                o.column == column && o.hold == hold && ((if end { o.end } else { o.start }) - time).abs() < 1.0
+            })
+        };
+        for ev in &all.events {
+            let t = f64::from(ev.time) + first;
+            match ev.inner {
+                EventInner::Hit { missed, note_time, .. } => {
+                    judged[ev.column].push(t);
+                    if let Some(i) = locate(ev.column, f64::from(note_time) + first, false, false) {
+                        settled[i].judged_at = Some(t);
+                        if !missed {
+                            settled[i].hit_at = Some(t);
+                        }
+                    }
+                }
+                EventInner::Hold { missed, head_time, .. } => {
+                    judged[ev.column].push(t);
+                    if let Some(i) = locate(ev.column, f64::from(head_time) + first, true, false) {
+                        if !missed {
+                            settled[i].hit_at = Some(t);
+                        }
+                    }
+                }
+                EventInner::Release { tail_time, .. } => {
+                    if let Some(i) = locate(ev.column, f64::from(tail_time) + first, true, true) {
+                        settled[i].judged_at = Some(t);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut presses = vec![Vec::new(); keys];
+        let mut last = 0u16;
+        for &(t, mask) in &self.key_events {
+            for (k, column) in presses.iter_mut().enumerate() {
+                if (mask >> k) & 1 == 1 && (last >> k) & 1 == 0 {
+                    column.push(t as f64);
+                }
+            }
+            last = mask;
+        }
+        let settings = &spec.settings;
+        let hits = hit_cues(
+            &objects, &settled, &presses, &judged, f64::from(self.judge.miss_window()),
+            settings.positional_hitsounds_level, &|key| sounds.get(key).copied(),
+        );
+        let gain = settings.hitsound_gain();
+        let mut cues: Vec<AudioCue> = hits.into_iter().map(|c| AudioCue {
+            time: c.time, sound: c.sound, gain: balance_gains(c.balance).map(|g| (g * c.volume * gain) as f32), rate: 1.0,
+        }).collect();
+        if self.lazer_rate_mod().is_some_and(|m| m.acronym == "NC") {
+            let points = crate::lazer_play::timing::ControlPoints::from_chart(&chart);
+            let jump = self.skip.and_then(|skip| skip.jump);
+            let beats = nightcore_cues(
+                &points, plays_hats(&self.lazer.chart_text), f64::from(self.play_start_ms), f64::from(self.duration_ms()), jump,
+            );
+            cues.extend(beats.into_iter().filter_map(|(time, sample)| Some(AudioCue {
+                time, sound: spec.sounds.nightcore[sample as usize]?, gain: [gain as f32; 2], rate: 1.0,
+            })));
+        }
+        cues.sort_by(|a, b| a.time.total_cmp(&b.time));
+        GameplayAudio { sounds: spec.sounds.files.clone(), cues }
+    }
+
+    /// Nightcore's beat in the stable style: the skin's `nightcore-*`
+    /// sounds (`sounds` holds skin sample names; a skin without them is
+    /// silent — stable's own fallback samples are not shipped). The beat
+    /// pattern is lazer's `NightcoreBeatContainer` (lazer source
+    /// `osu.Game/Rulesets/Mods/ModNightcore.cs`), an approximation of
+    /// stable's that has not been checked against it.
+    fn stable_nightcore_audio(&self) -> crate::lazer_play::samples::GameplayAudio {
+        use crate::lazer_play::samples::{nightcore_cues, plays_hats, AudioCue, GameplayAudio};
+        if self.stable_pitch_mod() != Some("NC") {
+            return GameplayAudio::default();
+        }
+        let Ok(chart) = Beatmap::parse(&self.lazer.chart_text) else { return GameplayAudio::default() };
+        let points = crate::lazer_play::timing::ControlPoints::from_chart(&chart);
+        let jump = self.skip.and_then(|skip| skip.jump);
+        let beats = nightcore_cues(
+            &points, plays_hats(&self.lazer.chart_text), f64::from(self.play_start_ms), f64::from(self.duration_ms()), jump,
+        );
+        GameplayAudio {
+            sounds: STABLE_NIGHTCORE_SOUNDS.map(String::from).to_vec(),
+            cues: beats.into_iter()
+                .map(|(time, sample)| AudioCue { time, sound: sample as usize, gain: [1.0; 2], rate: 1.0 })
+                .collect(),
+        }
+    }
+
+    /// lazer's UI samples (L4.4) on the chart clock: song select's from
+    /// its opening, the results screen's from the push. Judges the whole
+    /// replay for the results' rank.
+    pub fn ui_audio(&mut self) -> Vec<crate::lazer_play::samples::AudioCue> {
+        use crate::lazer_play::{samples::{balance_gains, AudioCue}, select::{sounds, timeline}};
+        let Some(select) = self.lazer_select() else { return Vec::new() };
+        let rate = f64::from(self.rate);
+        let gain = self.lazer.scene.as_ref().map_or(1.0, |scene| scene.spec().settings.effect_gain());
+        let to_chart = |base: f64, c: sounds::UiCue| AudioCue {
+            time: base + c.time * rate,
+            sound: c.sound,
+            gain: balance_gains(c.balance).map(|g| (g * c.volume * gain) as f32),
+            rate: c.rate as f32,
+        };
+        let opening = f64::from(self.play_start_ms) - f64::from(self.intro_ms());
+        let changes = timeline::changes(&select.carousel, &self.lazer.select_actions, rate);
+        let size = crate::lazer_play::hud::HudViewport::new(self.lazer.hud_canvas).size;
+        let mut cues: Vec<AudioCue> = sounds::select_cues(select, &select.sounds, &changes, timeline::confirm(rate), size)
+            .into_iter().map(|c| to_chart(opening, c)).collect();
+        if let Some(push) = self.lazer_results_push() {
+            let (sounds, update_hz) = (select.sounds.clone(), select.carousel.update_hz);
+            let silver = self.mods.has(crate::mods::bits::HIDDEN | crate::mods::bits::FLASHLIGHT | crate::mods::bits::FADE_IN);
+            let fin = self.lazer_final();
+            cues.extend(sounds::results_cues(&sounds, &fin, silver, update_hz).into_iter().map(|c| to_chart(f64::from(push), c)));
+        }
+        cues.sort_by(|a, b| a.time.total_cmp(&b.time));
+        cues
+    }
+
+    /// The replay's final score for lazer's results screen, judged to the
+    /// end of the play.
+    fn lazer_final(&mut self) -> crate::lazer_play::select::results::Final {
+        use crate::mods::bits::{FADE_IN, FLASHLIGHT, HIDDEN};
+        self.advance(self.duration_ms());
+        let snap = self.hub.snapshot();
+        let rank = crate::lazer_play::break_overlay::rank(snap.acc, &snap.counts, self.mods.has(HIDDEN | FLASHLIGHT | FADE_IN));
+        let stars = self.lazer_select().and_then(|s| s.results.as_ref()).map_or(0.0, |r| r.stars);
+        crate::lazer_play::select::results::Final {
+            score: snap.score.round() as i64,
+            accuracy: snap.acc,
+            max_combo: snap.max_combo.max(0) as u32,
+            counts: snap.counts,
+            rank,
+            pp: Some(self.lazer.pp_mods.final_performance(stars, snap.counts)),
+        }
+    }
+
+    /// The gain of lazer's UI samples (the skip's confirm) relative to the
+    /// music; 1 outside lazer mode.
+    pub fn lazer_effect_gain(&self) -> f64 {
+        self.lazer.scene.as_ref()
+            .filter(|_| self.render_mode == RenderMode::Lazer)
+            .map_or(1.0, |scene| scene.spec().settings.effect_gain())
+    }
+
+    /// NC or DC in the stable style.
+    fn stable_pitch_mod(&self) -> Option<&'static str> {
+        self.rate_mod.map(|m| m.acronym)
+            .filter(|a| self.render_mode == RenderMode::Stable && matches!(*a, "NC" | "DC"))
+    }
+
+    /// The rate mod of a replay played in lazer's style, `None` otherwise.
+    pub fn lazer_rate_mod(&self) -> Option<crate::osr::RateMod> {
+        self.rate_mod.filter(|_| self.render_mode == RenderMode::Lazer)
+    }
+
+    /// The part of the music's speed played by resampling (pitch follows).
+    /// Lazer source: osu.Game/Rulesets/Mods/{RateAdjustModHelper,
+    /// ModNightcore,ModDaycore}.cs: "adjust pitch" moves DT/HT's speed
+    /// from tempo to frequency; NC and DC take the default speed as
+    /// frequency and the rest as tempo. Stable style stretches only,
+    /// except NC/DC — osu wiki: Nightcore is DT with a higher pitch,
+    /// Daycore HT with a lower one — whose whole rate resamples.
+    pub fn music_frequency(&self) -> f64 {
+        if self.render_mode == RenderMode::Stable {
+            return if self.stable_pitch_mod().is_some() { f64::from(self.rate) } else { 1.0 };
+        }
+        match self.lazer_rate_mod() {
+            Some(m) if matches!(m.acronym, "NC") => 1.5,
+            Some(m) if matches!(m.acronym, "DC") => 0.75,
+            Some(m) if m.adjust_pitch => m.speed,
+            _ => 1.0,
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_scroll_playback_rate(&mut self, rate: f32) {
+        if rate.is_finite() && rate > 0.0 {
+            self.scroll_playback_rate = rate;
+            self.update_lazer_scroll();
+        }
+    }
+    pub fn key_count(&self) -> usize { self.notes.keys }
+    #[cfg(target_arch = "wasm32")]
+    pub fn default_scroll_setting(&self) -> f64 {
+        self.lazer.scene.as_ref().filter(|_| self.render_mode == RenderMode::Lazer)
+            .map_or(f64::from(self.stable_scroll_setting), |scene| scene.spec().settings.scroll_speed)
+    }
+
+    pub fn set_scroll_setting(&mut self, setting: Option<f64>) -> Result<(), String> {
+        if setting.is_some_and(|value| !(1.0..=40.0).contains(&value)) {
+            return Err("scroll setting must be between 1 and 40".into());
+        }
+        self.scroll_override = setting;
+        let stable_setting = stable_scroll_setting(setting, self.stable_scroll_setting);
+        self.scroll_px_per_ms = chart_scroll_speed_px_per_ms(stable_setting, self.rate);
+        self.update_lazer_scroll();
+        Ok(())
+    }
+
+    fn update_lazer_scroll(&mut self) {
+        if let Some(scene) = &mut self.lazer.scene {
+            scene.set_scroll_setting(self.scroll_override, self.scroll_playback_rate);
+        }
+    }
+
+    pub fn set_scroll_speed(&mut self, scroll_px_per_ms: f32) -> Result<(), String> {
+        if !scroll_px_per_ms.is_finite() || scroll_px_per_ms <= 0.0 {
+            return Err("scroll speed must be finite and positive".into());
+        }
+        self.scroll_px_per_ms = scroll_px_per_ms;
+        Ok(())
+    }
+    pub fn first_hit_ms(&self) -> f32 { self.first_hit_ms }
+    pub fn last_hit_ms(&self) -> f32 { self.last_hit_ms }
+    pub fn play_start_ms(&self) -> f32 { self.play_start_ms }
+    /// The play segment's end: lazer's push to its results screen, else
+    /// stable's window (the notes gone, capped by the song).
+    pub fn duration_ms(&self) -> f32 { self.lazer_results_push().unwrap_or(self.duration_ms) }
+    pub fn missing(&self) -> &[String] { &self.missing }
+}
+
+/// Skin sample names of `NightcoreSample`, in its order.
+const STABLE_NIGHTCORE_SOUNDS: [&str; 4] = ["nightcore-hat", "nightcore-clap", "nightcore-kick", "nightcore-finish"];
+
+/// 结算场景资产装配（工 A，两构造器共用）：BG 进动态纹理槽，标题块三行
+/// 用系统字体（native 侧经字节图注入，见 lib.rs）栅格化为动态纹理。
+/// 缺字体/缺 BG → 对应元素缺席（与皮肤缺元素同一降级策略）。
+fn setup_scene_assets(
+    gpu_skin: &mut crate::gpu::GpuSkin,
+    images: &HashMap<String, Vec<u8>>,
+    artist: &str,
+    title: &str,
+    version: &str,
+    creator: &str,
+    player: &str,
+    date_text: &str,
+    od: f32,
+    hp: f32,
+    keys: usize,
+    taps: usize,
+    holds: usize,
+    length_ms: f32,
+    bpm_text: &str,
+) -> Option<crate::text::SceneFont> {
+    if let Some(bytes) = images.get("__bg__.png") {
+        if let Some(pm) = crate::render::decode_pixmap_bytes(bytes) {
+            gpu_skin.add_dynamic("__bg__", pm);
+        }
+    }
+    // 选曲缩略图与头像（native 预裁切缩放，键名见 songselect_data）。
+    for (name, bytes) in images {
+        let Some(stem) = name.strip_suffix(".png") else { continue };
+        if stem.starts_with("__ss_thumb") || stem == "__ss_avatar__" {
+            if let Some(pm) = crate::render::decode_pixmap_bytes(bytes) {
+                gpu_skin.add_dynamic(stem, pm);
+            }
+        }
+    }
+    add_select_art(gpu_skin);
+    let font = crate::text::SceneFont::from_images(images)?;
+    // 结算标题三行（stable 取证 2026-11-21）：22 / 16 / 16 号，无投影。
+    let lines = [
+        format!("{artist} - {title} [{version}]"),
+        format!("Beatmap by {creator}"),
+        format!("Played by {player} on {date_text}."),
+    ];
+    for (i, text) in lines.iter().enumerate() {
+        let style = crate::text::TextStyle::new(crate::gpu::results_draw::c::TITLE_SIZES[i]);
+        add_text(gpu_skin, &font, &format!("__res_title{i}"), text, &style);
+    }
+    // 选曲信息栏前四行（stable zh-CHS 版式：全角冒号、字段间全角空格；
+    // BPM 区间与主 BPM、长度取末物件时刻、千分位）。
+    // 长度 = 末物件时刻（stable 的 total length 与它吻合：Dan 包 423.879s
+    // → "07:03"；含 3s 尾垫或首物件偏移都会多算）。
+    let length_s = (length_ms.max(0.0) / 1000.0) as u64;
+    let minutes = length_s / 60;
+    let seconds = length_s % 60;
+    let info = [
+        format!("{artist} - {title} [{version}]"),
+        format!("作者：{creator}"),
+        format!(
+            "长度：{minutes:02}:{seconds:02}\u{3000}BPM：{bpm_text}\u{3000}物件数：{}",
+            group_digits(taps + holds)
+        ),
+        format!(
+            "圈数：{}\u{3000}滑条数：{}\u{3000}转盘数：0",
+            group_digits(taps),
+            group_digits(holds)
+        ),
+    ];
+    use crate::gpu::songselect_draw::c::INFO_STYLES;
+    for (i, text) in info.iter().enumerate() {
+        add_text(gpu_skin, &font, &format!("__ss_info{i}"), text, &INFO_STYLES[i]);
+    }
+    Some(font)
+}
+
+/// 选曲场景的基线锚文字纹理（`SceneFont::rasterize_line`；字号为 x768
+/// 单位，画布恒 1080p）。
+/// en-US 千分位（stable 榜单数字统一用 en-US 格式）。
+/// Uninherited timing points as (time, beat length), in chart order.
+fn red_lines(chart: &Beatmap) -> Vec<(f64, f64)> {
+    chart.timing_points.iter().filter_map(|tp| match tp {
+        crate::osu::TimingPoint::Uninherited { time_ms, beat_length, .. } => Some((*time_ms, *beat_length)),
+        _ => None,
+    }).collect()
+}
+
+/// Beat length and in-beat phase (0..1) at song time `ms`: the last red
+/// line at or before it, else the first one.
+fn beat_at(red_lines: &[(f64, f64)], ms: f64) -> Option<(f64, f64)> {
+    let &(start, beat) = red_lines.iter().rev().find(|(t, _)| *t <= ms).or_else(|| red_lines.first())?;
+    (beat.is_finite() && beat > 0.0).then(|| (beat, (ms - start).rem_euclid(beat) / beat))
+}
+
+pub(crate) fn group_thousands(value: i64) -> String {
+    let digits = value.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if value < 0 { format!("-{out}") } else { out }
+}
+
+/// stable-laid-out text texture (`SceneFont::stable_text`, 1080p canvas).
+fn add_text(
+    gpu_skin: &mut crate::gpu::GpuSkin,
+    font: &crate::text::SceneFont,
+    name: &str,
+    text: &str,
+    style: &crate::text::TextStyle,
+) {
+    if let Some(image) = font.stable_text(text, style, 1080.0) {
+        if let Some(pm) = tiny_skia::IntSize::from_wh(image.w, image.h)
+            .and_then(|size| tiny_skia::Pixmap::from_vec(image.rgba, size))
+        {
+            gpu_skin.add_dynamic(name, pm);
+        }
+    }
+}
+
+fn add_scene_line(
+    gpu_skin: &mut crate::gpu::GpuSkin,
+    font: &crate::text::SceneFont,
+    name: &str,
+    text: &str,
+    size: f32,
+    bold: bool,
+) {
+    const K: f32 = 1080.0 / 768.0;
+    if let Some((w, h, rgba)) = font.rasterize_line(text, size * K, bold) {
+        if let Some(mut pm) = tiny_skia::Pixmap::new(w, h) {
+            pm.data_mut().copy_from_slice(&rgba);
+            gpu_skin.add_dynamic(name, pm);
+        }
+    }
+}
+
+/// 选曲场景里 stable 用客户端内置图画的部件（程序化近似，见
+/// gpu::songselect_art）：按 1080p 像素尺寸生成一次。
+fn add_select_art(gpu_skin: &mut crate::gpu::GpuSkin) {
+    use crate::gpu::{songselect_art as art, songselect_draw::{art as name, c}};
+    const K: f32 = 1080.0 / 768.0;
+    let px = |v: f32| (v * K).round().max(1.0) as u32;
+    let (_, _, w, h) = c::LB_HEAD;
+    let (_, _, gw, gh) = c::DROP_GROUP;
+    let (_, _, sw, sh) = c::DROP_SORT;
+    let (cw, ch, _) = c::CHEVRON;
+    let (_, _, rw, rh) = c::RANKED_ICON;
+    let (_, _, nw, nh) = c::LB_EMPTY;
+    let (_, _, tw, th) = c::TROPHY;
+    let (_, _, iw, ih) = c::ICON;
+    let (_, _, aw, ah) = c::AVATAR;
+    let (_, _, arrow_d) = c::LB_ARROW;
+    let border = c::DROP_BORDER * K;
+    let radius = c::DROP_RADIUS * K;
+    for (key, pm) in [
+        (name::DROP_LB, art::dropdown(px(w), px(h), c::LB_HEAD_COLOUR, border, radius)),
+        (name::DROP_GROUP, art::dropdown(px(gw), px(gh), c::GROUP_COLOUR, border, radius)),
+        (name::DROP_SORT, art::dropdown(px(sw), px(sh), c::SORT_COLOUR, border, radius)),
+        (name::CHEVRON, art::chevron(px(cw), px(ch))),
+        (name::RANKED, art::ranked(px(rw), px(rh), c::RANKED_COLOUR)),
+        (name::NORECORDS, art::norecords_box(px(nw), px(nh), c::LB_EMPTY_BORDER * K)),
+        (name::TROPHY, art::trophy(px(tw), px(th))),
+        (name::PIANO, art::piano(px(iw), px(ih))),
+        (name::AVATAR, art::avatar(px(aw), px(ah))),
+        // Text-style shadow offset: 1 px at 1080p for an 18 pt icon.
+        (name::NEW_SCORE, art::new_score_arrow(px(arrow_d + 2.0 * c::LB_ARROW_MARGIN), c::LB_ARROW_MARGIN * K, 1.0)),
+    ] {
+        if let Some(pm) = pm {
+            gpu_skin.add_dynamic(key, pm);
+        }
+    }
+}
+
+/// 选曲信息栏 BPM 段（stable 版式）："min-max (主)"，单 BPM 时只显示主值。
+/// 取整用显式 `f32::round`（half away from zero）——`{:.0}` 的平局取偶会
+/// 把 170.5 打成 "170"，stable 显示 171。
+fn bpm_display_text(chart: &crate::osu::Beatmap, end_ms: f32, fallback: f32) -> String {
+    match crate::osu::bpm_summary(chart, f64::from(end_ms)) {
+        // 区间判据用**取整后**的值：170.5 与 171.0 显示上同为 171，不该
+        // 拼成 "171-171 (171)"。
+        Some((min, max, main)) if min.round() != max.round() => {
+            format!("{}-{} ({})", min.round(), max.round(), main.round())
+        }
+        Some((_, _, main)) => format!("{}", main.round()),
+        None => format!("{}", fallback.round()),
+    }
+}
+
+/// 千分位分组（选曲信息栏物件计数 = stable "8,854" 版式）。
+fn group_digits(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// 物件普查（tap/LN 计数；meta() 与选曲信息栏共用口径）。
+pub(crate) fn note_census(notes: &crate::judge::NoteData) -> (usize, usize) {
+    let mut taps = 0usize;
+    let mut holds = 0usize;
+    for row in &notes.rows {
+        for cell in &row.cells {
+            match cell {
+                crate::judge::NoteCell::Normal => taps += 1,
+                crate::judge::NoteCell::HoldHead => holds += 1,
+                _ => {}
+            }
+        }
+    }
+    (taps, holds)
+}
+
+/// The scroll speed setting stable draws with. stable's setting is a whole
+/// number, so a chosen one (typed, or carried over from lazer's 0.1 steps)
+/// is rounded the way the speed panel shows it; the one recovered from the
+/// replay is kept as recovered. lazer reads the chosen one unrounded.
+fn stable_scroll_setting(chosen: Option<f64>, from_replay: f32) -> f32 {
+    chosen.map_or(from_replay, |value| value.round() as f32)
+}
+
+
+#[cfg(test)]
+mod render_mode_tests {
+    use super::RenderMode;
+
+    #[test]
+    fn parses_the_config_and_cli_values() {
+        assert_eq!(RenderMode::parse("stable"), Ok(RenderMode::Stable));
+        assert_eq!(RenderMode::parse("lazer"), Ok(RenderMode::Lazer));
+        assert!(RenderMode::parse("Lazer").is_err());
+        assert_eq!(RenderMode::default(), RenderMode::Stable);
+    }
+
+    #[test]
+    fn stable_rounds_a_chosen_scroll_setting_only() {
+        use super::stable_scroll_setting;
+        assert_eq!(stable_scroll_setting(Some(32.1), 20.0), 32.0);
+        assert_eq!(stable_scroll_setting(Some(32.5), 20.0), 33.0);
+        assert_eq!(stable_scroll_setting(Some(32.0), 20.0), 32.0);
+        assert_eq!(stable_scroll_setting(None, 22.7), 22.7);
+    }
+}
+
+#[cfg(test)]
+mod beat_tests {
+    use super::beat_at;
+
+    #[test]
+    fn beat_follows_the_active_red_line() {
+        let lines = [(1000.0, 400.0), (9000.0, 500.0)];
+        assert_eq!(beat_at(&lines, 1100.0), Some((400.0, 0.25)));
+        assert_eq!(beat_at(&lines, 9250.0), Some((500.0, 0.5)));
+        // Before the first red line its grid extends backwards.
+        assert_eq!(beat_at(&lines, 900.0), Some((400.0, 0.75)));
+        assert_eq!(beat_at(&[], 0.0), None);
+        assert_eq!(beat_at(&[(0.0, f64::INFINITY)], 10.0), None);
+    }
+}

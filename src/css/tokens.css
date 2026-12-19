@@ -1,0 +1,105 @@
+/* Design tokens — osu!lazer colour system (docs/dev/frontend-redesign-spec.md §1).
+   Accent shades follow the lazer pink family; hover/pressed steps are the
+   implementation-period refinements noted in the spec. */
+
+/* Inter (spec §1): packaged locally so the CSP stays default-src 'self'.
+   One VARIABLE-weight woff2 (latin subset, wght axis) covers 400/500/600.
+   OFL licensed — see assets/fonts/OFL.txt. Inter ships no CJK; Chinese text
+   falls through the font stack to system fonts. */
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../assets/fonts/inter-latin-var.woff2") format("woff2");
+}
+
+:root {
+  /* accent (lazer pink) */
+  --osu-accent: #ff66aa;
+  --osu-accent-dim: #cc5288;
+  --osu-accent-pressed: #993e66;
+
+  /* backgrounds — lazer OverlayColourProvider, Pink scheme (hue 333):
+     background6 / background5 / background4 (lazer 源码
+     osu.Game/Overlays/OverlayColourProvider.cs; the formula is ported in
+     src-tauri/src/lazer_play/select/colours.rs). */
+  --osu-bg: #1c1719;
+  --osu-surface: #2a2226;
+  --osu-surface-hover: #382e32;
+
+  /* text */
+  --osu-text: #ffffff;
+  --osu-text-muted: #b8a8b4;
+
+  /* line + semantics (border = background3) */
+  --osu-border: #46393f;
+  --osu-rank-ss: #e8e8f2;
+  --osu-rank-s: #ffd76e;
+  --osu-danger: #e1333f;
+  --osu-success: #66cc66;
+
+  /* 结算判定六色（spec §1 工序⑥备案）：300 金 / 200 绿 / 50 灰 / 100 蓝；
+     300g 彩虹走 CSS 渐变，miss 复用 --osu-danger。 */
+  --judge-300: #ffcf4d;
+  --judge-200: #6fd66f;
+  --judge-100: #55bbff;
+  --judge-50: #9e948f;
+
+  /* lazer redesign (docs/dev/frontend-redesign-spec.md §1): the remaining Pink
+     scheme layers, floating-panel fill and secondary text. */
+  --lz-bg3: #46393f;
+  --lz-bg2: #54454c;
+  --lz-light1: #e0b8ca;
+  --lz-panel: rgba(28, 23, 25, 0.94);
+
+  /* Shear of lazer's sheared panels and buttons: OsuGame.SHEAR.X = 0.2
+     (lazer 源码 osu.Game/OsuGame.cs) = atan(0.2). Panels skew by --lz-shear
+     and counter-skew their content by --lz-unshear. */
+  --lz-shear: skewX(-11.31deg);
+  --lz-unshear: skewX(11.31deg);
+
+  /* Mod type hues: OsuColour.ForModType (lazer 源码
+     osu.Game/Graphics/OsuColour.cs; ported in lazer_play/replay_overlay.rs).
+     Tags render a darkened "soft" version of these (components-v2.css). */
+  --mod-reduction: #b2ff66;
+  --mod-increase: #ff6666;
+  --mod-conversion: #8c66ff;
+  --mod-automation: #66ccff;
+  --mod-fun: #ff66ab;
+  --mod-system: #ffcc22;
+  --mod-unknown: #9a9a9a;
+
+  /* scrim behind floating layers (results end card) */
+  --osu-scrim: rgba(12, 8, 11, 0.55);
+
+  /* shape */
+  --radius-panel: 12px;
+  --radius-control: 8px;
+  --radius-chip: 999px;
+  --control-height: 36px;
+
+  /* motion */
+  --dur-fast: 150ms;
+  --dur-fade: 200ms; /* auto-hide chrome fade (spec §2) */
+  --dur-slow: 300ms;
+  /* lazer's everyday easing (Easing.OutQuint): fast start, soft landing.
+     Enter/leave lengths for panels, dialogs, toasts and lists (motion.css). */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-in: 320ms;
+  --dur-out: 180ms;
+
+  /* elevation */
+  --shadow-pop: 0 4px 20px rgba(0, 0, 0, 0.5);
+  --shadow-modal: 0 20px 60px rgba(0, 0, 0, 0.5);
+}
+
+/* Motion opt-out (spec §1): every transition/animation dies here. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

@@ -1,0 +1,1878 @@
+//! Single-frame stage renderer — Phase 1 P1.4.
+//!
+//! Renders one deterministic frame of mania gameplay with tiny-skia (pure
+//! CPU 2D raster; PLAN D3: the SAME code renders preview frames and export
+//! frames). Inputs: a [`crate::skin::LoadedSkin`], the chart's
+//! [`crate::judge::NoteData`], and per-frame state (time, scroll speed,
+//! pressed keys, hit/held sets from the judgement processor).
+//!
+//! Geometry: osu! playfield coordinates are a 640×480 space (skin.ini
+//! values live there); they are scaled by `canvas_h / 480`. The stage is
+//! either placed at the skin's ColumnStart (follow-skin, the UI default)
+//! or centred plus a manual pan offset ([`stage_origin_x`]).
+//!
+//! Fallback layer 2 (PLAN D8) lives here: elements missing from the skin
+//! or failing to decode render as flat colour blocks, so any key count
+//! always renders.
+
+pub mod scroll;
+
+use std::collections::HashSet;
+
+use tiny_skia::{Color, FilterQuality, Paint, Pixmap, PixmapPaint, Transform};
+
+use crate::judge::{NoteCell, NoteData};
+use crate::skin::{ElementKind, LoadedSkin};
+
+/// osu! playfield height in skin coordinates. `pub(crate)`: the GPU spike's
+/// draw-list builder mirrors draw()'s geometry against the same constants.
+pub(crate) const PLAYFIELD_H: f32 = 480.0;
+/// Playfield width (skin.ini X values like ColumnStart live in this space).
+pub(crate) const PLAYFIELD_W: f32 = 640.0;
+/// Stable mania scroll is TIME-based and **HitPosition-independent**: a
+/// note crosses the FULL 480-unit playfield in ≈13720/scroll-setting ms
+/// (forum 976158, Full Tablet: "13720 is the distance from top to the max
+/// hit position, 480"); the skin's HitPosition only sets WHERE a note is
+/// judged — i.e. how much of that travel is visible lead-in — never how
+/// fast notes fall. The old hit-scaled formula made every skin fall at a
+/// different speed for the same setting and halved clamped-low skins.
+pub const SCROLL_TIME_MS: f32 = 13720.0;
+
+/// Scroll speed in osu units per real millisecond for a resolved setting.
+pub fn scroll_speed_px_per_ms(setting: f32) -> f32 {
+    PLAYFIELD_H * setting / SCROLL_TIME_MS
+}
+
+/// Convert the real scroll speed to the chart clock used by the renderer.
+pub fn chart_scroll_speed_px_per_ms(setting: f32, playback_rate: f32) -> f32 {
+    scroll_speed_px_per_ms(setting) / playback_rate
+}
+
+/// Manual stage-pan limit in osu units (± from centre) — wide enough to
+/// slide any common key count's stage edge to the canvas edge. The
+/// frontend mirror is `STAGE_PAN_LIMIT` in src/js/core/loop.js (drawer
+/// feeds it into the slider range); keep the two in sync.
+pub const STAGE_PAN_LIMIT: f32 = 240.0;
+
+/// Start with a fully dimmed gameplay background.
+pub const DEFAULT_BG_BRIGHTNESS: f32 = 0.0;
+
+/// Keep brightness suitable for both opacity and a floating-point cache key.
+/// Non-finite input falls back to the default.
+pub fn normalize_bg_brightness(value: f64) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0) as f32
+    } else {
+        DEFAULT_BG_BRIGHTNESS
+    }
+}
+
+/// Stage left-edge X in **playfield space** (osu units, the 640-wide
+/// baseline) — the one walk origin shared by CPU `draw`/`build_static_layer`
+/// and the GPU draw list (pitfalls §10: the two pipeline implementations
+/// must never drift).
+///
+/// Skin mode: skin X values (ColumnStart) live in **stable's screen space**,
+/// NOT in the 640-wide playfield — stable normalises the window width to a
+/// 480-tall space (16:9 → 854 wide, measured on live stable:
+/// width = winW / (winH/480)) and the playfield is just the 640-wide
+/// centre band of it. Folding into playfield space subtracts the playfield's
+/// left edge in screen units (`origin_x / scale`); the pixel walk
+/// `origin_x + stage_x·scale` then collapses to `skin_x · scale` — identical
+/// to stable in the same window at ANY aspect ratio (FTR.LK 4K
+/// ColumnStart 277 = centred in 854; pixel-calibrated against a live stable
+/// screenshot, 2026-10-10).
+///
+/// Centred mode (manual): our own semantics — playfield-centred plus the
+/// manual pan offset (see [`FrameParams::stage_pan_x`]).
+pub(crate) fn stage_origin_x(
+    stage_centered: bool,
+    stage_pan_x: f32,
+    canvas_w: u32,
+    canvas_h: u32,
+    total_w: f32,
+    column_start: f32,
+) -> f32 {
+    if stage_centered {
+        (PLAYFIELD_W - total_w) / 2.0 + stage_pan_x
+    } else {
+        let scale = canvas_h as f32 / PLAYFIELD_H;
+        let origin_x = (canvas_w as f32 - PLAYFIELD_W * scale) / 2.0;
+        column_start - origin_x / scale
+    }
+}
+
+pub struct FrameParams {
+    /// Absolute chart time, ms.
+    pub now_ms: f32,
+    /// Downward scroll speed in osu units/ms.
+    pub scroll_px_per_ms: f32,
+    pub canvas_w: u32,
+    pub canvas_h: u32,
+    /// true = centre the stage (+ `stage_pan_x`); false = follow the
+    /// skin's ColumnStart. The UI switch drives this (default = follow
+    /// skin); the CLI's `--stage` predates it.
+    pub stage_centered: bool,
+    /// Manual horizontal stage offset in osu units, applied ONLY to the
+    /// centred position (the UI's manual mode): 0 = exactly centred.
+    /// Finite values clamped to [`STAGE_PAN_LIMIT`] at the intake (wasm
+    /// setter / CLI) — a NaN here would make the static-layer key compare
+    /// unequal on every frame (rebuild + GPU re-upload per frame).
+    pub stage_pan_x: f32,
+    /// Bitmask of currently pressed columns.
+    pub pressed: u16,
+    /// Per-column ms elapsed since the last real hit (judge
+    /// `Processor::hit_elapsed`, same axis as `update`'s chart_time — see
+    /// the judge docs). Drives the `lightingN` hit flash; an EMPTY vec
+    /// (test shorthand) means the feature is off. Indexed by column;
+    /// [`NO_HIT`] marks "no recent hit".
+    pub hit_elapsed_ms: Vec<f32>,
+    /// Per-column lighting edge clocks (judge
+    /// `Processor::light_fx_elapsed`): drives the lightingL and stage-light
+    /// fades. Empty vecs (test shorthand) disable the fades.
+    pub light_fx: LightFx,
+    /// hub HUD 快照（仅 GPU 管线绘制；D11 拍板 hub 只铺 GPU）。None =
+    /// hub 关闭（CPU 管线/测试 shorthand）——HUD 精灵整体缺席。
+    pub hub: Option<crate::hub::HubSnapshot>,
+    /// BG 显示亮度 0..1（stable 玩家"背景暗化"滑条；1.0 = 全亮）。
+    /// 仅影响静态层的 BG 绘制（无 BG 时无意义）。
+    pub bg_brightness: f32,
+}
+
+/// Lighting edge clocks, per column (see [`FrameParams::light_fx`]).
+#[derive(Debug, Clone, Default)]
+pub struct LightFx {
+    /// ms since the column's hold-start edge — lightingL's fade-in clock
+    /// AND frame clock (a re-grab restarts both, lazer ClearTransforms +
+    /// GotoFrame(0) parity). `NO_HIT` = never.
+    pub since_hold_start_ms: Vec<f32>,
+    /// ms since the column's hold-release edge — lightingL's fade-out clock.
+    pub since_hold_release_ms: Vec<f32>,
+    /// ms since the column's key-release edge — stage-light fade/squash.
+    pub since_key_release_ms: Vec<f32>,
+}
+
+/// Sentinel for "no recent hit on this column" in [`FrameParams::hit_elapsed_ms`].
+pub const NO_HIT: f32 = f32::MAX;
+
+/// A decoded skin texture; placeholder colour when the skin lacks the
+/// element (fallback layer 2). `is2x` marks an `@2x` variant: draw helpers
+/// that preserve aspect don't care, but absolute-size draws (stage hint)
+/// must halve the pixel size back to skin units.
+#[derive(Clone)]
+struct Texture {
+    pixmap: Option<Pixmap>,
+    /// Flat fallback colour per element kind.
+    fallback: [u8; 4],
+    is2x: bool,
+    /// Fraction of pixels with visible opacity (alpha > 10), computed once
+    /// at load. A cap whose coverage is negligible (投皮 skins hide their
+    /// tail behind a fully transparent 1×1/128×1 image — Minto/izumi even
+    /// carry ONE stray opaque texel on a 1000² canvas) cannot cover the
+    /// body's seam overlap; "any opaque pixel" was fooled by exactly that
+    /// stray texel.
+    opaque_ratio: f32,
+    /// Whether painting this texture can change any pixel (any alpha > 0),
+    /// computed once at load alongside `opaque_ratio` — the old per-call
+    /// `paints_anything()` scan walked the WHOLE bitmap on every draw
+    /// call, a troll-sized body (128×40000) turning into megabytes of
+    /// scanning per visible LN per frame.
+    paints_any: bool,
+}
+
+/// 静态层构建键（P2-4 显式失效键 + 轨道平移）：影响
+/// [`StageRenderer::build_static_layer`] 输出的全部帧参数维度——canvas
+/// 尺寸、BG 亮度、stage 居中/皮肤布局、平移量。**新失效维度必须进这
+/// 里**（`static_layer_version` 是重建的派生物、只负责 GPU 重传判定）。
+/// The pan and brightness keys must be finite to avoid rebuilding every frame.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct StaticLayerKey {
+    w: u32,
+    h: u32,
+    bg_brightness: f32,
+    stage_centered: bool,
+    stage_pan_x: f32,
+}
+
+pub struct StageRenderer {
+    skin_dir: std::path::PathBuf,
+    layout: crate::skin::ManiaLayout,
+    keys: usize,
+    textures: std::collections::HashMap<ElementKind, Texture>,
+    /// Frame sequences (stable `-N` naming). An entry takes draw priority
+    /// over the same kind's static texture; the frame INDEX is picked by
+    /// the shared `skin::anim` module so CPU and GPU never drift.
+    anims: std::collections::HashMap<ElementKind, ElementAnim>,
+    /// Resident frame buffer for [`render_into`] — avoids a 3.7MB
+    /// allocation + clear per preview frame (the hot path).
+    frame: Option<Pixmap>,
+    /// Cached static stage layer (background/columns/lines/sides/hint):
+    /// rebuilt only when its KEY changes and blitted per frame.
+    static_layer: Option<Pixmap>,
+    /// 静态层构建键（P2-4 显式失效键 + 轨道平移）：canvas 尺寸 + BG 亮度
+    /// + stage 居中/皮肤布局 + 平移量——判别逻辑见 [`StaticLayerKey`]。
+    static_layer_key: StaticLayerKey,
+    /// 静态层重建版本号：每次构建 +1。GPU 侧据此判定重传。**担保边界**：
+    /// version 是重建的派生物不是独立失效源——新失效维度必须进
+    /// ensure_static_layer 的 key（version 只负责 GPU 重传判定）。
+    static_layer_version: u32,
+    /// Resident LN-body scratch, reused across holds and frames
+    /// (grow-only, cleared before each use).
+    scratch: Option<Pixmap>,
+    /// 谱面 BG（hub 域 L0：伪键 __bg__.png；None = 无 BG，静态层维持
+    /// 旧纯色填充）。解码一次，静态层重建时按亮度绘制。
+    bg_image: Option<Pixmap>,
+}
+
+/// One loaded frame sequence: decoded frames plus the element class's
+/// timing (lazer per-piece frame-length rules, see `skin::anim::AnimTiming`).
+struct ElementAnim {
+    frames: Vec<Texture>,
+    timing: crate::skin::anim::AnimTiming,
+}
+
+
+/// Decode image bytes into a premultiplied-RGBA8 [`Pixmap`]. `pub(crate)`:
+/// the GPU spike builds its upload textures from the same decode path.
+/// In the preview, decodes are cached by content and the native side may
+/// send a cache marker in place of the bytes (`content_cache`).
+pub(crate) fn decode_pixmap_bytes(bytes: &[u8]) -> Option<Pixmap> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use crate::content_cache::{self, preview};
+        if let Some(key) = content_cache::marker_key(bytes) {
+            let cached = preview::pixmap(key);
+            if cached.is_none() {
+                eprintln!("warning: cached image {key} is gone");
+            }
+            return cached;
+        }
+        let key = content_cache::key(bytes);
+        if let Some(cached) = preview::pixmap(&key) {
+            return Some(cached);
+        }
+        let pixmap = decode_pixmap_uncached(bytes)?;
+        preview::store_pixmap(key, pixmap.clone());
+        Some(pixmap)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    decode_pixmap_uncached(bytes)
+}
+
+fn decode_pixmap_uncached(bytes: &[u8]) -> Option<Pixmap> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let rgba = img.to_rgba8();
+    let (w, h) = (rgba.width(), rgba.height());
+    let mut pm = Pixmap::new(w, h)?;
+    // tiny-skia stores premultiplied RGBA8; convert in place.
+    let data = pm.data_mut();
+    for (dst, src) in data.chunks_exact_mut(4).zip(rgba.pixels()) {
+        let a = src[3] as u32;
+        dst[0] = ((src[0] as u32 * a) / 255) as u8;
+        dst[1] = ((src[1] as u32 * a) / 255) as u8;
+        dst[2] = ((src[2] as u32 * a) / 255) as u8;
+        dst[3] = a as u8;
+    }
+    Some(pm)
+}
+
+/// Probe + decode one element file, warning on a decode failure (same
+/// message for statics and animation frames).
+fn decode_element_bytes(
+    kind: &ElementKind,
+    name: &str,
+    probe: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Option<Pixmap> {
+    probe(name).and_then(|bytes| decode_pixmap_bytes(&bytes)).or_else(|| {
+        eprintln!(
+            "warning: element {:?} failed to decode ({}), using fallback colour",
+            kind, name
+        );
+        None
+    })
+}
+
+/// Element texture + its load-time metadata (fallback colour, @2x marker,
+/// opacity stats). One source of truth for statics and animation frames
+/// alike.
+fn build_texture(kind: &ElementKind, name: &str, pixmap: Option<Pixmap>) -> Texture {
+    let fallback = fallback_color(kind);
+    let is2x = name.to_lowercase().contains("@2x");
+    let opaque_ratio = pixmap.as_ref().map_or(1.0, |pm| {
+        let d = pm.data();
+        let n = d.len() / 4;
+        if n == 0 {
+            1.0
+        } else {
+            d.chunks_exact(4).filter(|px| px[3] > 10).count() as f32 / n as f32
+        }
+    });
+    // Same predicate as the old paints_anything(): ANY alpha > 0
+    // (not the >10 cutoff of opaque_ratio) — kept verbatim so the
+    // skip decision never flips on alpha 1..=10 pixels.
+    let paints_any = pixmap
+        .as_ref()
+        .map(|pm| pm.data().chunks_exact(4).any(|px| px[3] > 0))
+        .unwrap_or(true); // fallback colour block paints
+    Texture { pixmap, fallback, is2x, opaque_ratio, paints_any }
+}
+
+/// Blend modes for the light elements (mirror of `gpu::SpriteBlend`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LightBlend {
+    Additive,
+    Multiplicative,
+}
+
+/// Composite one light texture straight onto the frame with its blend mode.
+/// tiny-skia only speaks source-over, so this is a manual per-pixel pass,
+/// bilinear-sampled to match the GPU's linear sampler:
+/// • additive (premultiplied): `dst += src·α` — the glow sums;
+/// • multiplicative: `dst ×= src·α + (255 − srcα·α)` — transparent texels
+///   are a no-op, matching the GPU pass's (DstColor, OneMinusSrcAlpha).
+/// The frame stays fully opaque (alpha channel untouched).
+fn blend_light(
+    pm: &mut Pixmap,
+    src: &Pixmap,
+    dst_x: f32,
+    dst_y: f32,
+    dst_w: f32,
+    dst_h: f32,
+    mode: LightBlend,
+    alpha: f32,
+) {
+    if alpha <= 0.0 || dst_w < 0.5 || dst_h < 0.5 || src.width() == 0 || src.height() == 0 {
+        return;
+    }
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    let x0 = dst_x.max(0.0).floor() as i32;
+    let y0 = dst_y.max(0.0).floor() as i32;
+    let x1 = (dst_x + dst_w).min(cw as f32).ceil() as i32;
+    let y1 = (dst_y + dst_h).min(ch as f32).ceil() as i32;
+    let (sw, sh) = (src.width() as usize, src.height() as usize);
+    let s = src.data();
+    let d = pm.data_mut();
+    let sample = |xx: usize, yy: usize| {
+        let i = (yy * sw + xx) * 4;
+        [s[i] as f32, s[i + 1] as f32, s[i + 2] as f32, s[i + 3] as f32]
+    };
+    for py in y0..y1 {
+        let fy = ((py as f32 + 0.5 - dst_y) / dst_h * sh as f32 - 0.5).clamp(0.0, sh as f32 - 1.0);
+        let y_a = fy.floor() as usize;
+        let y_b = (fy.floor() + 1.0).min(sh as f32 - 1.0) as usize;
+        let ty = fy - fy.floor();
+        for px in x0..x1 {
+            let fx =
+                ((px as f32 + 0.5 - dst_x) / dst_w * sw as f32 - 0.5).clamp(0.0, sw as f32 - 1.0);
+            let x_a = fx.floor() as usize;
+            let x_b = (fx.floor() + 1.0).min(sw as f32 - 1.0) as usize;
+            let tx = fx - fx.floor();
+            let di = (py as usize * cw as usize + px as usize) * 4;
+            match mode {
+                LightBlend::Additive => {
+                    for ch in 0..3 {
+                        let top = sample(x_a, y_a)[ch] * (1.0 - tx) + sample(x_b, y_a)[ch] * tx;
+                        let bot = sample(x_a, y_b)[ch] * (1.0 - tx) + sample(x_b, y_b)[ch] * tx;
+                        let v = d[di + ch] as f32 + (top * (1.0 - ty) + bot * ty) * alpha;
+                        d[di + ch] = (v.round().min(255.0)) as u8;
+                    }
+                }
+                LightBlend::Multiplicative => {
+                    for ch in 0..3 {
+                        let sa = sample(x_a, y_a)[3] * (1.0 - tx) + sample(x_b, y_a)[3] * tx;
+                        let sb = sample(x_a, y_b)[3] * (1.0 - tx) + sample(x_b, y_b)[3] * tx;
+                        let sa = (sa * (1.0 - ty) + sb * ty) * alpha;
+                        let ca = sample(x_a, y_a)[ch] * (1.0 - tx) + sample(x_b, y_a)[ch] * tx;
+                        let cb = sample(x_a, y_b)[ch] * (1.0 - tx) + sample(x_b, y_b)[ch] * tx;
+                        let c = (ca * (1.0 - ty) + cb * ty) * alpha;
+                        let f = c + (255.0 - sa);
+                        let v = d[di + ch] as f32 * f / 255.0;
+                        d[di + ch] = (v.round().min(255.0)) as u8;
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl StageRenderer {
+    /// Decode every element the skin provides; remember a fallback colour
+    /// for the rest (fallback layer 2 — never fails to render). Element
+    /// bytes come from a probe over the found file NAMES (relative to the
+    /// skin root) — the native host reads the filesystem, the wasm preview
+    /// reads its byte map.
+    pub fn new(skin: &LoadedSkin) -> StageRenderer {
+        let skin_dir = skin.skin_dir.clone();
+        let probe = |name: &str| std::fs::read(skin_dir.join(name)).ok();
+        StageRenderer::with_probe(skin, &probe)
+    }
+
+    pub fn with_probe(skin: &LoadedSkin, probe: &dyn Fn(&str) -> Option<Vec<u8>>) -> StageRenderer {
+        // Decode frame sequences first; their file names are then skipped
+        // in the static walk below (an animated kind has no static entry —
+        // otherwise the HashMap insert would leave only the last frame).
+        let mut anims: std::collections::HashMap<ElementKind, ElementAnim> =
+            std::collections::HashMap::new();
+        let mut frame_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (kind, frames) in &skin.anims {
+            if frames.is_empty() {
+                continue;
+            }
+            let count = frames.len();
+            let timing =
+                crate::skin::anim::timing_for(kind, count, &skin.layout);
+            let decoded: Vec<Texture> = frames
+                .iter()
+                .map(|name| {
+                    let name = name.to_string_lossy().to_string();
+                    frame_names.insert(name.clone());
+                    let pixmap = decode_element_bytes(kind, &name, probe);
+                    build_texture(kind, &name, pixmap)
+                })
+                .collect();
+            anims.insert(kind.clone(), ElementAnim { frames: decoded, timing });
+        }
+
+        let mut textures = std::collections::HashMap::new();
+        for (kind, name) in &skin.found {
+            let name = name.to_string_lossy().to_string();
+            if frame_names.contains(&name) {
+                continue;
+            }
+            let pixmap = decode_element_bytes(kind, &name, probe);
+            textures.insert(kind.clone(), build_texture(kind, &name, pixmap));
+        }
+        // 谱面 BG（hub 域 L0：伪键 __bg__.png；None = 无 BG）。
+        let bg_image = probe("__bg__.png").and_then(|bytes| decode_pixmap_bytes(&bytes));
+        StageRenderer {
+            skin_dir: skin.skin_dir.clone(),
+            layout: skin.layout.clone(),
+            keys: skin.layout.keys,
+            textures,
+            anims,
+            bg_image,
+            frame: None,
+            static_layer: None,
+            static_layer_key: StaticLayerKey {
+                w: 0,
+                h: 0,
+                bg_brightness: 0.0,
+                stage_centered: false,
+                stage_pan_x: 0.0,
+            },
+            static_layer_version: 0,
+            scratch: None,
+        }
+    }
+
+    /// Hit position in skin units (window-math input for the frame's
+    /// visible-row range, see `judge::NoteData::visible_end_row`).
+    pub fn hit_position(&self) -> f32 {
+        self.layout.hit_position as f32
+    }
+
+    /// GPU spike: the cached static stage layer, built for `p` if its KEY
+    /// changed (see [`StaticLayerKey`] — [`Self::ensure_static_layer`]).
+    /// Fully opaque and canvas-sized; the GPU path uploads it as one
+    /// texture instead of blitting. Read-only access to the same cache:
+    /// [`Self::cached_static_layer`].
+    pub fn static_layer_rgba(&mut self, p: &FrameParams) -> &[u8] {
+        self.ensure_static_layer(p);
+        self.static_layer
+            .as_ref()
+            .map(|l| l.data())
+            .unwrap_or(&[])
+    }
+
+    /// 静态层统一失效判定 + 惰性重建（P2-4）：键 = canvas 尺寸 + BG 亮度
+    /// + stage 布局/平移（[`StaticLayerKey`]）；任何重建递增版本号供 GPU
+    /// 侧重传判定。
+    fn ensure_static_layer(&mut self, p: &FrameParams) {
+        debug_assert!(p.stage_pan_x.is_finite(), "static-layer pan key must be finite");
+        let brightness = normalize_bg_brightness(f64::from(p.bg_brightness));
+        let key = StaticLayerKey {
+            w: p.canvas_w,
+            h: p.canvas_h,
+            bg_brightness: brightness,
+            stage_centered: p.stage_centered,
+            stage_pan_x: p.stage_pan_x,
+        };
+        let stale = self.static_layer.as_ref().map_or(true, |l| {
+            l.width() != p.canvas_w
+                || l.height() != p.canvas_h
+                || self.static_layer_key != key
+        });
+        if stale {
+            self.static_layer = Some(self.build_static_layer(p, brightness));
+            self.static_layer_key = key;
+            self.static_layer_version = self.static_layer_version.wrapping_add(1);
+        }
+    }
+
+    /// GPU spike: the already-built static layer, if any (`framePrepareGpu`
+    /// ensures it exists before `gpuDraw` reads it — no `&mut` needed at
+    /// submit time). Fourth item = rebuild VERSION: the GPU pipeline uses
+    /// it as the re-upload key（P2-4——曾经只对尺寸，BG 亮度重建不会重传）.
+    pub fn cached_static_layer(&self) -> Option<(&[u8], u32, u32, u32)> {
+        self.static_layer
+            .as_ref()
+            .map(|l| (l.data(), l.width(), l.height(), self.static_layer_version))
+    }
+
+    /// Row-visit upper bound used by `draw`'s break condition, as units:
+    /// hit + canvas_h/scale + 2*PLAYFIELD_H. The canvas term collapses
+    /// (canvas_h/scale == PLAYFIELD_H), so this is a per-skin constant.
+    pub fn horizon_units(&self) -> f32 {
+        self.layout.hit_position as f32 + 3.0 * PLAYFIELD_H
+    }
+
+    fn texture(&self, kind: &ElementKind) -> Option<&Texture> {
+        self.textures.get(kind)
+    }
+
+    /// Frame-aware lookup: an animated kind picks its frame by elapsed
+    /// time via the shared `skin::anim::frame_index` (the GPU draw list
+    /// calls the same function — never drift); static kinds fall through
+    /// to the plain texture map.
+    fn texture_anim(&self, kind: &ElementKind, elapsed_ms: f32) -> Option<&Texture> {
+        if let Some(anim) = self.anims.get(kind) {
+            let idx = crate::skin::anim::frame_index(anim.frames.len(), anim.timing, elapsed_ms);
+            return anim.frames.get(idx);
+        }
+        self.textures.get(kind)
+    }
+
+    /// Render one frame into a fresh Pixmap (native CLI/tests).
+    pub fn render(
+        &mut self,
+        notes: &NoteData,
+        hidden: &HashSet<(usize, usize)>,
+        held: &HashSet<(usize, usize)>,
+        reheld: &HashSet<(usize, usize)>,
+        dropped: &HashSet<(usize, usize)>,
+        missed: &HashSet<(usize, usize)>,
+        p: &FrameParams,
+    ) -> Pixmap {
+        let mut pm = Pixmap::new(p.canvas_w, p.canvas_h).unwrap();
+        self.draw(&mut pm, notes, hidden, held, reheld, dropped, missed, p);
+        pm
+    }
+
+    /// Hot path: render into the resident frame buffer and write the
+    /// transport format (12-byte header magic/w/h + opaque RGBA8) into
+    /// `out`. Reuses both buffers across frames; `out` is fully rewritten
+    /// each call. The frame is FULLY opaque (opaque base fill, everything
+    /// composited over it) and source-over onto an opaque destination
+    /// keeps a=255 exactly — premultiplied therefore equals straight, so
+    /// the old per-frame unpremultiply scan (3.7MB) was a provable no-op
+    /// and is skipped. Re-wire it only if semi-transparent frames ever
+    /// appear.
+    pub fn render_into(
+        &mut self,
+        notes: &NoteData,
+        hidden: &HashSet<(usize, usize)>,
+        held: &HashSet<(usize, usize)>,
+        reheld: &HashSet<(usize, usize)>,
+        dropped: &HashSet<(usize, usize)>,
+        missed: &HashSet<(usize, usize)>,
+        p: &FrameParams,
+        out: &mut Vec<u8>,
+    ) {
+        let mut pm = self.frame.take().unwrap_or_else(|| {
+            Pixmap::new(p.canvas_w, p.canvas_h)
+                .expect("frame buffer allocation")
+        });
+        debug_assert_eq!(pm.width(), p.canvas_w);
+        debug_assert_eq!(pm.height(), p.canvas_h);
+        self.draw(&mut pm, notes, hidden, held, reheld, dropped, missed, p);
+        self.frame = Some(pm);
+        let pm = self.frame.as_ref().unwrap();
+        out.clear();
+        out.reserve(12 + pm.data().len());
+        out.extend_from_slice(&0x4F524657u32.to_le_bytes());
+        out.extend_from_slice(&pm.width().to_le_bytes());
+        out.extend_from_slice(&pm.height().to_le_bytes());
+        out.extend_from_slice(pm.data());
+    }
+
+    /// The never-varying stage furniture, rastered once into its own layer:
+    /// canvas background, per-column floor (opaque black base + `Colour{n}`)
+    /// and separator lines, stage side pieces, judgement hint.
+    fn build_static_layer(&self, p: &FrameParams, brightness: f32) -> Pixmap {
+        let mut pm = Pixmap::new(p.canvas_w, p.canvas_h).expect("static layer allocation");
+        // BG 底绘（hub 域 L0）：cover-fit 铺满 + 亮度 alpha（stable 玩家
+        // "背景暗化"滑条语义：黑底上 alpha 合成 ≈ 亮度乘法）；无 BG 走旧
+        // 纯色填充。轨道列底（不透明黑/Colour{n}）盖住台内——台外透出与
+        // stable 一致。
+        match &self.bg_image {
+            Some(bg) => {
+                pm.fill(Color::from_rgba8(0, 0, 0, 255));
+                let bw = bg.width() as f32;
+                let bh = bg.height() as f32;
+                let cover = (p.canvas_w as f32 / bw).max(p.canvas_h as f32 / bh);
+                let w = bw * cover;
+                let h = bh * cover;
+                let mut paint = PixmapPaint::default();
+                paint.opacity = brightness;
+                paint.quality = FilterQuality::Bilinear;
+                let dx = ((p.canvas_w as f32 - w) / 2.0).round();
+                let dy = ((p.canvas_h as f32 - h) / 2.0).round();
+                pm.draw_pixmap(
+                    0,
+                    0,
+                    bg.as_ref(),
+                    &paint,
+                    Transform::from_translate(dx, dy).pre_scale(cover, cover),
+                    None,
+                );
+            }
+            None => pm.fill(Color::from_rgba8(10, 10, 12, 255)),
+        }
+
+        let scale = p.canvas_h as f32 / PLAYFIELD_H;
+        // The playfield (640 units wide) is centred horizontally in the
+        // canvas — stable puts the whole playfield mid-screen.
+        let origin_x = (p.canvas_w as f32 - PLAYFIELD_W * scale) / 2.0;
+        let widths = self.layout.widths();
+        let spacings = self.layout.spacings();
+        let total_w: f32 = widths.iter().sum::<f32>()
+            + spacings.iter().sum::<f32>();
+
+        // Stage origin X in osu units (skin screen-space ColumnStart /
+        // centred+pan — see stage_origin_x).
+        let stage_x = stage_origin_x(
+            p.stage_centered,
+            p.stage_pan_x,
+            p.canvas_w,
+            p.canvas_h,
+            total_w,
+            self.layout.column_start as f32,
+        );
+        // Column background (per-column `Colour{n}`, default black) + column
+        // lines (`ColourColumnLine`, default white). stable floors every
+        // column with OPAQUE black before `Colour{n}`: skins whose colour
+        // alpha is 0 (星見雅 `Colour1: 0,0,0,0`) net out to the pure-black
+        // playfield that their opaque-black LN margins rely on to "hide
+        // black" (docs/dev/pitfalls §5) — painting the colour alone let the
+        // canvas colour bleed through.
+        let mut col_x_px = Vec::with_capacity(self.keys);
+        {
+            let black_floor = Paint {
+                shader: tiny_skia::Shader::SolidColor(Color::from_rgba8(0, 0, 0, 255)),
+                ..Paint::default()
+            };
+            let mut x_units = stage_x;
+            for (i, w) in widths.iter().enumerate() {
+                col_x_px.push(origin_x + x_units * scale);
+                let rect = tiny_skia::Rect::from_xywh(
+                    origin_x + x_units * scale,
+                    0.0,
+                    *w as f32 * scale,
+                    p.canvas_h as f32,
+                )
+                .unwrap();
+                pm.fill_rect(rect, &black_floor, Transform::identity(), None);
+                let c = self.layout.column_colours.get(i).copied().unwrap_or([0, 0, 0, 255]);
+                let col_bg = Paint {
+                    shader: tiny_skia::Shader::SolidColor(Color::from_rgba8(c[0], c[1], c[2], c[3])),
+                    ..Paint::default()
+                };
+                pm.fill_rect(rect, &col_bg, Transform::identity(), None);
+                x_units += *w as f32;
+                if i < spacings.len() {
+                    x_units += spacings[i] as f32;
+                }
+            }
+            // Column separator lines (ColourColumnLine default white, 2 units).
+            let line_w = self
+                .layout
+                .column_line_width
+                .first()
+                .copied()
+                .unwrap_or(2.0)
+                .max(0.0);
+            if line_w > 0.0 {
+                let lc = self.layout.column_line_colour;
+                let line = Paint {
+                    shader: tiny_skia::Shader::SolidColor(Color::from_rgba8(lc[0], lc[1], lc[2], lc[3])),
+                    ..Paint::default()
+                };
+                let px_w = (line_w * scale).max(1.0);
+                let mut edges: Vec<f32> = Vec::with_capacity(self.keys + 1);
+                let mut ex = stage_x;
+                for (i, w) in widths.iter().enumerate() {
+                    edges.push(ex);
+                    ex += *w as f32;
+                    if i < spacings.len() {
+                        ex += spacings[i] as f32;
+                    }
+                }
+                edges.push(ex);
+                for e in edges {
+                    let rect = tiny_skia::Rect::from_xywh(
+                        origin_x + e * scale - px_w / 2.0,
+                        0.0,
+                        px_w,
+                        p.canvas_h as f32,
+                    )
+                    .unwrap();
+                    pm.fill_rect(rect, &line, Transform::identity(), None);
+                }
+            }
+        }
+
+        let hit_y = self.layout.hit_position as f32 * scale;
+        let stage_px_x = origin_x + stage_x * scale;
+        let stage_px_w = total_w * scale;
+        // Stage side pieces: fit the canvas height, width follows aspect.
+        // Stage side images live in stable's 768px-tall screen space: the
+        // width keeps the texture's own pixels (converted to osu units by
+        // 480/768), the height is stretched to the playfield height (lazer
+        // LegacyStageBackground: Scale = (1, DrawHeight/Height), whose
+        // space is 768 tall). For panels designed ~768 tall (HK7205A's
+        // 800×770 art) this is visually aspect-preserving; FTR.LK's 8×768
+        // sliver stays a sliver.
+        if let Some(t) = self.texture(&ElementKind::StageLeft) {
+            if let Some(src) = &t.pixmap {
+                let div = if t.is2x { 2.0 } else { 1.0 };
+                let w = src.width() as f32 * scale / div * (PLAYFIELD_H / 768.0);
+                // Right edge flush with the stage's left edge — stable shows
+                // no gap between the side art and the columns.
+                draw_texture_scaled(&mut pm, t, stage_px_x - w, 0.0, w, p.canvas_h as f32);
+            }
+        }
+        if let Some(t) = self.texture(&ElementKind::StageRight) {
+            if let Some(src) = &t.pixmap {
+                let div = if t.is2x { 2.0 } else { 1.0 };
+                let w = src.width() as f32 * scale / div * (PLAYFIELD_H / 768.0);
+                draw_texture_scaled(&mut pm, t, stage_px_x + stage_px_w, 0.0, w, p.canvas_h as f32);
+            }
+        }
+        // Judgement line (stage hint): stage-wide, aspect preserved,
+        // TEXTURE CENTRE on the hit position.
+        if let Some(t) = self.texture(&ElementKind::StageHint) {
+            // stable stretches the hint across the stage width and keeps
+            // the texture at its own size vertically ("原封不动" — no Y
+            // scaling; strip thickness / column width ≈ 14/75 for FTR.LK).
+            // Anchor: wiki — "The judgement line is drawn in the centre of
+            // the image"; lazer LegacyHitTarget Origin=CentreLeft on the
+            // HitPosition line. Pixel-verified on R_Skin's glow art
+            // (content bottom ≠ texture centre — the old "content bottom"
+            // rule was an FTR.LK false positive and overlit/gobbled the
+            // line depending on the art's bottom padding).
+            let h = match (&t.pixmap, t.is2x) {
+                (Some(src), false) => src.height() as f32 * scale,
+                (Some(src), true) => src.height() as f32 * scale / 2.0,
+                (None, _) => 6.0 * scale,
+            };
+            draw_texture_scaled(&mut pm, t, stage_px_x, hit_y - h / 2.0, stage_px_w, h);
+        }
+
+        pm
+    }
+
+    fn draw(
+        &mut self,
+        pm: &mut Pixmap,
+        notes: &NoteData,
+        hidden: &HashSet<(usize, usize)>,
+        held: &HashSet<(usize, usize)>,
+        reheld: &HashSet<(usize, usize)>,
+        dropped: &HashSet<(usize, usize)>,
+        missed: &HashSet<(usize, usize)>,
+        p: &FrameParams,
+    ) {
+        // Static stage layer (background + columns + lines + side pieces +
+        // hint): rebuilt only when its KEY changes (see ensure_static_layer),
+        // blitted per frame.
+        self.ensure_static_layer(p);
+        if let Some(layer) = self.static_layer.as_ref() {
+            // The static layer is fully opaque and canvas-sized: a plain
+            // byte copy equals the identity-translate source-over blit
+            // exactly (src a=255 ⇒ dst = src, no rounding) at memcpy speed
+            // instead of tiny-skia's per-pixel composite — measured 3.7ms
+            // vs ~0.3ms per frame at 1280×720, the single largest fixed
+            // cost of a preview frame.
+            debug_assert_eq!((layer.width(), layer.height()), (pm.width(), pm.height()));
+            if layer.width() == pm.width() && layer.height() == pm.height() {
+                pm.data_mut().copy_from_slice(layer.data());
+            } else {
+                let paint = PixmapPaint::default();
+                pm.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), None);
+            }
+        }
+
+        let scale = p.canvas_h as f32 / PLAYFIELD_H;
+        let origin_x = (p.canvas_w as f32 - PLAYFIELD_W * scale) / 2.0;
+        let widths = self.layout.widths();
+        let spacings = self.layout.spacings();
+        let total_w: f32 = widths.iter().sum::<f32>()
+            + spacings.iter().sum::<f32>();
+        let stage_x = stage_origin_x(
+            p.stage_centered,
+            p.stage_pan_x,
+            p.canvas_w,
+            p.canvas_h,
+            total_w,
+            self.layout.column_start as f32,
+        );
+        // Column x positions (px) for the note/receptor walkers.
+        let mut col_x_px = Vec::with_capacity(self.keys);
+        {
+            let mut x_units = stage_x;
+            for (i, w) in widths.iter().enumerate() {
+                col_x_px.push(origin_x + x_units * scale);
+                x_units += *w as f32;
+                if i < spacings.len() {
+                    x_units += spacings[i] as f32;
+                }
+            }
+        }
+
+        // --- stage light (pressed column glow) -----------------------------
+        // Geometry per lazer LegacyColumnBackground: width = the column,
+        // height = the texture's own (1x px / 1.6 units), BOTTOM edge on
+        // LightPosition (top-measured like HitPosition) — NOT the full
+        // canvas. Press: instant full bright; release: 250ms fade + vertical
+        // squash toward the bottom edge (lazer's hardcoded 250ms; its own
+        // TODO suspects stable uses 40000/BPM — flagged for实机对照).
+        // Missing art draws nothing (multiplicative fallback would darken
+        // the column; stable falls back to default-skin art we don't ship).
+        if let Some(tex) = self.texture_anim(&ElementKind::StageLight, p.now_ms) {
+            if tex.paints_any {
+                if let Some(src) = tex.pixmap.as_ref() {
+                    let tex_h_1x = src.height() as f32 / if tex.is2x { 2.0 } else { 1.0 };
+                    let full_h = tex_h_1x / 1.6 * scale;
+                    let bottom = self.layout.light_position as f32 * scale;
+                    for (k, &x) in col_x_px.iter().enumerate() {
+                        let (alpha, squash) = if (p.pressed >> k) & 1 == 1 {
+                            (1.0, 1.0)
+                        } else {
+                            match p.light_fx.since_key_release_ms.get(k).copied() {
+                                Some(t) if t < 250.0 => (1.0 - t / 250.0, 1.0 - t / 250.0),
+                                _ => continue,
+                            }
+                        };
+                        let h = full_h * squash;
+                        if h >= 0.5 {
+                            blend_light(
+                                pm,
+                                src,
+                                x,
+                                bottom - h,
+                                widths[k] as f32 * scale,
+                                h,
+                                LightBlend::Multiplicative,
+                                alpha,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- receptors (KeysUnderNotes: 1 → under the notes) -------------
+        if self.layout.keys_under_notes {
+            self.draw_receptors(pm, &col_x_px, scale, p);
+        }
+
+        // --- barlines (measure lines) ------------------------------------
+        // Under everything dynamic (stable draws them into the playfield
+        // below notes/receptors): full stage width, pure ColourBarline
+        // rects scrolling with the notes. Height: wiki default 1.2 — the
+        // one size key consumed WITHOUT the stable ×1.6 (lazer stores it
+        // raw in the 768-unit stage) → /1.6 in our 480-unit space.
+        // Centre-anchored on the note-scroll formula; like notes, lines
+        // past the judgement line keep falling off the canvas bottom.
+        let bl_h = (self.layout.barline_height / 1.6 * scale).max(1.0);
+        let lc = self.layout.barline_colour;
+        let hit_u = self.layout.hit_position as f32;
+        let sp = p.scroll_px_per_ms;
+        // SV: distance-domain window + position (ΔD in normalized units,
+        // ×sp = px).
+        let now_f = p.now_ms as f64;
+        let first_bl = notes.barlines.partition_point(|&t| {
+            notes.scroll.dist_between(now_f, t) * (sp as f64)
+                < hit_u as f64 - p.canvas_h as f64 / scale as f64 - bl_h as f64
+        });
+        let stage_l = col_x_px[0];
+        let stage_r = col_x_px[col_x_px.len() - 1] + widths[widths.len() - 1] as f32 * scale;
+        for &t in &notes.barlines[first_bl..] {
+            let cy = (hit_u - notes.scroll.dist_between(now_f, t) as f32 * sp) * scale;
+            if cy < -bl_h {
+                break;
+            }
+            fill_block(pm, stage_l, cy - bl_h / 2.0, stage_r - stage_l, bl_h, lc);
+        }
+
+        // --- notes -------------------------------------------------------
+        // Column x positions (px) were computed in the background walk.
+
+        let speed = p.scroll_px_per_ms;
+        let first_visible = notes.first_visible_row(p.now_ms, speed, self.layout.hit_position as f32);
+        // Upper bound: past this row time the head is more than a full
+        // screen above the canvas top — its draws (and everything later,
+        // rows being time-sorted) would be rejected off-screen. 2x
+        // playfield of margin absorbs any cap aspect.
+        let horizon_units = self.layout.hit_position as f32
+            + p.canvas_h as f32 / scale
+            + 2.0 * PLAYFIELD_H;
+        // SV: rows are placed by scroll DISTANCE (normalized ΔD × speed =
+        // 480-units); a uniform chart's map is a single constant segment,
+        // making ΔD == Δt — the old linear model.
+        let units_per_norm = speed;
+        let now_f = p.now_ms as f64;
+        let dist_row = |t: f32| notes.scroll.dist_between(now_f, t as f64) as f32;
+        for (ri, row) in notes.rows.iter().enumerate().skip(first_visible) {
+            if dist_row(row.time) * units_per_norm > horizon_units {
+                break;
+            }
+            for (k, cell) in row.cells.iter().enumerate() {
+                let is_hold_head = *cell == NoteCell::HoldHead;
+                if *cell == NoteCell::Nothing || *cell == NoteCell::HoldTail {
+                    continue;
+                }
+                let is_hidden = hidden.contains(&(ri, k));
+                // A hidden tap is skipped on hit. LN heads are NOT (yet):
+                // the head sprite lives from its hit until the hold ENDS —
+                // pinned at the line while cleanly held, falling freely
+                // before its time. Once the hold is over (tail finished →
+                // vanishes entirely; released/re-grabbed → head stays gone)
+                // the branches below decide; nothing scrolls out finished.
+                if is_hidden && !is_hold_head {
+                    continue;
+                }
+                let col_w = widths[k] as f32 * scale;
+                let col_x = col_x_px[k];
+                // §18 miss 灰化：caps 按（未命中且过各自晚窗的）视觉 miss
+                // 集合；LN body/tail 还看断连（dropped，stable hold break
+                // 同灰）与尾件 formal miss。重抓 latched 头由后续闸门隐藏，
+                // 灰分支不会画到它。
+                let dropped_note = dropped.contains(&(ri, k));
+                let head_missed = missed.contains(&(ri, k));
+                let tail_missed = notes.tail_row[ri][k] >= 0
+                    && missed.contains(&(notes.tail_row[ri][k] as usize, k));
+                let body_gray = dropped_note || head_missed || tail_missed;
+
+                // Head Y. Notes FALL: a future note sits ABOVE the line
+                // (smaller y); ANCHOR = the cap's BOTTOM edge (the hit
+                // moment is when the bottom touches the judgement line).
+                // Free fall is the single source of truth for every LN
+                // state: a cleanly-held head clamps at the line (an early
+                // press keeps falling to it and freezes there, a late
+                // press snaps back up to it — min() does both); a dropped
+                // or re-grabbed head never clamps and keeps falling past
+                // the line (stable keeps that free-fall position — lazer's
+                // sticky `DroppedHoldAfter`, user-verified).
+                let head_free_units = self.layout.hit_position as f32
+                    - dist_row(row.time) * units_per_norm;
+                let holding = held.contains(&(ri, k));
+                let reheld_note = reheld.contains(&(ri, k));
+                // A released hold's head sprite is gone for good (caught
+                // once, then dropped — user-verified stable: a released
+                // short LN reads as "hit then vanished", not a falling
+                // head); body and tail keep free-falling. Same never-return
+                // rule as the re-grabbed head; a PLAIN missed head stays
+                // visible (that fall IS stable's miss look).
+                // Releasing WITHIN the tail window (ReleaseAccepted) and
+                // overholding finish the hold without changing its look:
+                // stable keeps the head pinned at the line and the body
+                // shrinking until the tail reaches the line, where the
+                // whole LN vanishes (user-verified: releasing ~100ms
+                // early reads IDENTICAL to holding; the release itself is
+                // invisible). Same clamp as holding, gated on "head was
+                // hit + tail still above the line + no never-return latch"
+                // -- past the line the vanish branch below takes over.
+                let settle_pending = is_hold_head
+                    && is_hidden
+                    && !reheld_note
+                    && !dropped_note
+                    && notes
+                        .tail_time(ri, k)
+                        .map_or(false, |t| t > p.now_ms);
+                let head_y_units = if holding || settle_pending {
+                    head_free_units.min(self.layout.hit_position as f32)
+                } else {
+                    head_free_units
+                };
+                let head_y = head_y_units * scale;
+                if is_hold_head {
+                    // Body spans head → tail (drawn even when the head is
+                    // hidden, as long as the hold is being held).
+                    if let Some(tail_t) = notes.tail_time(ri, k) {
+                        // COMPLETED hold: the head was hit (hidden) and the
+                        // tail has reached the line with no latching state
+                        // (held/regrabbed/dropped) keeping the sprite up —
+                        // stable makes the whole LN vanish the moment its
+                        // tail finishes (user-verified on a full-combo
+                        // vibro roll: holds read as "hit then GONE";
+                        // without this they kept scrolling out and every
+                        // short hold looked like a miss). A released hold
+                        // latches `dropped` and its remnant keeps falling;
+                        // a missed head never entered `hidden` and falls
+                        // visibly — both stay on the fall path.
+                        if is_hidden && !holding && !reheld_note && !dropped_note && tail_t <= p.now_ms {
+                            continue;
+                        }
+                        let mut tail_y_units = self.layout.hit_position as f32
+                            - dist_row(tail_t) * units_per_norm;
+                        // Overhold: while the key stays down past the tail
+                        // time, stable eats the LN at the judgement line —
+                        // body shrinks onto the line and the tail cap STOPS
+                        // there, never falling to the stage bottom (lazer
+                        // PR #9909 "As per stable"; ppy/osu#8754). Without
+                        // the clamp the tail cap scrolls past the line and
+                        // pokes out under the receptor on skins with
+                        // visible tail art (Miyabi — user-reported).
+                        // Re-held/deep-dropped tails have no completion
+                        // standing and keep free-falling (deliberate).
+                        if holding {
+                            tail_y_units = tail_y_units.min(self.layout.hit_position as f32);
+                        }
+                        let tail_y = tail_y_units * scale;
+                        // Take the resident scratch out of self up front:
+                        // the texture lookups below borrow self immutably
+                        // and must not overlap the &mut scratch — it goes
+                        // back after the last texture use.
+                        let mut scratch = self.scratch.take();
+                        // Cap heights as actually drawn (bottom-anchored,
+                        // column-wide, own aspect; undecodable → square
+                        // fallback block; a missing tail texture draws no
+                        // cap at all). Animated caps pick their frame at
+                        // the chart time (continuous loop).
+                        let head_tex = self
+                            .texture_anim(&ElementKind::NoteHead { column: k }, p.now_ms)
+                            .or_else(|| self.texture_anim(&ElementKind::Note { column: k }, p.now_ms));
+                        let head_cap_h = head_tex.map_or(col_w, |t| cap_height_px(t, col_w));
+                        let tail_tex = self
+                            .texture_anim(&ElementKind::NoteTail { column: k }, p.now_ms)
+                            .or_else(|| self.texture_anim(&ElementKind::NoteHead { column: k }, p.now_ms));
+                        let tail_cap_h = tail_tex.map_or(0.0, |t| cap_height_px(t, col_w));
+                        // Seam semantics (lazer DrawableHoldNote + interlude
+                        // Playfield.fs): the body reaches half a cap INTO
+                        // each cap's vertical midline (+1px against
+                        // anti-alias gaps); the caps drawn later cover the
+                        // overlap. Same expression held or falling (a held
+                        // head_y stays pinned at the HitPosition). The
+                        // reach-under only while the cap can actually COVER
+                        // it: a fully transparent or sub-pixel cap texture
+                        // (投皮 skins hide the tail behind a 1×1 / 128×1
+                        // transparent image) would leave the overlap band
+                        // exposed, showing the previous body tile's bottom
+                        // slice as a stray line/rectangle above the tail
+                        // anchor (FTR.LK / hyahya) — there the body stops
+                        // exactly at the anchor, as stable shows it.
+                        let tail_covers = tail_tex.map_or(false, |t| t.covers_seam(col_w));
+                        // A re-grabbed or released hold's head sprite is
+                        // gone, so it can not cover the body's reach-under
+                        // even if its texture would.
+                        let head_covers =
+                            !reheld_note && !dropped_note && head_tex.map_or(true, |t| t.covers_seam(col_w));
+                        let true_top = tail_y.min(head_y);
+                        let tail_up = if tail_covers { tail_cap_h / 2.0 + 1.0 } else { 0.0 };
+                        let head_up = if head_covers { head_cap_h / 2.0 - 1.0 } else { 0.0 };
+                        let body_top = tail_y - tail_up;
+                        let body_bottom = head_y - head_up;
+                        let clip_top = body_top.max(0.0);
+                        let clip_bottom = body_bottom.min(p.canvas_h as f32);
+                        if clip_bottom > clip_top {
+                            // Body frames play from the hold's head time and
+                            // only while the hold is down (lazer
+                            // LegacyBodyPiece: IsPlaying gated on IsHolding,
+                            // GotoFrame(0) on release) — anything else
+                            // freezes frame 0. settle_pending (accepted
+                            // early release) reads identical to holding in
+                            // stable, so its animation keeps playing.
+                            let body_playing = holding || reheld_note || settle_pending;
+                            let body_elapsed = if body_playing { p.now_ms - row.time } else { 0.0 };
+                            match self.texture_anim(&ElementKind::NoteBody { column: k }, body_elapsed)
+                            {
+                                Some(t) => draw_hold_body(
+                                    pm,
+                                    t,
+                                    col_x,
+                                    col_w,
+                                    clip_top,
+                                    clip_bottom,
+                                    true_top,
+                                    head_y,
+                                    self.layout.note_body_style,
+                                    &mut scratch,
+                                    body_gray,
+                                ),
+                                None => {
+                                    let fb = if body_gray { gray_rgba([120, 60, 200, 255]) } else { [120, 60, 200, 255] };
+                                    fill_block(pm, col_x, clip_top, col_w, clip_bottom - clip_top, fb)
+                                }
+                            }
+                            // Tail cap on the tail time; stable draws the
+                            // sprite whenever it's on screen (tiny-skia
+                            // clips) — gating on the head's position hid
+                            // falling tails while the head was still below
+                            // the canvas bottom. Flip = v2.5+ engine
+                            // default, key-gated and version-gated.
+                            if let Some(t) = tail_tex {
+                                if self.layout.note_tail_flipped {
+                                    draw_note_cap_vflip_maybe_gray(
+                                        pm, t, col_x, tail_y, col_w, body_gray,
+                                    );
+                                } else {
+                                    draw_note_cap_maybe_gray(
+                                        pm, t, col_x, tail_y, col_w, body_gray,
+                                    );
+                                }
+                            }
+                        }
+                        self.scratch = scratch;
+                    }
+                    // Head cap: visible while the head is alive — pinned at
+                    // the line while cleanly held, falling with the body
+                    // before its time. Gone for good once the hold was
+                    // released or re-grabbed (dropped_note / reheld_note;
+                    // stable-verified, see the dropped_note comment above).
+                    if !reheld_note && !dropped_note {
+                        let img = self
+                            .texture_anim(&ElementKind::NoteHead { column: k }, p.now_ms)
+                            .or_else(|| self.texture_anim(&ElementKind::Note { column: k }, p.now_ms));
+                        let fallback = Texture {
+                            pixmap: None,
+                            fallback: [220, 90, 160, 255],
+                            is2x: false,
+                            opaque_ratio: 1.0,
+                            paints_any: true,
+                        };
+                        draw_note_cap_maybe_gray(pm, img.unwrap_or(&fallback), col_x, head_y, col_w, head_missed);
+                    }
+                } else {
+                    let img = self.texture_anim(&ElementKind::Note { column: k }, p.now_ms);
+                    let fallback = Texture {
+                        pixmap: None,
+                        fallback: [220, 90, 160, 255],
+                        is2x: false,
+                        opaque_ratio: 1.0,
+                        paints_any: true,
+                    };
+                    draw_note_cap_maybe_gray(pm, img.unwrap_or(&fallback), col_x, head_y, col_w, head_missed);
+                }
+            }
+        }
+
+        // --- receptors on top (default KeysUnderNotes: 0) ----------------
+        if !self.layout.keys_under_notes {
+            self.draw_receptors(pm, &col_x_px, scale, p);
+        }
+
+        // --- hit/hold lighting (lightingN / lightingL) --------------------
+        // Additive glows centred on the column × judgement-line point
+        // (lazer LegacyHitExplosion / LegacyBodyPiece). Size = texture's
+        // own 1x width through `ManiaLayout::light_draw_units` (FTR.LK-
+        // verified: the base is the texture, NOT the column). N: one-shot
+        // 80ms-in / 120ms-out over a 200ms window on the column's last
+        // real hit (judge::hit_elapsed clock). L: 80ms fade-in on the hold
+        // start edge, looping while held (held ∪ reheld — lazer's IsHolding
+        // survives a re-grab), 120ms fade-out on the release edge with the
+        // frame clock frozen there; re-trigger restarts both clocks
+        // (ClearTransforms + GotoFrame(0) parity). Same no-fallback rule
+        // as the stage light. Mirror of the GPU list block.
+        {
+            let hit_y_px = self.layout.hit_position as f32 * scale;
+            let mut holding = vec![false; self.keys];
+            for &(_, k) in held.iter().chain(reheld.iter()) {
+                if k < self.keys {
+                    holding[k] = true;
+                }
+            }
+            for (k, &x) in col_x_px.iter().enumerate() {
+                let col_w = widths[k] as f32 * scale;
+                let centre_x = x + col_w / 2.0;
+                if let Some(&elapsed) = p.hit_elapsed_ms.get(k) {
+                    if elapsed < 200.0 {
+                        if let Some(tex) = self.texture_anim(&ElementKind::LightingN, elapsed) {
+                            if tex.paints_any {
+                                if let Some(src) = tex.pixmap.as_ref() {
+                                    let alpha = ((elapsed / 80.0).min(1.0)
+                                        * ((200.0 - elapsed) / 120.0).min(1.0))
+                                    .clamp(0.0, 1.0);
+                                    let tex_w_1x = src.width() as f32
+                                        / if tex.is2x { 2.0 } else { 1.0 };
+                                    let w = self.layout.light_draw_units(
+                                        tex_w_1x,
+                                        self.layout.lighting_n_width.get(k).copied().unwrap_or(0.0),
+                                        k,
+                                    ) * scale;
+                                    let h = if src.width() > 0 {
+                                        w * src.height() as f32 / src.width() as f32
+                                    } else {
+                                        w
+                                    };
+                                    blend_light(
+                                        pm,
+                                        src,
+                                        centre_x - w / 2.0,
+                                        hit_y_px - h / 2.0,
+                                        w,
+                                        h,
+                                        LightBlend::Additive,
+                                        alpha,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                // L: held → fade in on the start edge; released → fade out
+                // on the release edge (frame frozen at that instant).
+                let since_start =
+                    p.light_fx.since_hold_start_ms.get(k).copied().unwrap_or(f32::MAX);
+                let since_rel =
+                    p.light_fx.since_hold_release_ms.get(k).copied().unwrap_or(f32::MAX);
+                let (alpha, frame_elapsed) = if holding[k] && since_start.is_finite() {
+                    ((since_start / 80.0).min(1.0), since_start)
+                } else if !holding[k] && since_rel < 120.0 && since_start.is_finite() {
+                    (1.0 - since_rel / 120.0, (since_start - since_rel).max(0.0))
+                } else {
+                    continue;
+                };
+                if let Some(tex) = self.texture_anim(&ElementKind::LightingL, frame_elapsed) {
+                    if tex.paints_any {
+                        if let Some(src) = tex.pixmap.as_ref() {
+                            let tex_w_1x =
+                                src.width() as f32 / if tex.is2x { 2.0 } else { 1.0 };
+                            let w = self.layout.light_draw_units(
+                                tex_w_1x,
+                                self.layout.lighting_l_width.get(k).copied().unwrap_or(0.0),
+                                k,
+                            ) * scale;
+                            let h = if src.width() > 0 {
+                                w * src.height() as f32 / src.width() as f32
+                            } else {
+                                w
+                            };
+                            blend_light(
+                                pm,
+                                src,
+                                centre_x - w / 2.0,
+                                hit_y_px - h / 2.0,
+                                w,
+                                h,
+                                LightBlend::Additive,
+                                alpha,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Receptor walk (content stretched into a column-width square,
+    /// texture BOTTOM at the playfield bottom 480u). Call order against the
+    /// note walk is the skin's call: wiki `KeysUnderNotes` — "Should the
+    /// keys be covered by notes when passing them?" (default 0).
+    fn draw_receptors(&self, pm: &mut Pixmap, col_x_px: &[f32], scale: f32, p: &FrameParams) {
+        let widths = self.layout.widths();
+        for k in 0..self.keys {
+            let col_w = widths[k] as f32 * scale;
+            let col_x = col_x_px[k];
+            let pressed = (p.pressed >> k) & 1 == 1;
+            let kind = if pressed {
+                ElementKind::KeyDown { column: k }
+            } else {
+                ElementKind::Key { column: k }
+            };
+            // Receptor frames loop on the chart clock (same rule as notes;
+            // neither stable nor lazer restart the key animation on press).
+            let img = self.texture_anim(&kind, p.now_ms);
+            // Receptor placement (lazer LegacyKeyArea — the stable-faithful
+            // MIT reference; its decoder cites stable's SkinMania.cs): the
+            // texture rect's BOTTOM sits on the playfield bottom (480u, NOT
+            // the hit position), the texture renders at NATIVE texel scale
+            // vertically (1 texel(1x) = 1/1.6 playfield units — the ini
+            // 480-baseline world ×1.6 = the 768-unit stage; scale/1.6
+            // converts), width stretches to the column. NO content-span
+            // stretching: skins pad receptor textures deliberately and the
+            // padding hangs past the stage bottom, landing the visible ring
+            // just above the judgement line (bottom padding FTR 37u /
+            // Miyabi 26.5u / Diamond 40u → rings at ≈685/695/682px@720,
+            // 1–5 units above the line). The old column-square stretch
+            // floated Diamond most of a column too high (user-reported).
+            let disp_h = match img.and_then(|t| t.pixmap.as_ref()) {
+                Some(src) => {
+                    let div = if img.unwrap().is2x { 2.0 } else { 1.0 };
+                    src.height() as f32 / div * (scale / 1.6)
+                }
+                None => col_w, // fallback block: square
+            };
+            let bottom_screen = PLAYFIELD_H * scale;
+            match img {
+                Some(t) => {
+                    draw_texture_scaled(
+                        pm,
+                        t,
+                        col_x,
+                        bottom_screen - disp_h,
+                        col_w,
+                        disp_h,
+                    );
+                }
+                None => fill_block(
+                    pm,
+                    col_x,
+                    bottom_screen - disp_h,
+                    col_w,
+                    disp_h,
+                    if pressed { [80, 160, 255, 255] } else { [40, 40, 48, 255] },
+                ),
+            }
+        }
+    }
+}
+
+/// Convert premultiplied RGBA → straight alpha in place. KEPT FOR
+/// REFERENCE, currently unused: preview frames are fully opaque (opaque
+/// base fill + over-compositing keeps a=255), where premultiplied already
+/// equals straight. Re-wire into [`StageRenderer::render_into`] only if
+/// semi-transparent frames ever appear.
+#[allow(dead_code)]
+fn unpremultiply_into(buf: &mut [u8]) {
+    let pixels = &mut buf[12..];
+    let mut it = pixels.chunks_exact_mut(16);
+    for group in it.by_ref() {
+        let ok = group.chunks_exact(4).all(|px| px[3] == 255 || px[3] == 0);
+        if ok {
+            continue;
+        }
+        for px in group.chunks_exact_mut(4) {
+            fix_px(px);
+        }
+    }
+    for px in it.into_remainder().chunks_exact_mut(4) {
+        fix_px(px);
+    }
+}
+
+#[allow(dead_code)]
+fn fix_px(px: &mut [u8]) {
+    let a = px[3] as u32;
+    if a == 255 || a == 0 {
+        return;
+    }
+    for c in &mut px[..3] {
+        *c = (((*c as u32) * 255 + a / 2) / a) as u8;
+    }
+}
+
+/// Draw a note/tail cap: width = column width, aspect preserved from the
+/// texture, with its BOTTOM edge at `bottom_y` — the hit anchor. The hit
+/// moment is when a falling note's bottom touches the judgement line, so
+/// the cap occupies [bottom_y − h, bottom_y] and a note at the line sits
+/// ON the strip (never below it). Fallback block uses aspect 1.0.
+/// §18 miss 灰化常数：lazer FadeColour(Colour4.DarkGray)（"matches
+/// stable"，PR#37008）——DarkGray = (169,169,169)，premultiplied RGB 乘 k。
+const MISS_GRAY: f32 = 169.0 / 255.0;
+
+fn gray_rgba(c: [u8; 4]) -> [u8; 4] {
+    [
+        (c[0] as f32 * MISS_GRAY) as u8,
+        (c[1] as f32 * MISS_GRAY) as u8,
+        (c[2] as f32 * MISS_GRAY) as u8,
+        c[3],
+    ]
+}
+
+fn tint_gray_texture(t: &mut Texture) {
+    if let Some(pm) = t.pixmap.as_mut() {
+        for px in pm.data_mut().chunks_exact_mut(4) {
+            px[0] = (px[0] as f32 * MISS_GRAY) as u8;
+            px[1] = (px[1] as f32 * MISS_GRAY) as u8;
+            px[2] = (px[2] as f32 * MISS_GRAY) as u8;
+        }
+    }
+    t.fallback = gray_rgba(t.fallback);
+}
+
+/// cap 绘制 + 可选 miss 灰化（按需克隆贴图——屏幕内 miss 数有限，克隆
+/// 成本可忽略；tiny-skia draw_pixmap 无 tint，预乘空间 RGB×k 即颜色乘）。
+fn draw_note_cap_maybe_gray(pm: &mut Pixmap, tex: &Texture, x: f32, bottom_y: f32, w: f32, gray: bool) {
+    if !gray {
+        draw_note_cap(pm, tex, x, bottom_y, w);
+        return;
+    }
+    let mut g = tex.clone();
+    tint_gray_texture(&mut g);
+    draw_note_cap(pm, &g, x, bottom_y, w);
+}
+
+fn draw_note_cap_vflip_maybe_gray(pm: &mut Pixmap, tex: &Texture, x: f32, bottom_y: f32, w: f32, gray: bool) {
+    if !gray {
+        draw_note_cap_vflip(pm, tex, x, bottom_y, w);
+        return;
+    }
+    let mut g = tex.clone();
+    tint_gray_texture(&mut g);
+    draw_note_cap_vflip(pm, &g, x, bottom_y, w);
+}
+
+fn draw_note_cap(pm: &mut Pixmap, tex: &Texture, x: f32, bottom_y: f32, w: f32) {
+    let aspect = match &tex.pixmap {
+        Some(src) => src.height() as f32 / src.width() as f32,
+        None => 1.0,
+    };
+    draw_texture_fit_width(pm, tex, x, bottom_y - w * aspect, w, aspect);
+}
+
+/// Height a cap draws at for column width `w`: width-fit with the texture's
+/// own aspect; the undecoded fallback block is square.
+fn cap_height_px(tex: &Texture, w: f32) -> f32 {
+    match &tex.pixmap {
+        Some(src) => w * src.height() as f32 / src.width() as f32,
+        None => w,
+    }
+}
+
+impl Texture {
+    /// Whether a cap drawn from this texture can cover the body's seam
+    /// overlap: decoded content with NEGLIGIBLE-coverage-proof opacity AND
+    /// a real (≥2px) drawn height. 投皮 skins hide the tail behind a fully
+    /// transparent 1×1 / 128×1 image (or a big canvas with a single stray
+    /// texel — the "any opaque pixel" test was fooled by exactly that), so
+    /// the judgement is a COVERAGE RATIO: ≥ 0.25 counts as covering,
+    /// calibrated on the available real skins (星見雅 `_LNC` ≈ 0.8, the
+    /// troll tails ≈ 0). Sparse-outline caps below it would lose the
+    /// ±1px reach-under — a 1px seam risk traded against a 50px troll
+    /// band; recalibrate if such a skin shows up (docs/dev/pitfalls §4/§5).
+    fn covers_seam(&self, w: f32) -> bool {
+        match &self.pixmap {
+            Some(src) => {
+                self.opaque_ratio >= 0.25
+                    && w * src.height() as f32 / src.width() as f32 >= 2.0
+            }
+            None => true, // fallback colour block: opaque by construction
+        }
+    }
+
+    /// Whether painting this texture can change any pixel: an undecoded
+    /// texture paints its opaque fallback block, but a decoded fully
+    /// transparent one (投皮 tails) is a no-op — the whole draw call can be
+    /// skipped. Predicated once at load (`paints_any`, predicate verbatim:
+    /// any alpha > 0) — the old per-call scan walked the whole bitmap on
+    /// EVERY draw call.
+    fn paints_anything(&self) -> bool {
+        self.paints_any
+    }
+}
+
+/// Draw a LN tail cap flipped VERTICALLY — stable v2.5+ flips the tail
+/// sprite top-to-bottom by default (osu! wiki: the element is "flipped",
+/// never "rotated"; `NoteFlipWhenUpsideDownT=0` disables it). Same footprint
+/// as [`draw_note_cap`] ([bottom_y − h, bottom_y]), X preserved: 星見雅's
+/// asymmetric tail art (left margin 10 / right 12 texel) pixel-verified
+/// flush against the body rails only under a pure Y mirror — a 180°
+/// rotation shifts it ≈1.7px and breaks the seam (docs/dev/pitfalls §5). The
+/// flip happens at draw time: the Texture may be shared with NoteHead
+/// through the fallback chain and must never be mutated.
+fn draw_note_cap_vflip(pm: &mut Pixmap, tex: &Texture, x: f32, bottom_y: f32, w: f32) {
+    let h = cap_height_px(tex, w);
+    let Some(src) = &tex.pixmap else {
+        fill_block(pm, x, bottom_y - h, w, h, tex.fallback);
+        return;
+    };
+    if !tex.paints_anything() {
+        return;
+    }
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let paint = PixmapPaint::default();
+    // Translate to the footprint's bottom-left corner, positive X scale +
+    // NEGATIVE Y scale: source top row lands at bottom_y, left stays left.
+    pm.draw_pixmap(
+        0,
+        0,
+        src.as_ref(),
+        &paint,
+        Transform::from_translate(x, bottom_y).pre_scale(
+            w / src.width() as f32,
+            -h / src.height() as f32,
+        ),
+        None,
+    );
+}
+
+/// Draw with width = `target_w`, height from the texture's own aspect,
+/// top edge at `y`. Returns the drawn height.
+fn draw_texture_fit_width(
+    pm: &mut Pixmap,
+    t: &Texture,
+    x: f32,
+    y: f32,
+    target_w: f32,
+    fallback_aspect: f32,
+) -> f32 {
+    let Some(src) = &t.pixmap else {
+        let h = target_w * fallback_aspect;
+        fill_block(pm, x, y, target_w, h, t.fallback);
+        return h;
+    };
+    if !t.paints_anything() {
+        return 0.0;
+    }
+    if target_w <= 0.0 {
+        return 0.0;
+    }
+    let h = target_w * src.height() as f32 / src.width() as f32;
+    let paint = PixmapPaint::default();
+    pm.draw_pixmap(
+        0,
+        0,
+        src.as_ref(),
+        &paint,
+        Transform::from_translate(x, y).pre_scale(target_w / src.width() as f32, h / src.height() as f32),
+        None,
+    );
+    h
+}
+
+/// Long-note body between the on-screen span `clip_top`..`clip_bottom`,
+/// following stable's `NoteBodyStyle` skin.ini setting (skin version ≥ 2.5;
+/// semantics per the osu! forum topic 445966 and lazer issue #35502):
+/// 0 = stretch the whole texture over the body, 1 (default) = tile from
+/// NoteT to NoteH, 2 = tile from NoteH to NoteT. Tiles keep the texture's
+/// own aspect: one tile is `w` wide and `w·img_h/img_w` tall.
+///
+/// Troll skins ("投皮") exploit mode 1: the body texture is huge (e.g.
+/// 128×40000) with the tail visual painted at its very top, so one tile
+/// towers over the whole playfield and only the top slice is ever visible —
+/// the visual tail is shorter than the real hold (docs/dev/pitfalls §4).
+///
+/// Tile PHASE anchors to the UNCLIPPED ends (stable draws the body as one
+/// rigid sprite, origin TopCentre = tail side): mode 1 lays tile 0's top at
+/// `phase_tail` = min(tail_y, head_y), mode 2 pins the LAST tile's bottom
+/// at `phase_head` = head_y. Viewport clipping must never re-anchor the
+/// phase: while a long LN's tail is still above the screen top the pattern
+/// keeps scrolling from the off-screen tail position (the "卷纸" scroll) —
+/// clamping to the clip edge would re-root the pattern there and the
+/// visual tail would jump once the tail enters the screen. With the head
+/// held at the hit line, mode 1 keeps flowing down and is clipped at the
+/// body end while mode 2 freezes at the line.
+#[allow(clippy::too_many_arguments)]
+fn draw_hold_body(
+    pm: &mut Pixmap,
+    t: &Texture,
+    x: f32,
+    w: f32,
+    clip_top: f32,
+    clip_bottom: f32,
+    phase_tail: f32,
+    phase_head: f32,
+    style: i32,
+    scratch: &mut Option<Pixmap>,
+    gray: bool,
+) {
+    if clip_bottom <= clip_top || w <= 0.0 {
+        return;
+    }
+    // A fully transparent body texture (投皮 hiding tails) paints nothing —
+    // skip the scratch and tiling entirely.
+    if t.opaque_ratio <= 0.0 {
+        return;
+    }
+    let Some(src) = t.pixmap.as_ref() else {
+        fill_block(pm, x, clip_top, w, clip_bottom - clip_top, t.fallback);
+        return;
+    };
+    let tile_h = w * src.height() as f32 / src.width() as f32;
+    if tile_h <= 0.0 {
+        return;
+    }
+    // Tiles are rastered into a body-sized scratch pixmap so a tile taller
+    // than the body clips at `bottom` (stable clips the body sprite to the
+    // hold's extent) instead of spilling past the head cap / receptors.
+    let scratch_h = clip_bottom - clip_top;
+    let want_w = (w.ceil() as u32).max(1);
+    let want_h = (scratch_h.ceil() as u32).max(1);
+    // Reuse the resident scratch across holds and frames (grow-only);
+    // clear before use instead of trusting the tile loops' coverage.
+    if scratch
+        .as_ref()
+        .map_or(true, |s| s.width() < want_w || s.height() < want_h)
+    {
+        *scratch = Pixmap::new(want_w, want_h);
+    }
+    let Some(mut sub) = scratch.take() else {
+        return;
+    };
+    sub.data_mut().fill(0);
+    match style {
+        0 => draw_texture_scaled(&mut sub, t, 0.0, 0.0, w, scratch_h),
+        1 => {
+            // Tile 0's top at the (unclipped) tail end; step back up first
+            // so the cap-overlap sliver above the anchor stays tiled.
+            let mut y = phase_tail - clip_top;
+            while y > 0.0 {
+                y -= tile_h;
+            }
+            while y < scratch_h {
+                draw_texture_scaled(&mut sub, t, 0.0, y, w, tile_h);
+                y += tile_h;
+            }
+        }
+        _ => {
+            // Last tile's bottom edge at the (unclipped) head end; tiles
+            // past the scratch edge are clipped, keeping the anchor intact.
+            let mut lower = phase_head - clip_top;
+            while lower > 0.0 {
+                draw_texture_scaled(&mut sub, t, 0.0, lower - tile_h, w, tile_h);
+                lower -= tile_h;
+            }
+        }
+    }
+    let paint = PixmapPaint::default();
+    // Blit ONLY this hold's rows: the pooled scratch may be taller (a
+    // previous longer body grew it), and a troll tile (tile_h >> the pool)
+    // paints the WHOLE pool while rastering — rows past scratch_h would
+    // smear this body far below its head.
+    let visible_h = (scratch_h.ceil() as u32).min(sub.height());
+    if gray {
+        // §18：body 全体 DarkGray 乘（premultiplied RGB×k，α 不动）。
+        let n = (visible_h as usize) * sub.width() as usize * 4;
+        for px in sub.data_mut()[..n].chunks_exact_mut(4) {
+            px[0] = (px[0] as f32 * MISS_GRAY) as u8;
+            px[1] = (px[1] as f32 * MISS_GRAY) as u8;
+            px[2] = (px[2] as f32 * MISS_GRAY) as u8;
+        }
+    }
+    let Some(sub_ref) = tiny_skia::PixmapRef::from_bytes(sub.data(), sub.width(), visible_h)
+    else {
+        return;
+    };
+    pm.draw_pixmap(
+        0,
+        0,
+        sub_ref,
+        &paint,
+        Transform::from_translate(x, clip_top),
+        None,
+    );
+    *scratch = Some(sub);
+}
+
+fn draw_texture_scaled(
+    pm: &mut Pixmap,
+    t: &Texture,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+) {
+    let Some(src) = &t.pixmap else {
+        fill_block(pm, x, y, w, h, t.fallback);
+        return;
+    };
+    if !t.paints_anything() {
+        return;
+    }
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let sx = w / src.width() as f32;
+    let sy = h / src.height() as f32;
+    let paint = PixmapPaint::default();
+    pm.draw_pixmap(
+        0,
+        0,
+        src.as_ref(),
+        &paint,
+        Transform::from_translate(x, y).pre_scale(sx, sy),
+        None,
+    );
+}
+
+fn fill_block(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, rgba: [u8; 4]) {
+    let x = x.max(0.0);
+    let y = y.max(0.0);
+    let w = w.min(pm.width() as f32 - x);
+    let h = h.min(pm.height() as f32 - y);
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let rect = tiny_skia::Rect::from_xywh(x, y, w, h).unwrap();
+    let paint = Paint {
+        shader: tiny_skia::Shader::SolidColor(Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3])),
+        ..Paint::default()
+    };
+    pm.fill_rect(rect, &paint, Transform::identity(), None);
+}
+
+/// Flat fallback colour per element kind. `pub(crate)`: the GPU spike's
+/// texture metadata uses the same mapping. **逐变体显式臂**（无 `_ =>` 通配
+/// ——新增 ElementKind 时此处在编译期报漏，重构 P2-1）。
+pub(crate) fn fallback_color(kind: &ElementKind) -> [u8; 4] {
+    match kind {
+        ElementKind::Note { .. } => [220, 90, 160, 255],
+        ElementKind::NoteHead { .. } => [220, 90, 160, 255],
+        ElementKind::NoteBody { .. } => [120, 60, 200, 255],
+        ElementKind::NoteTail { .. } => [90, 200, 220, 255],
+        ElementKind::Key { .. } => [40, 40, 48, 255],
+        ElementKind::KeyDown { .. } => [80, 160, 255, 255],
+        ElementKind::StageHint => [255, 255, 255, 120],
+        ElementKind::StageLeft
+        | ElementKind::StageRight
+        | ElementKind::StageBottom
+        | ElementKind::WarningArrow
+        | ElementKind::StageLight
+        | ElementKind::LightingN
+        | ElementKind::LightingL
+        | ElementKind::Hit0
+        | ElementKind::Hit50
+        | ElementKind::Hit100
+        | ElementKind::Hit200
+        | ElementKind::Hit300
+        | ElementKind::Hit300g
+        | ElementKind::ScoreDigit { .. }
+        | ElementKind::ScoreComma
+        | ElementKind::ScoreDot
+        | ElementKind::ScorePercent
+        | ElementKind::ScoreX
+        | ElementKind::ComboDigit { .. }
+        | ElementKind::ScorebarBg
+        | ElementKind::ScorebarColour
+        | ElementKind::RankingPanel
+        | ElementKind::RankingTitle
+        | ElementKind::RankingGraph
+        | ElementKind::RankingHit { .. }
+        | ElementKind::RankingMaxCombo
+        | ElementKind::RankingAccuracy
+        | ElementKind::RankingPerfect
+        | ElementKind::RankingBackgroundOverlay
+        | ElementKind::RankingGrade { .. }
+        | ElementKind::RankingRetry
+        | ElementKind::RankingReplay
+        | ElementKind::RankingBack
+        | ElementKind::SongselectTop
+        | ElementKind::SongselectBottom
+        | ElementKind::MenuButtonBackground
+        | ElementKind::SelectionNorecords
+        | ElementKind::SelectionMode
+        | ElementKind::SelectionMods
+        | ElementKind::SelectionRandom
+        | ElementKind::SelectionOptions
+        | ElementKind::Star
+        | ElementKind::ModeManiaSmall
+        | ElementKind::ModeMania
+        | ElementKind::Countdown(_)
+        | ElementKind::PlaySkip
+        | ElementKind::ScoreEntryGlyph(_)
+        | ElementKind::ScoreboardExplosion(_)
+        | ElementKind::EditorRateArrow
+        | ElementKind::ModIcon(_)
+        | ElementKind::SelectionTab
+        | ElementKind::Cursor
+        | ElementKind::MenuBack
+        | ElementKind::RankingGradeSmall { .. } => [30, 30, 34, 255],
+    }
+}
+
+impl NoteData {
+    /// Tail time for the hold whose head sits at row `ri`, column `k`.
+    /// Tail time via the precomputed head→tail index (O(1); the old linear
+    /// scan made dense-LN charts O(rows²) per rendered frame).
+    pub fn tail_time(&self, ri: usize, k: usize) -> Option<f32> {
+        let tail_ri = *self.tail_row.get(ri)?.get(k)?;
+        if tail_ri < 0 {
+            return None;
+        }
+        Some(self.rows[tail_ri as usize].time)
+    }
+
+    /// Index of the first row whose notes can still be on screen at
+    /// `now_ms` (rows are time-sorted → binary search). Everything earlier
+    /// has already fallen past the canvas bottom.
+    pub fn first_visible_row(&self, now_ms: f32, speed: f32, hit_position: f32) -> usize {
+        // TIME-domain window (SV/reverse-safe): the fastest segment reaches
+        // a given distance in the least time, so scaling the lookback by
+        // the model's peak velocity is conservative for every segment.
+        // Reverse-scroll segments (negative velocity — give's intro rewind,
+        // negative-BPM red lines) have no forward-time bound at all and are
+        // included from their start. A uniform chart (peak 1) reduces to
+        // the old linear bound.
+        let peak = self.scroll.peak_velocity() as f32 * speed; // units/ms
+        let lookback_ms = if peak > 0.0 {
+            hit_position / peak + self.max_hold_ms + 500.0
+        } else {
+            f32::INFINITY
+        };
+        let mut bound = now_ms - lookback_ms;
+        if let Some(t) = self.scroll.reverse_start_time() {
+            bound = bound.min(t as f32);
+        }
+        self.rows.partition_point(|row| row.time < bound)
+    }
+
+    /// Index past the last row the renderer visits — the mirror of
+    /// [`Self::first_visible_row`]: rows past the horizon can no longer be
+    /// on screen. TIME-domain bound: the SLOWEST forward segment is the
+    /// last to reach the horizon distance, so scaling by the smallest
+    /// positive velocity is conservative; zero-speed stops never leave the
+    /// screen and are included to the end. Restricting the per-frame
+    /// state-set collection to first_visible..here is semantics-preserving
+    /// (the renderer never queries state sets outside this range) and turns
+    /// it from O(all rows) into O(visible rows).
+    pub fn visible_end_row(&self, now_ms: f32, speed: f32, horizon_units: f32) -> usize {
+        let vmin = self.scroll.min_positive_velocity() as f32 * speed; // units/ms
+        let bound = if vmin > 0.0 && vmin.is_finite() {
+            now_ms + horizon_units / vmin
+        } else {
+            f32::INFINITY
+        };
+        self.rows.partition_point(|row| row.time <= bound)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 轨道 origin 三态（批次二 stage_origin_x）：居中 / 居中+平移 /
+    /// 皮肤屏幕空间折回（平移在皮肤模式下被忽略——皮肤位置是权威）。
+    #[test]
+    fn stage_origin_x_centres_pans_and_follows_skin() {
+        // 4K fixture 几何 @1280×720：scale 1.5、origin_x 160。
+        // 居中：total 240 → (640−240)/2 = 200。
+        assert_eq!(stage_origin_x(true, 0.0, 1280, 720, 240.0, 136.0), 200.0);
+        assert_eq!(stage_origin_x(true, 64.0, 1280, 720, 240.0, 136.0), 264.0);
+        assert_eq!(stage_origin_x(true, -64.0, 1280, 720, 240.0, 136.0), 136.0);
+        // 皮肤模式：ColumnStart 是 stable 屏幕空间坐标（16:9 → 854 宽、
+        // playfield 是其中央 640 带），折回 playfield = 减 origin_x/scale
+        // = 106.667；pan 不参与。
+        let skin = stage_origin_x(false, 64.0, 1280, 720, 240.0, 137.0);
+        assert!(
+            (skin - (137.0 - 160.0 / 1.5)).abs() < 1e-4,
+            "skin fold: {skin}"
+        );
+        // FTR.LK 4K 实景值（实机标定 2026-10-10）：277 = 854 空间居中；
+        // @1920×1080 折回 170.333 → 渲染像素 277×2.25 = 623.25（= stable
+        // 同窗口像素）。
+        let ftr = stage_origin_x(false, 0.0, 1920, 1080, 300.0, 277.0);
+        assert!((ftr - 170.333_33).abs() < 1e-2, "FTR.LK fold: {ftr}");
+    }
+
+    /// 对拍 v6 通配时代的 fallback_color 映射：七类特例色 + 其余全暗灰。
+    #[test]
+    fn fallback_color_matches_pre_refactor_mapping() {
+        for k in crate::skin::all_kinds() {
+            let expect = match &k {
+                crate::skin::ElementKind::Note { .. } | crate::skin::ElementKind::NoteHead { .. } => {
+                    [220, 90, 160, 255]
+                }
+                crate::skin::ElementKind::NoteBody { .. } => [120, 60, 200, 255],
+                crate::skin::ElementKind::NoteTail { .. } => [90, 200, 220, 255],
+                crate::skin::ElementKind::Key { .. } => [40, 40, 48, 255],
+                crate::skin::ElementKind::KeyDown { .. } => [80, 160, 255, 255],
+                crate::skin::ElementKind::StageHint => [255, 255, 255, 120],
+                _ => [30, 30, 34, 255],
+            };
+            assert_eq!(fallback_color(&k), expect, "{k:?}");
+        }
+    }
+}

@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: http://asset.localhost file:; media-src 'self' asset: http://asset.localhost; connect-src 'self' ipc: http://ipc.localhost asset: http://asset.localhost;">
+  <style>html,body{background:#1a1418;}</style>
+  <title>mania回放渲染器 · Mania Replay Renderer</title>
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/layout-v2.css">
+  <link rel="stylesheet" href="css/components-v2.css">
+  <link rel="stylesheet" href="css/recent.css">
+  <link rel="stylesheet" href="css/motion.css">
+</head>
+<body>
+  <main id="app" class="app-v2">
+    <!-- Full-bleed stage: the twin canvases (CPU 2d / GPU wgpu) letterbox
+         here via object-fit; exactly one is visible at a time. -->
+    <section id="stage" class="stage">
+      <canvas id="preview-canvas" class="stage-canvas" width="1920" height="1080" hidden></canvas>
+      <!-- GPU spike (D11): the CPU canvas owns a 2d context that cannot be
+           replaced — the GPU pipeline draws to this twin canvas in the same
+           layout slot. -->
+      <canvas id="preview-canvas-gpu" class="stage-canvas" width="1920" height="1080" tabindex="-1" hidden></canvas>
+      <!-- 分批加载缓冲门（v6）：进入未加载家族的段时，BG 高斯模糊 + 提示
+           盖住画布，家族热更新完成后由 loop.js 揭幕。 -->
+      <div id="buffer-overlay" class="buffer-overlay">
+        <div class="buffer-overlay-bg"></div>
+        <div class="buffer-overlay-hint" data-i18n="buffer.hint">正在缓冲…</div>
+      </div>
+      <!-- Empty state: dark backdrop with faint triangles and a dashed drop card
+           holding only icons (drop here; pick a replay). The layer lets drops
+           through; only the button and the recent list take clicks. -->
+      <div id="drop-hint" class="drop-hint">
+        <svg class="drop-hint-bg" viewBox="0 0 1000 600" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          <polygon points="60,130 150,130 105,52" />
+          <polygon points="210,520 330,520 270,416" />
+          <polygon points="400,90 470,90 435,30" />
+          <polygon points="760,70 880,70 820,-34" />
+          <polygon points="930,330 1010,330 970,260" />
+          <polygon points="700,560 800,560 750,474" />
+          <polygon points="30,360 100,360 65,300" />
+          <polygon points="560,40 600,40 580,6" />
+          <polygon points="880,540 940,540 910,488" />
+          <polygon points="330,300 380,300 355,257" />
+        </svg>
+        <!-- Start screen: drop card on the left, recent replays on the right
+             (features/recent; also reopened over a session as an overlay). -->
+        <div class="start-screen">
+        <!-- Drop card (whole card is the pick button): upload icon, headline,
+             supported formats between two accent rules; faint mania lane
+             lines behind. features/drop wires the click. -->
+        <button id="open-replay-btn" type="button" class="drop-hint-card">
+          <span class="drop-hint-lanes" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+          <span class="drop-hint-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+          </span>
+          <span class="drop-hint-title" data-i18n="drop.title">选择回放文件，或拖到这里</span>
+          <span class="drop-hint-formats"><span class="drop-hint-rule"></span><span data-i18n="drop.formats">.osr / .osu / .osz / .osk / .zip</span><span class="drop-hint-rule"></span></span>
+        </button>
+        <!-- Recent replays (features/recent): grouped by beatmap, newest
+             first, song-select style sheared cards; source filter tabs. -->
+        <section id="recent-panel" class="recent-panel" aria-labelledby="recent-title">
+          <div class="recent-head">
+            <span id="recent-title" class="recent-title" data-i18n="recent.title">最近的回放</span>
+            <div id="recent-tabs" class="recent-tabs" role="tablist">
+              <button type="button" class="recent-tab is-current" data-filter="all" role="tab" aria-selected="true" data-i18n="recent.filter.all">全部</button>
+              <button type="button" class="recent-tab" data-filter="stable" role="tab" aria-selected="false" data-i18n="recent.filter.stable">stable</button>
+              <button type="button" class="recent-tab" data-filter="lazer" role="tab" aria-selected="false" data-i18n="recent.filter.lazer">lazer</button>
+            </div>
+            <button id="recent-close" type="button" class="icon-btn recent-close" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+          </div>
+          <!-- Search (features/recent): title / artist / difficulty /
+               mapper / player, filtered by the backend over every replay. -->
+          <div class="recent-search">
+            <svg class="recent-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="recent-search" class="recent-search-input" type="text" autocomplete="off" spellcheck="false">
+            <span id="recent-search-count" class="recent-search-count" aria-live="polite"></span>
+            <button id="recent-search-clear" type="button" class="icon-btn recent-search-clear" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+          </div>
+          <div id="recent-notes" class="recent-notes"></div>
+          <div id="recent-list" class="recent-list"></div>
+        </section>
+        </div>
+      </div>
+      <!-- Loading card (core/loading.js): staged progress while a session
+           opens; holds the progress text the old status strip showed. -->
+      <div id="load-card" class="load-card" role="progressbar" aria-labelledby="load-title" aria-describedby="load-detail" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden>
+        <div id="load-title" class="load-title"></div>
+        <div class="load-bar"><div id="load-bar-fill" class="load-bar-fill"></div></div>
+        <div id="load-detail" class="load-detail"></div>
+      </div>
+      <div class="stage-hud">
+        <div id="perf-hud" class="perf-hud" hidden></div>
+      </div>
+    </section>
+
+    <!-- Beatmap info (docs/dev/frontend-redesign-spec.md §2): top-left sheared
+         panel, read-only; revealed by its hot zone (features/chrome). -->
+    <section id="info-wedge" class="info-wedge" aria-labelledby="info-title">
+      <div class="info-wedge-card">
+        <div class="info-wedge-body">
+          <div id="info-source" class="info-wedge-source"></div>
+          <div id="info-title" class="info-wedge-title"></div>
+          <div id="info-artist" class="info-wedge-artist"></div>
+          <div class="info-wedge-diff">
+            <span id="meta-keys" class="keys-pill"></span>
+            <span id="info-version" class="info-wedge-version"></span>
+            <span id="meta-bpm" class="info-wedge-bpm"></span>
+          </div>
+        </div>
+      </div>
+      <div id="mod-tags" class="mod-tags"></div>
+    </section>
+
+    <!-- Replay panel (plan §2): the settings tweaked while watching; revealed
+         from the right edge, pinnable. -->
+    <aside id="replay-panel" class="replay-panel" aria-labelledby="replay-panel-title">
+      <div class="replay-panel-head">
+        <span id="replay-panel-title" data-i18n="panel.title">回放</span>
+        <button id="panel-pin" type="button" class="icon-btn" aria-pressed="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 4.5l-4 4L7 10l-1.5 1.5 7 7L14 17l1.5-4 4-4"/><path d="M9 15l-4.5 4.5"/><path d="M14.5 4L20 9.5"/></svg>
+        </button>
+      </div>
+      <div class="panel-field">
+        <div class="rate-head">
+          <label id="scroll-label" for="scroll-slider" data-i18n="meta.scroll">流速</label>
+          <input id="scroll-value" class="rate-value scroll-value-input" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-labelledby="scroll-label" value="28">
+        </div>
+        <input type="range" id="scroll-slider" class="dock-slider rate-slider" min="1" max="40" step="1" value="28">
+        <button id="scroll-reset" type="button" class="link-btn" data-i18n="scroll.reset" disabled>恢复默认流速</button>
+      </div>
+      <div class="panel-field">
+        <div class="rate-head">
+          <label for="bg-dim-slider" data-i18n="background.dim">背景暗化</label>
+          <span id="bg-dim-value" class="rate-value" aria-hidden="true">100%</span>
+        </div>
+        <input type="range" id="bg-dim-slider" class="dock-slider rate-slider" min="0" max="100" step="1" value="100">
+      </div>
+      <!-- Skin shortcut: shows the top skin; click opens Settings → 皮肤
+           (features/skins). The stack itself is edited only there. -->
+      <div class="panel-row">
+        <span data-i18n="meta.skin">皮肤</span>
+        <button id="skin-quick" type="button" class="panel-select skin-quick-btn"><span id="skin-quick-name" class="skin-quick-name"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg></button>
+      </div>
+      <!-- 计分模式（批次四 F3）：换规则重判——wasm 侧重建判定层+hub，
+           判定图/combo/血条/结算全链跟随。 -->
+      <div class="panel-row">
+        <span data-i18n="scoremode.title">计分模式</span>
+        <div class="score-mode-group" id="score-mode-group" role="radiogroup" aria-label="计分模式">
+          <button type="button" class="score-mode-btn" data-mode="v1">V1</button>
+          <button type="button" class="score-mode-btn" data-mode="v2">V2</button>
+          <button type="button" class="score-mode-btn" data-mode="lazer">V3</button>
+        </div>
+      </div>
+      <label class="panel-row" for="score-meter">
+        <span data-i18n="meter.title">判定条</span>
+        <select id="score-meter" class="qs-select panel-select">
+          <option value="error" data-i18n="meter.error">UR 条</option>
+          <option value="colour" data-i18n="meter.colour">判定色条</option>
+          <option value="off" data-i18n="meter.off">关闭</option>
+        </select>
+      </label>
+      <label class="panel-row" for="progress-bar">
+        <span data-i18n="progress.title">进度条</span>
+        <select id="progress-bar" class="qs-select panel-select">
+          <option value="pie" data-i18n="progress.pie">饼状</option>
+          <option value="topright" data-i18n="progress.topright">右上横条</option>
+          <option value="bottomright" data-i18n="progress.bottomright">右下横条</option>
+          <option value="bottom" data-i18n="progress.bottom">底部横条</option>
+        </select>
+      </label>
+    </aside>
+
+    <!-- Playback dock (plan §2): full-width bottom bar — the three-segment
+         timeline on top, transport / time / volume / loop / ⚙ / export
+         below. Revealed by the bottom band (features/chrome); transport
+         controls disable without a session. Titles are refreshed from i18n
+         by features/player + timeline. -->
+    <div id="dock" class="dock">
+      <!-- 三段阶段条 (spec §8.2): 选曲 | 谱面弹性 | 结算。播放头绑定谱面段；
+           拖入结算段切结算屏、拖入选曲段卸载回选曲屏（⑦接线）。
+           段 title 由 features/timeline 随语言刷新。 -->
+      <div id="stagebar" class="stagebar">
+        <div class="stagebar-seg stagebar-seg--select" data-seg="select"></div>
+        <div class="stagebar-seg stagebar-seg--chart" data-seg="chart"></div>
+        <div class="stagebar-seg stagebar-seg--results" data-seg="results"></div>
+        <div id="stagebar-fill" class="stagebar-fill"></div>
+        <div id="stagebar-head" class="stagebar-head"></div>
+      </div>
+      <div class="dock-row">
+        <button id="seek-back-btn" class="dock-btn" title="后退 5 秒">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 19 2 12 11 5"/><polygon points="22 19 13 12 22 5"/></svg>
+        </button>
+        <button id="play-btn" class="dock-btn dock-btn--primary" title="播放">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+        </button>
+        <button id="seek-fwd-btn" class="dock-btn" title="前进 5 秒">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 19 22 12 13 5"/><polygon points="2 19 11 12 2 5"/></svg>
+        </button>
+        <span id="time-label" class="time-label">0:00 / 0:00</span>
+        <button id="mute-btn" class="dock-btn" title="静音">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+        </button>
+        <input type="range" id="volume" class="dock-slider dock-volume" min="0" max="100" value="100" title="音量">
+        <button id="loop-btn" class="dock-btn" title="循环播放">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>
+        </button>
+        <span class="dock-spacer"></span>
+        <!-- Open another replay / chart / package (features/drop: same
+             routing as a drop). Title from i18n. -->
+        <button id="dock-open-btn" type="button" class="dock-btn" title="打开文件">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+        </button>
+        <!-- Recent replays over the open session (features/recent: shows the
+             start screen as an overlay). Title from i18n. -->
+        <button id="dock-recent-btn" type="button" class="dock-btn" title="回放列表">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+        </button>
+        <!-- ⚙ opens the settings panel (plan §3): the ONLY settings entry.
+             id kept: features/drawer wires it; pipeline G-key binding reads
+             #pipeline-btn inside the panel (core/loop.js). -->
+        <button id="drawer-toggle" type="button" class="dock-btn" aria-haspopup="true" aria-expanded="false" title="设置">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+        <!-- Export the open replay to MP4 (features/export); title from i18n. -->
+        <button id="export-btn" type="button" class="dock-export lz-sheared" title="导出视频" disabled>
+          <span class="lz-unshear">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+            <span data-i18n="export.label">导出 MP4</span>
+          </span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Settings panel (plan §3): slides in from the left; icon rail of four
+         sections + search. Visibility is transform-driven (slide animation),
+         not [hidden]. -->
+    <aside id="drawer" class="drawer" aria-hidden="true">
+      <nav id="drawer-tabs" class="drawer-tabs" role="tablist" aria-orientation="vertical">
+        <button type="button" class="drawer-tab" data-tab="chart" role="tab">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+        </button>
+        <button type="button" class="drawer-tab is-current" data-tab="play" role="tab">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+        </button>
+        <button type="button" class="drawer-tab" data-tab="skins" role="tab">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 3l3 3-9 9-3-3z"/><path d="M9 12c-3 0-5 2-5 5 0 1-1 2-2 2 2 2 6 2 8 0 1-1 2-3 2-4"/></svg>
+        </button>
+        <button type="button" class="drawer-tab" data-tab="advanced" role="tab">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="14" y2="6"/><line x1="18" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="8" y2="12"/><line x1="12" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="16" y2="18"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+        </button>
+      </nav>
+
+      <div class="drawer-main">
+        <div class="drawer-head">
+          <div class="drawer-title-row">
+            <span class="drawer-title" data-i18n="settings.title">设置</span>
+            <span class="drawer-hint" data-i18n="settings.escHint">Esc 关闭</span>
+          </div>
+          <input id="settings-search" class="settings-search" type="search" autocomplete="off" spellcheck="false">
+        </div>
+
+        <div class="drawer-body">
+          <!-- 谱面: object counts + per-chart offset. Title/artist/difficulty/
+               keys/BPM live in the info panel, scroll speed in the replay
+               panel (plan §3: each setting in one place). -->
+          <section class="drawer-panel" data-panel="chart" hidden>
+            <h3 class="lz-section-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><span data-i18n="drawer.tab.chart">谱面</span></h3>
+            <dl class="info-card">
+              <dt data-i18n="info.objects">物件</dt><dd id="drawer-info-objects"></dd>
+            </dl>
+            <div class="rate-block offset-block">
+              <div class="rate-head">
+                <label for="local-offset" data-i18n="offset.local">单曲偏移</label>
+                <output id="local-offset-value" class="rate-value" for="local-offset">0 ms</output>
+              </div>
+              <input type="range" id="local-offset" class="dock-slider rate-slider" min="-1000" max="1000" step="1" value="0" disabled>
+              <button id="local-offset-reset" type="button" class="qs-btn" data-i18n="offset.resetLocal" disabled>恢复自动值</button>
+            </div>
+          </section>
+
+          <!-- 播放: the set-once playback settings. No rate control
+               (plan §5); the tweak-while-watching ones are in #replay-panel. -->
+          <section class="drawer-panel" data-panel="play" hidden>
+            <h3 class="lz-section-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg><span data-i18n="drawer.tab.play">播放</span></h3>
+            <label class="auto-switch-row" for="auto-switch">
+              <span data-i18n="auto.toggle">Auto 演奏</span>
+              <input type="checkbox" id="auto-switch" class="switch-input" disabled>
+              <span class="switch-ui" aria-hidden="true"></span>
+            </label>
+            <div class="lz-subtitle" data-i18n="settings.group.lane">轨道</div>
+            <!-- 轨道位置（批次二）：开关=跟随皮肤 ColumnStart（默认）；关掉
+                 后出滑块——整体水平平移 stage 全家（osu 单位，0=居中），
+                 min/max 由 drawer init 从 loop 的 STAGE_PAN_LIMIT 灌入。 -->
+            <label class="auto-switch-row" for="stage-follow-switch">
+              <span data-i18n="stage.follow">跟随皮肤轨道位置</span>
+              <input type="checkbox" id="stage-follow-switch" class="switch-input" checked>
+              <span class="switch-ui" aria-hidden="true"></span>
+            </label>
+            <div class="rate-block" id="stage-pan-block" hidden>
+              <div class="rate-head">
+                <span data-i18n="stage.pan">轨道平移</span>
+                <span id="stage-pan-value" class="rate-value">0</span>
+              </div>
+              <input type="range" id="stage-pan-slider" class="dock-slider rate-slider" step="1" value="0" title="轨道平移">
+            </div>
+            <div class="lz-subtitle" data-i18n="settings.group.display">前奏与画面</div>
+            <!-- 前奏跳过（features/drawer）：跟随回放里玩家的点击 / 游玩开始后第 N 秒点击 / 不跳。 -->
+            <div class="score-mode-block">
+              <label class="rate-head" for="skip-mode" data-i18n="skip.title">跳过前奏</label>
+              <select id="skip-mode" class="qs-select">
+                <option value="follow" data-i18n="skip.follow">跟随回放</option>
+                <option value="at" data-i18n="skip.at">自定义时刻</option>
+                <option value="off" data-i18n="skip.off">不跳过</option>
+              </select>
+              <div class="rate-head">
+                <label for="skip-at" data-i18n="skip.atLabel">游玩开始后第几秒点击</label>
+                <output id="skip-at-value" class="rate-value" for="skip-at">0.0 s</output>
+              </div>
+              <input type="range" id="skip-at" class="dock-slider rate-slider" min="0" max="10" step="0.1" value="0">
+              <span id="skip-hint" class="profile-title"></span>
+            </div>
+            <label class="auto-switch-row" for="scoreboard-switch">
+              <span data-i18n="scoreboard.show">显示排行榜</span>
+              <input type="checkbox" id="scoreboard-switch" class="switch-input" checked>
+              <span class="switch-ui" aria-hidden="true"></span>
+            </label>
+            <div class="rate-block">
+              <div class="rate-head">
+                <label for="score-meter-size" data-i18n="meter.size">判定条大小</label>
+                <output id="score-meter-size-value" class="rate-value" for="score-meter-size">1×</output>
+              </div>
+              <input type="range" id="score-meter-size" class="dock-slider rate-slider" min="0.5" max="5" step="0.1" value="1">
+            </div>
+          </section>
+
+          <!-- 皮肤: the skin stack (enabled skins, top wins, built-in default
+               fixed at the bottom) above the searchable list of available
+               skins — features/skins owns both. -->
+          <section class="drawer-panel" data-panel="skins" hidden>
+            <h3 class="lz-section-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 3l3 3-9 9-3-3z"/><path d="M9 12c-3 0-5 2-5 5 0 1-1 2-2 2 2 2 6 2 8 0 1-1 2-3 2-4"/></svg><span data-i18n="drawer.tab.skins">皮肤</span></h3>
+            <div id="skin-mode-note" class="skin-note" hidden></div>
+            <div class="lz-subtitle" data-i18n="skins.enabled">已启用（上层优先）</div>
+            <ul id="skin-stack" class="skin-list skin-stack"></ul>
+            <!-- Draft bar (features/skins): stack edits are a draft until
+                 applied here (or on closing the settings panel). -->
+            <div id="skin-apply-bar" class="skin-apply-bar" hidden>
+              <span class="skin-apply-note" data-i18n="skins.pending">有未应用的更改</span>
+              <button id="skin-revert" type="button" class="qs-btn" data-i18n="skins.revert">还原</button>
+              <button id="skin-apply" type="button" class="qs-btn qs-btn--primary" data-i18n="skins.apply">应用</button>
+            </div>
+            <div class="lz-subtitle" data-i18n="skins.available">可用皮肤</div>
+            <input id="skin-search" class="skin-search" type="text" autocomplete="off" spellcheck="false">
+            <ul id="skin-list" class="skin-list skin-list--drawer" role="listbox"></ul>
+          </section>
+
+          <!-- 高级: debug stats (always visible here) + the general settings
+               block (pipeline / osu! folder / language). Ids kept for
+               core/loop.js (pipeline) and features/settings. -->
+          <section class="drawer-panel" data-panel="advanced" hidden>
+            <h3 class="lz-section-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="14" y2="6"/><line x1="18" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="8" y2="12"/><line x1="12" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="16" y2="18"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg><span data-i18n="drawer.tab.advanced">高级</span></h3>
+            <pre id="debug-stats" class="debug-stats"></pre>
+            <div class="settings-block">
+              <button id="pipeline-btn" class="qs-btn" title="渲染管线"></button>
+              <button id="osu-dir-btn" class="qs-btn" data-i18n="osuDir.button" title="osu! 根目录">目录</button>
+              <button id="import-btn" class="qs-btn" data-i18n="import.button" title="导入 .osz/.osk/.zip">导入包</button>
+              <select id="lang-select" class="qs-select" title="语言"></select>
+            </div>
+            <!-- 渲染模式（features/settings）：画面按哪个游戏的界面来画。 -->
+            <div class="settings-block">
+              <label class="profile-title" for="render-mode-select" data-i18n="renderMode.label">渲染模式</label>
+              <select id="render-mode-select" class="qs-select"></select>
+            </div>
+            <!-- 界面音效（features/settings → core/sfx）：读本机 lazer 的 UI 音效，
+                 没装 lazer 时静音并提示。 -->
+            <label class="auto-switch-row" for="ui-sounds-switch">
+              <span data-i18n="uiSounds.toggle">界面音效</span>
+              <input type="checkbox" id="ui-sounds-switch" class="switch-input" checked>
+              <span class="switch-ui" aria-hidden="true"></span>
+            </label>
+            <div class="rate-block">
+              <div class="rate-head">
+                <label for="ui-volume" data-i18n="uiSounds.volume">界面音效音量</label>
+                <output id="ui-volume-value" class="rate-value" for="ui-volume">25%</output>
+              </div>
+              <input type="range" id="ui-volume" class="dock-slider rate-slider" min="0" max="100" step="1" value="25">
+              <span id="ui-sounds-hint" class="profile-title" data-i18n="uiSounds.noLazer" hidden>未找到 lazer，界面音效不可用</span>
+            </div>
+            <!-- 场景字体（features/settings）：本机字体或导入的字体文件；stable 的
+                 Aller 不随软件分发，用户自行下载后导入。 -->
+            <div class="settings-block">
+              <label class="profile-title" for="scene-font-select" data-i18n="sceneFont.label">场景字体</label>
+              <select id="scene-font-select" class="qs-select"></select>
+              <span id="scene-font-hint" class="profile-title" hidden></span>
+              <button id="scene-font-import" class="qs-btn" data-i18n="sceneFont.import">导入字体文件</button>
+            </div>
+            <div class="rate-block offset-block">
+              <div class="rate-head">
+                <label for="global-offset" data-i18n="offset.global">全局偏移</label>
+                <output id="global-offset-value" class="rate-value" for="global-offset">0 ms</output>
+              </div>
+              <input type="range" id="global-offset" class="dock-slider rate-slider" min="-300" max="300" step="1" value="0">
+              <button id="global-offset-reset" type="button" class="qs-btn" data-i18n="offset.followOsu" aria-pressed="true">跟随 osu!</button>
+            </div>
+            <!-- 选曲片头用户面板（features/settings）：名字留空 = 回放玩家名，
+                 其余留空 = 不显示；重新打开回放后生效。 -->
+            <div class="settings-block">
+              <span class="profile-title" data-i18n="profile.title">片头玩家资料</span>
+              <input id="profile-name" class="skin-search" type="text" autocomplete="off" spellcheck="false">
+              <input id="profile-pp" class="skin-search" type="number" min="0" step="1">
+              <input id="profile-acc" class="skin-search" type="number" min="0" max="100" step="0.01">
+              <input id="profile-level" class="skin-search" type="number" min="0" step="0.01">
+              <button id="profile-avatar-btn" class="qs-btn" data-i18n="profile.avatar">选择头像</button>
+              <button id="profile-avatar-clear" class="qs-btn" data-i18n="profile.avatarClear">清除头像</button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Message toast (features/info): store.status shown briefly at the
+         top; progress messages go to #load-card instead. -->
+    <div id="status" class="status" role="status" aria-atomic="true" hidden></div>
+
+    <!-- Export settings dialog (features/export): native modal <dialog>
+         (showModal makes the rest of the window inert, keyboard included),
+         open only while the video settings are being chosen (store.exporting). -->
+    <dialog id="export-overlay" class="export-overlay" aria-labelledby="export-title">
+      <div class="export-dialog">
+        <div id="export-title" class="export-title" data-i18n="export.settingsTitle">导出设置</div>
+        <div class="export-options">
+          <label class="export-field">
+            <span class="export-field-label" data-i18n="export.resolution">分辨率</span>
+            <select id="export-resolution" class="qs-select">
+              <option value="1080">1920 × 1080</option>
+              <option value="720">1280 × 720</option>
+            </select>
+          </label>
+          <label class="export-field">
+            <span class="export-field-label" data-i18n="export.fps">帧率</span>
+            <select id="export-fps" class="qs-select">
+              <option value="30">30 fps</option>
+              <option value="60">60 fps</option>
+              <option value="120">120 fps</option>
+              <option value="144">144 fps</option>
+              <option value="240">240 fps</option>
+            </select>
+          </label>
+          <label class="export-field">
+            <span class="export-field-label" data-i18n="export.bitrate">视频码率</span>
+            <span class="export-bitrate">
+              <select id="export-bitrate" class="qs-select">
+                <option value="8">8 Mbps</option>
+                <option value="12">12 Mbps</option>
+                <option value="20">20 Mbps</option>
+                <option value="40">40 Mbps</option>
+                <option value="custom" data-i18n="export.custom">自定义</option>
+              </select>
+              <input id="export-bitrate-custom" class="export-number" type="number" min="1" max="200" step="1" hidden>
+            </span>
+          </label>
+          <label class="export-field export-power auto-switch-row" for="export-full-power">
+            <span>
+              <span data-i18n="export.fullPower">全力模式</span>
+              <small id="export-power-hint" data-i18n="export.fullPowerHint">加速导出，可能增加功耗并产生轻微色差。</small>
+            </span>
+            <input id="export-full-power" type="checkbox" class="switch-input" aria-describedby="export-power-hint">
+            <span class="switch-ui" aria-hidden="true"></span>
+          </label>
+        </div>
+        <div id="export-settings-error" class="export-error" role="alert"></div>
+        <div class="export-actions">
+          <button id="export-dialog-cancel-btn" type="button" class="export-btn lz-sheared" data-sfx="dialog-cancel"><span class="lz-unshear" data-i18n="export.cancel">取消</span></button>
+          <button id="export-start-btn" type="button" class="export-btn export-btn--primary lz-sheared" data-sfx="dialog-ok"><span class="lz-unshear" data-i18n="export.start">开始导出</span></button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Export progress card (features/export): bottom-right above the dock;
+         the window stays usable while a job runs. Running: cancel x;
+         done: click (or Tab + Enter/Space) reveals the file; failed: red
+         accent + error text. -->
+    <div id="export-toast" class="export-toast" role="status" hidden>
+      <div class="export-toast-main">
+        <span class="export-toast-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M17 3v18"/><path d="M3 8h4"/><path d="M3 16h4"/><path d="M17 8h4"/><path d="M17 16h4"/></svg>
+        </span>
+        <div class="export-toast-text">
+          <div id="export-file" class="export-file"></div>
+          <div id="export-detail" class="export-detail"></div>
+        </div>
+        <button id="export-x-btn" type="button" class="export-x">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+      <div class="export-bar"><div id="export-bar-fill" class="export-bar-fill"></div></div>
+    </div>
+
+    <!-- New-replay toast (features/recent): bottom-right while a session is
+         open; click opens the replay (informational during an export). -->
+    <div id="recent-toast" class="recent-toast" role="status" hidden>
+      <span class="recent-toast-badge" data-i18n="recent.new">NEW</span>
+      <div class="recent-toast-text">
+        <div id="recent-toast-title" class="recent-toast-title"></div>
+        <div id="recent-toast-detail" class="recent-toast-detail"></div>
+      </div>
+    </div>
+  </main>
+
+  <script src="js/locales.js"></script>
+  <script src="js/i18n.js"></script>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

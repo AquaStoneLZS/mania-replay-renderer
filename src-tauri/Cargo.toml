@@ -1,0 +1,83 @@
+[package]
+name = "mania-replay-renderer"
+version = "1.1.0"
+edition = "2024"
+license = "MIT"
+
+[[bin]]
+name = "replay-check"
+path = "src/bin/replay-check.rs"
+
+[lib]
+name = "osr_reply_loader"
+crate-type = ["cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# Phase 0 judgement core
+lzma-rs = "0.3"
+md-5 = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Phase 1 renderer
+tiny-skia = "0.11"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }
+indexmap = { version = "2", features = ["serde"] }
+# Preview frame transport (PNG → data URL)
+base64 = "0.22"
+# Audio decode to PCM (P6 preview self-decode; Phase 2 export mixing)
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "ogg", "vorbis"] }
+# WASM preview target (same renderer, hosted in the webview)
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+fontdue = "0.9.4"
+# Font metrics (OS/2 win ascent/descent) for the GDI+ text layout and the
+# font catalogue's name tables; already fontdue's parser. MIT OR Apache-2.0.
+ttf-parser = "0.25"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# GPU preview pipeline (PLAN D11 spike): wgpu against the webview's WebGPU,
+# with its WebGL2 backend ("webgl" feature) as the fallback. MIT OR Apache-2.0.
+wgpu = { version = "30.0", features = ["webgl"] }
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement", "console"] }
+
+[dev-dependencies]
+# Test-only PNG encoding for the GPU draw-list fixtures.
+image = { version = "0.25", default-features = false, features = ["png"] }
+# Test-only git blob hashes: lazer resources vs the osu-resources tree.
+sha1 = "0.11"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = "30"
+pollster = "0.4"
+# Import domain (工⑧): .osz/.osk/.zip extraction — native only (shell/import.rs).
+zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
+# lazer-mode skin import: SHA-256 file store and Shift-JIS entry names.
+sha2 = "0.10"
+encoding_rs = "0.8"
+# Tauri shell (native host only)
+# devtools: WebView inspector available in RELEASE builds too -- the GPU
+# pipeline is debugged through the user's DevTools console (pitfalls: three
+# silent-blackscreen rounds). Revisit before wide distribution.
+tauri = { version = "2", features = ["protocol-asset", "devtools"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_System_Time"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+# Day-to-day builds (build-all.cmd without -Dist): same optimisation level,
+# but no cross-crate LTO and parallel, incremental codegen so a rebuild after an edit
+# does not re-optimise the whole program. Releases keep `release`.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

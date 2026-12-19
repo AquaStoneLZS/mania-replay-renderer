@@ -1,0 +1,487 @@
+/* Player-style full-bleed layout (docs/dev/frontend-redesign-spec.md §2):
+   the stage owns the window, everything else floats above it.
+   Replaced layout.css/app.css (both deleted in the final cutover). */
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--osu-bg);
+  color: var(--osu-text);
+  /* Inter ships locally (@font-face in tokens.css, variable latin woff2);
+     CJK text falls through to the system fonts. */
+  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
+  /* Tabular digits everywhere: frame counts, times and values never jitter. */
+  font-feature-settings: "tnum";
+}
+
+.app-v2 {
+  position: fixed;
+  inset: 0;
+}
+
+/* --- stage (full-bleed canvas + overlays) --------------------------------- */
+
+.stage {
+  position: absolute;
+  inset: 0;
+  background: var(--osu-bg);
+}
+
+.stage-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain; /* 16:9 letterbox in any window shape */
+  background: var(--osu-bg);
+}
+
+/* No `display` is declared on .stage-canvas, so the UA [hidden] rule keeps
+   working — but pin it explicitly so a future display override cannot
+   resurrect the "empty canvas visible" bug the old CSS documented. */
+.stage-canvas[hidden] {
+  display: none;
+}
+
+.stage-canvas:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+/* Drag-over highlight covers the whole stage, empty state and loaded. */
+.stage--drop-over .stage-canvas:not([hidden]) {
+  outline: 2px dashed var(--osu-accent);
+  outline-offset: -2px;
+}
+
+/* Top-left overlay column: perf HUD, then skin-missing hint below it. */
+.stage-hud {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  pointer-events: none;
+  z-index: 5;
+}
+
+/* z-ladder: canvas 0 < drop hint 4 < stage hud 5 < results 20 < message toast 25
+   < floating controls 30 < export card 31 < settings panel 32 < export
+   dialog 40 — the end card dims the stage but the controls stay
+   reachable, like a video player's end screen. */
+
+/* --- floating widgets (docs/dev/frontend-redesign-spec.md §2) ----------- */
+
+/* Every widget is hidden until features/chrome adds .is-shown (its hot zone,
+   Shift+Tab, a pin or keyboard focus). Hidden = slid out + faded + inert to
+   the pointer. prefers-reduced-motion kills the transitions (tokens.css). */
+.info-wedge,
+.replay-panel,
+.dock {
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform var(--dur-slow) var(--ease-out),
+    opacity var(--dur-fade) var(--ease-out);
+  z-index: 30;
+  user-select: none;
+}
+
+.info-wedge.is-shown,
+.replay-panel.is-shown,
+.dock.is-shown {
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+}
+
+/* Beatmap info: sheared card hanging off the left edge, mods below it. */
+.info-wedge {
+  position: absolute;
+  left: -14px;
+  top: 16px;
+  width: min(440px, 42vw);
+  transform: translateX(-110%);
+}
+
+.info-wedge-card {
+  padding: 12px 22px 13px 36px;
+  border-right: 3px solid var(--osu-accent);
+  border-radius: 0 10px 10px 0;
+  background: var(--lz-panel);
+  box-shadow: var(--shadow-pop);
+  transform: var(--lz-shear);
+}
+
+.info-wedge-body {
+  min-width: 0;
+  transform: var(--lz-unshear);
+}
+
+.info-wedge-source {
+  font-size: 12px;
+  color: var(--osu-text-muted);
+}
+
+.info-wedge-title {
+  margin-top: 2px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.info-wedge-artist {
+  font-size: 14px;
+  color: var(--lz-light1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.info-wedge-diff {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 13px;
+  min-width: 0;
+}
+
+.keys-pill {
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border-radius: var(--radius-chip);
+  background: var(--osu-accent);
+  color: var(--osu-bg);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.info-wedge-version {
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.info-wedge-bpm {
+  flex-shrink: 0;
+  color: var(--osu-text-muted);
+}
+
+.info-wedge .mod-tags {
+  margin: 10px 0 0 34px;
+}
+
+/* Replay panel: top-right card of the tweak-while-watching settings. */
+.replay-panel {
+  position: absolute;
+  right: 14px;
+  top: 16px;
+  width: 268px;
+  max-height: calc(100% - var(--dock-h) - 60px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px 14px;
+  border-radius: 10px;
+  background: var(--lz-panel);
+  box-shadow: var(--shadow-pop);
+  transform: translateX(calc(100% + 24px));
+}
+
+.replay-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.panel-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.panel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--osu-text-muted);
+}
+
+.panel-row .score-mode-group {
+  width: 138px;
+}
+
+.panel-select {
+  height: 28px;
+  max-width: 150px;
+  font-size: 12px;
+}
+
+/* Playback dock: full-width bottom bar; the stage bar runs along its top
+   edge. */
+:root {
+  --dock-h: 64px;
+}
+
+.dock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: var(--dock-h);
+  display: flex;
+  flex-direction: column;
+  background: var(--lz-panel);
+  transform: translateY(100%);
+}
+
+.dock-row {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px;
+}
+
+.dock-spacer {
+  flex: 1;
+}
+
+/* --- settings panel (plan §3) ------------------------------------------------ */
+
+/* Slides in from the left, above the dock; icon rail + header + sections.
+   Visibility is transform-driven so the slide plays both ways. */
+.drawer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: var(--dock-h);
+  width: min(430px, 92vw);
+  display: flex;
+  background: var(--osu-surface);
+  border-right: 1px solid var(--osu-border);
+  box-shadow: var(--shadow-pop);
+  transform: translateX(-102%);
+  transition: transform var(--dur-slow) var(--ease-out);
+  z-index: 32;
+  user-select: none;
+}
+
+.drawer.is-shown {
+  transform: none;
+}
+
+.drawer-tabs {
+  flex-shrink: 0;
+  width: 56px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 0;
+  background: var(--osu-bg);
+}
+
+.drawer-tab {
+  position: relative;
+  height: 48px;
+  border: none;
+  background: transparent;
+  color: var(--osu-text-muted);
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out);
+}
+
+.drawer-tab svg {
+  width: 20px;
+  height: 20px;
+}
+
+.drawer-tab:hover {
+  color: var(--osu-text);
+}
+
+.drawer-tab.is-current {
+  color: var(--osu-text);
+}
+
+.drawer-tab.is-current::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--osu-accent);
+}
+
+.drawer-tab:focus-visible {
+  outline: 2px solid var(--osu-accent);
+  outline-offset: -4px;
+}
+
+.drawer-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.drawer-head {
+  padding: 16px 18px 6px;
+}
+
+.drawer-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.drawer-title {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.drawer-hint {
+  font-size: 12px;
+  color: var(--osu-text-muted);
+}
+
+.settings-search {
+  width: 100%;
+  height: 32px;
+  margin-top: 10px;
+  padding: 0 14px;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: var(--radius-chip);
+  background: var(--osu-bg);
+  color: var(--osu-text);
+  font: inherit;
+  font-size: 13px;
+}
+
+/* The native clear button (blue ×) clashes with the theme. */
+.settings-search::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+
+.settings-search:focus-visible {
+  outline: none;
+  border-color: var(--osu-accent);
+}
+
+.drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.drawer-panel {
+  height: 100%;
+  box-sizing: border-box;
+  overflow-x: hidden; /* safety net: no horizontal scrollbar in the panel */
+  overflow-y: auto;
+  padding: 12px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.drawer-panel[hidden] {
+  display: none;
+}
+
+.drawer-panel > .lz-subtitle {
+  margin-bottom: -6px;
+}
+
+/* Search mode: every section with a match shows, the body scrolls as one. */
+.drawer-body.is-searching {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.drawer-body.is-searching .drawer-panel {
+  height: auto;
+  overflow: visible;
+}
+
+.is-filtered-out {
+  display: none !important;
+}
+
+.dock-volume {
+  width: 80px;
+}
+
+.time-label {
+  margin: 0 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--lz-light1);
+  white-space: nowrap;
+}
+
+/* Message toast (features/info): the single outlet for store.status results
+   and errors, a floating card at the top centre. Hidden = faded + inert so
+   it never blocks the stage; visible it takes clicks to dismiss. */
+.status {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  box-sizing: border-box;
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 9px 16px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--osu-text);
+  background: var(--lz-panel);
+  border-left: 3px solid var(--osu-accent);
+  border-radius: 10px;
+  box-shadow: var(--shadow-pop);
+  opacity: 1;
+  transform: translate(-50%, 0);
+  transition:
+    opacity var(--dur-fade) var(--ease-out),
+    transform var(--dur-slow) var(--ease-out);
+  pointer-events: auto;
+  cursor: pointer;
+  z-index: 25;
+  overflow-wrap: anywhere;
+  user-select: none;
+}
+
+.status--error {
+  border-left-color: var(--osu-danger);
+}
+
+/* features/info adds .is-leaving, then sets [hidden] after the fade. */
+.status.is-leaving {
+  opacity: 0;
+  transform: translate(-50%, -8px);
+  pointer-events: none;
+}
+
+.status[hidden] {
+  display: none;
+}

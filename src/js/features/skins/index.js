@@ -1,0 +1,605 @@
+// Skin stack (drawer 皮肤 tab), resource-pack style: the "enabled" list is
+// the stack — the top skin wins, each element a skin lacks comes from the
+// next one down, and the built-in default skin is the fixed bottom layer.
+// Below it, the searchable list of available skins: click (or ↑/↓ + Enter)
+// puts a skin on top of the stack; Esc closes the drawer. Enabled rows
+// reorder by drag or the ↑/↓ buttons and leave with ✕.
+//
+// Draft / apply model (like a resource-pack screen): the applied stacks
+// (`stack` for stable, `lazerStack` for lazer) are what is loaded; every
+// edit on this page touches only a DRAFT (`draft` / `lazerDraft`, null =
+// no edit) and re-renders. The apply bar shows while the shown mode has a
+// draft; Apply (or closing the settings panel, via `applyDraft()`) commits
+// it, Revert drops it. The replay panel's quick button shows the top of the
+// APPLIED stack and opens this page.
+//
+// Applying a stable draft takes the SAME light skin change as before
+// (session rebuild, playhead kept, chips/duration untouched, playback not
+// stopped, results overlay untouched). Changes made while a rebuild is in
+// flight coalesce into one more rebuild afterwards. The available list
+// offers every skins_list folder — NO has_skin_ini filtering.
+//
+// lazer render mode keeps its own stack (config `lazer_skin_stack`; unset
+// = follow the skin lazer itself uses) over lazer_skins_list: built-ins,
+// lazer's skins, skins imported here, and stable folders, which are
+// imported by lazer's rules when first enabled (the import is a real
+// filesystem action and runs at once; the copy only enters the draft).
+// lazer fills Classic and Triangles in below the stack. The lazer stack
+// does not rebuild the session: it goes to the store (`lazerSkinStack`) and
+// the loop resets the session's lazer gameplay scene; `currentStack()` stays
+// the stable stack.
+
+import { el, $ } from '../../core/dom.js';
+import { unwrap, invoke, errorMessage, saveConfig } from '../../core/ipc.js';
+import store from '../../core/store.js';
+import {
+  beginSessionRebuild,
+  endSessionRebuild,
+  sessionRebuildActive,
+  waitSessionIdle,
+} from '../../core/session-gate.js';
+import { startLoading, stepLoading, finishLoading, failLoading } from '../../core/loading.js';
+import {
+  createReplayPreview,
+  setSession,
+  kickDeferredLoad,
+  setBufferBackground,
+  applyLazerScene,
+  cachedContentKeys,
+  lazerSceneReady,
+} from '../../core/loop.js';
+
+const ICONS = {
+  up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 15 12 9 18 15"/></svg>',
+  down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>',
+  remove: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>',
+};
+
+let ctx = null;
+let search = null;       // #skin-search
+let listEl = null;       // #skin-list (available skins)
+let stackEl = null;      // #skin-stack (enabled skins + built-in row)
+let quickEl = null;      // #skin-quick (replay panel button, opens this page)
+let quickNameEl = null;  // #skin-quick-name
+let applyBarEl = null;   // #skin-apply-bar
+
+let skinEntries = [];    // last skins_list payload
+let stack = [];          // applied skin names, top priority first
+let draft = null;        // edited stable stack awaiting Apply; null = no edit
+let activeIndex = -1;    // keyboard-active row index (into `rows`)
+let rows = [];           // available rows currently rendered: [name]
+let lastAppliedStack = null;
+let lastLocale = null;
+let dragFrom = -1;       // stack index being dragged
+let rebuilding = false;
+let rebuildAgain = false;
+
+let mode = 'stable';     // store.renderMode last rendered
+let noteEl = null;       // #skin-mode-note
+let lazerEntries = [];   // last lazer_skins_list payload: [{ id, name, group }]
+let lazerCurrent = null; // the skin lazer itself starts with
+let lazerInstalled = true;
+let lazerLoaded = false;
+let lazerStack = null;   // applied lazer stack; null = follow lazer's skin
+let lazerDraft = null;   // edited lazer stack awaiting Apply; null = no edit
+let importing = false;
+
+function currentStack() {
+  return [...stack];
+}
+
+const isLazer = () => mode === 'lazer';
+const sameList = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+function lazerShown() {
+  return lazerStack ?? (lazerCurrent ? [lazerCurrent] : []);
+}
+
+// The applied stack of the shown mode: ids in lazer mode, folder names in
+// stable mode.
+function appliedShown() {
+  return isLazer() ? lazerShown() : stack;
+}
+
+// The stack the page lists and edits: the draft, else the applied stack.
+function shownStack() {
+  return (isLazer() ? lazerDraft : draft) ?? appliedShown();
+}
+
+// A draft equal to its applied stack is no draft (a fresh page is never dirty).
+function setDraftFor(lazer, next) {
+  const applied = lazer ? lazerShown() : stack;
+  const value = sameList(next, applied) ? null : next;
+  if (lazer) lazerDraft = value;
+  else draft = value;
+}
+
+function nameOf(id) {
+  if (!isLazer()) return id;
+  return lazerEntries.find((e) => e.id === id)?.name ?? id;
+}
+
+const t = (key) => window.I18N.t(key);
+
+function actButton(kind, disabled, onClick) {
+  return el('button', {
+    type: 'button',
+    class: 'skin-act',
+    title: t(`skins.${kind}`),
+    'aria-label': t(`skins.${kind}`),
+    disabled,
+    html: ICONS[kind],
+    onclick: (e) => {
+      e.stopPropagation();
+      onClick();
+    },
+  });
+}
+
+function clearDropMarks() {
+  stackEl.querySelectorAll('.is-drop-before, .is-drop-after')
+    .forEach((n) => n.classList.remove('is-drop-before', 'is-drop-after'));
+}
+
+function renderStack() {
+  const shown = shownStack();
+  const applied = appliedShown();
+  const nodes = shown.map((id, i) => {
+    const name = nameOf(id);
+    const row = el('li', {
+      class: 'skin-item' + (applied.includes(id) ? '' : ' is-pending'),
+      draggable: 'true',
+    }, [
+      el('span', { class: 'skin-order', text: String(i + 1) }),
+      el('span', { class: 'skin-item-name', text: name, title: name }),
+      actButton('up', i === 0, () => move(i, i - 1)),
+      actButton('down', i === shown.length - 1, () => move(i, i + 1)),
+      actButton('remove', false, () => editShown(shown.filter((_, j) => j !== i))),
+    ]);
+    row.addEventListener('dragstart', (e) => {
+      dragFrom = i;
+      row.classList.add('is-dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', name);
+    });
+    row.addEventListener('dragend', () => {
+      dragFrom = -1;
+      row.classList.remove('is-dragging');
+      clearDropMarks();
+    });
+    row.addEventListener('dragover', (e) => {
+      if (dragFrom < 0) return;
+      e.preventDefault();
+      const after = e.offsetY > row.clientHeight / 2;
+      clearDropMarks();
+      row.classList.add(after ? 'is-drop-after' : 'is-drop-before');
+    });
+    row.addEventListener('drop', (e) => {
+      if (dragFrom < 0) return;
+      e.preventDefault();
+      const after = e.offsetY > row.clientHeight / 2;
+      let to = i + (after ? 1 : 0);
+      if (dragFrom < to) to -= 1;
+      move(dragFrom, to);
+    });
+    return row;
+  });
+  nodes.push(el('li', { class: 'skin-item is-builtin' }, [
+    el('span', { class: 'skin-order', text: String(shown.length + 1) }),
+    el('span', { class: 'skin-item-name', text: t(isLazer() ? 'skins.lazerFallback' : 'skins.builtin') }),
+  ]));
+  stackEl.replaceChildren(...nodes);
+  noteEl.hidden = !isLazer() || lazerInstalled;
+  if (!noteEl.hidden) noteEl.textContent = t('skins.lazerMissing');
+  applyBarEl.hidden = (isLazer() ? lazerDraft : draft) === null;
+}
+
+// Available skins: every folder not already in the stack, filtered by the
+// case-insensitive search text.
+function renderRows() {
+  const q = search.value.trim().toLowerCase();
+  const shown = shownStack();
+  const entries = isLazer()
+    ? lazerEntries
+    : skinEntries.map((skin) => ({ id: skin.name, name: skin.name }));
+  const available = entries
+    .filter((e) => !shown.includes(e.id) && e.name.toLowerCase().includes(q));
+  rows = available.map((e) => e.id);
+  activeIndex = rows.length ? 0 : -1;
+  const nodes = available.map((entry, i) => el('li', {
+    class: 'skin-item' + (i === activeIndex ? ' is-active' : ''),
+    role: 'option',
+    title: t('skins.add'),
+    onmousedown: (e) => {
+      // mousedown (not click) so focus never leaves the search input.
+      e.preventDefault();
+      add(entry.id);
+    },
+  }, [
+    el('span', { class: 'skin-item-name', text: entry.name }),
+    ...(entry.group ? [el('span', { class: 'skin-item-meta', text: t(`skins.group.${entry.group}`) })] : []),
+  ]));
+  if (!rows.length) {
+    nodes.push(el('li', { class: 'skin-empty', text: t('skins.noMatch') }));
+  }
+  listEl.replaceChildren(...nodes);
+}
+
+// Replay panel quick button (plan §3): names the top of the APPLIED stack
+// (the built-in default when it is empty) and opens the skins page.
+function renderQuick() {
+  const top = appliedShown()[0];
+  quickNameEl.textContent = top === undefined
+    ? t(isLazer() ? 'skins.lazerFallback' : 'skins.builtin')
+    : nameOf(top);
+  quickEl.title = t('skins.open');
+}
+
+function onQuickClick() {
+  ctx.drawer?.openTab('skins');
+  quickEl.blur(); // keep Space = play/pause
+}
+
+function renderAll() {
+  renderStack();
+  renderRows();
+  renderQuick();
+}
+
+// Move the keyboard highlight to `index` and keep it scrolled into view.
+function setActive(index) {
+  activeIndex = index;
+  Array.from(listEl.children).forEach((node, i) => {
+    if (i < rows.length) node.classList.toggle('is-active', i === activeIndex);
+  });
+  listEl.children[activeIndex]?.scrollIntoView({ block: 'nearest' });
+}
+
+function moveActive(delta) {
+  if (!rows.length) return;
+  setActive((activeIndex + delta + rows.length) % rows.length);
+}
+
+function move(from, to) {
+  const shown = shownStack();
+  if (to < 0 || to >= shown.length || from === to) return;
+  const next = [...shown];
+  const [name] = next.splice(from, 1);
+  next.splice(to, 0, name);
+  editShown(next);
+}
+
+// Every list edit lands in the shown mode's draft; nothing is loaded yet.
+function editShown(next) {
+  setDraftFor(isLazer(), next);
+  renderAll();
+}
+
+// Put an available skin on top of the shown draft.
+function add(id) {
+  if (isLazer() && id.startsWith('stable:')) {
+    void importStableFolder(id.slice('stable:'.length));
+    return;
+  }
+  editShown([id, ...shownStack().filter((x) => x !== id)]);
+}
+
+// Commit the shown mode's draft (the Apply button).
+function applyShownDraft() {
+  if (isLazer()) commitLazerDraft();
+  else commitDraft();
+}
+
+function commitDraft() {
+  if (draft === null) return;
+  const next = draft;
+  draft = null;
+  setStack(next);
+  renderAll();
+}
+
+function commitLazerDraft() {
+  if (lazerDraft === null) return;
+  const next = lazerDraft;
+  lazerDraft = null;
+  setLazerStack(next);
+  renderAll();
+}
+
+// Commit every pending draft (settings panel closing); no-op when clean.
+// Returns whether anything was pending.
+function applyDraft() {
+  const pending = draft !== null || lazerDraft !== null;
+  commitDraft();
+  commitLazerDraft();
+  return pending;
+}
+
+function revertDraft() {
+  if (isLazer()) lazerDraft = null;
+  else draft = null;
+  renderAll();
+}
+
+function setLazerStack(next) {
+  if (lazerStack && sameList(next, lazerStack)) return;
+  lazerStack = next;
+  renderAll();
+  publishLazerStack();
+  void saveConfig({ lazer_skin_stack: next }).catch((e) => ctx.store.setStatus(errorMessage(e)));
+}
+
+// The lazer stack the preview and export draw with (null = lazer's own skin).
+function publishLazerStack() {
+  const next = lazerStack ? [...lazerStack] : null;
+  if (JSON.stringify(next) === JSON.stringify(ctx.store.get().lazerSkinStack)) return;
+  ctx.store.set({ lazerSkinStack: next });
+  void applyLazerScene();
+}
+
+// lazer's "import from stable" for one folder; the copy goes on top of the
+// lazer draft (applied like any other edit).
+async function importStableFolder(folder) {
+  if (importing) return;
+  importing = true;
+  ctx.store.setStatus(t('skins.importingFolder').replace('{name}', folder));
+  try {
+    const done = unwrap(await invoke('lazer_skin_import_folder', { osuPath: ctx.store.get().osuPath || '', folder }));
+    await refreshLazerSkins();
+    const base = lazerDraft ?? lazerShown();
+    setDraftFor(true, [done.id, ...base.filter((x) => x !== done.id)]);
+    renderAll();
+    // The settings panel closed while importing: its auto-apply already ran,
+    // so apply the copy now instead of leaving it in a hidden draft.
+    if (!ctx.store.get().drawerOpen) commitLazerDraft();
+    ctx.store.setStatus(t('status.ready'));
+  } catch (e) {
+    ctx.store.setStatus(errorMessage(e));
+  } finally {
+    importing = false;
+  }
+}
+
+// A skin imported in lazer mode becomes the top layer at once (an explicit
+// import action, as lazer selects what it imports); a pending lazer draft
+// keeps its other edits and gains the new skin on top.
+function useLazerSkin(id) {
+  const pending = lazerDraft;
+  setLazerStack([id, ...lazerShown().filter((x) => x !== id)]);
+  if (pending) setDraftFor(true, [id, ...pending.filter((x) => x !== id)]);
+  renderAll();
+}
+
+async function refreshLazerSkins() {
+  const data = unwrap(await invoke('lazer_skins_list', { osuPath: ctx.store.get().osuPath || '' }));
+  lazerEntries = data.skins || [];
+  lazerCurrent = data.current || null;
+  lazerInstalled = data.installed !== false;
+  lazerLoaded = true;
+  // Skins that vanished leave the stack (stable folders are never in it).
+  const exists = (id) => lazerEntries.some((e) => e.id === id);
+  if (lazerStack) lazerStack = lazerStack.filter(exists);
+  if (lazerDraft) setDraftFor(true, lazerDraft.filter(exists));
+  renderAll();
+  publishLazerStack();
+}
+
+function setStack(next) {
+  if (sameList(next, stack)) return;
+  stack = next;
+  renderAll();
+  void requestRebuild();
+}
+
+// One rebuild at a time; stack edits made meanwhile trigger one more pass.
+// `settled()` resolves when the current pass (and any queued one) is done.
+let rebuildDone = Promise.resolve();
+
+function requestRebuild() {
+  if (rebuilding) {
+    rebuildAgain = true;
+    return rebuildDone;
+  }
+  rebuilding = true;
+  rebuildDone = (async () => {
+    try {
+      do {
+        rebuildAgain = false;
+        await changeSkin();
+      } while (rebuildAgain);
+    } finally {
+      rebuilding = false;
+    }
+  })();
+  return rebuildDone;
+}
+
+function settled() {
+  return rebuildDone;
+}
+
+async function refreshSkins() {
+  const s = ctx.store.get();
+  if (isLazer() || lazerLoaded) await refreshLazerSkins();
+  if (!s.osuPath) return;
+  const skins = unwrap(await invoke('skins_list', { osuPath: s.osuPath })).skins || [];
+  skinEntries = skins;
+  // Skins that vanished from disk leave the stack.
+  const exists = (name) => skins.some((x) => x.name === name);
+  stack = stack.filter(exists);
+  if (draft) setDraftFor(false, draft.filter(exists));
+  renderAll();
+}
+
+// Skin change on a live session (ported changeSkin): the wasm session
+// rebuilds and judgement re-advances to the playhead on the next frame.
+// Deliberately NO meta re-apply — chips/duration stay, the results overlay
+// stays (legacy behavior), and playback is not stopped.
+async function changeSkin() {
+  // A failed preference write must not cancel the in-memory change or
+  // reject the shared promise awaited by subsequent opens and exports.
+  try {
+    await saveConfig({ skin_stack: currentStack() });
+  } catch (e) {
+    ctx.store.setStatus(errorMessage(e));
+  }
+  // A session opening (e.g. a replay dropped meanwhile) holds the gate:
+  // wait for it instead of dropping the applied stack, then rebuild that
+  // session with it. Nothing may await between the wait and the claim.
+  while (sessionRebuildActive()) await waitSessionIdle();
+  const skinStack = currentStack();
+  const s = ctx.store.get();
+  if (!s.open) return;
+  // chartPath 委托分支不持闸——openAutoSession 自己走 session-gate，
+  // 这里先持闸再委托会把两条链嵌套成死锁（重构 P0-2）。
+  if (s.chartPath) {
+    await ctx.sessions.openAutoSession(s.chartPath, true);
+    return;
+  }
+  if (!s.osrPath) return;
+  if (!beginSessionRebuild()) return;
+  try {
+    startLoading('load.skin');
+    stepLoading(0.1, 'load.stage.read');
+    const data = unwrap(await invoke('preview_load_bytes', {
+      osrPath: s.osrPath, skinNames: skinStack, cached: cachedContentKeys(),
+    }));
+    stepLoading(0.6, 'load.stage.session');
+    const next = createReplayPreview(data, s.introActions);
+    const wasGpu = s.pipeline === 'gpu';
+    setSession(next, s.scrollOverride);
+    ctx.store.set({ pipeline: 'cpu' });
+    const meta = next.meta();
+    ctx.flow.exitResults(); // 新会话=退出结算场景（与拖入路径同语义）
+    ctx.store.set({ skipPlan: JSON.parse(meta.skip_plan || 'null') });
+    // 换肤回写 store.skinStack（P1-1）：掌声 loadApplause(s.skinStack)
+    // 必须跟随当前皮肤栈（音频审计 A5：全仓唯一按皮肤取值的音频消费者）。
+    ctx.store.set({ skinStack });
+    // 分批加载（v6）：缓冲门背景 + 结算/选曲家族后台分片热更新。
+    setBufferBackground(`data:image/png;base64,${data.images['__bg__.png'] || ''}`);
+    void kickDeferredLoad(data);
+    ctx.transport.render(ctx.store.get().nowMs);
+    stepLoading(0.8, 'load.stage.gpu');
+    await ctx.gpu.reattachAfterReload(wasGpu);
+    // As in features/drop: in lazer mode the card waits for the scene.
+    if (ctx.store.get().renderMode === 'lazer') {
+      stepLoading(0.9, 'load.stage.scene');
+      await lazerSceneReady();
+    }
+    finishLoading();
+  } catch (e) {
+    failLoading();
+    ctx.store.setStatus(errorMessage(e));
+  } finally {
+    endSessionRebuild();
+  }
+}
+
+// Legacy initShell: load config, auto-detect the osu! path when unset
+// (persisting a hit), fill the skin list, restore the saved stack (an old
+// single-skin `last_skin` becomes a one-skin stack).
+async function initShell() {
+  const cfg = unwrap(await invoke('config_load'));
+  // The lazer stack needs no stable install.
+  lazerStack = Array.isArray(cfg.lazer_skin_stack) ? cfg.lazer_skin_stack : null;
+  ctx.store.set({ lazerSkinStack: lazerStack ? [...lazerStack] : null });
+  let osuPath = cfg.osu_path;
+  if (!osuPath) {
+    const detected = unwrap(await invoke('osu_detect_path'))?.path;
+    if (detected) {
+      osuPath = detected;
+    }
+  }
+  if (!osuPath) {
+    ctx.store.setStatus(t('status.noOsuPath'));
+    return;
+  }
+  ctx.store.set({ osuPath });
+  const migrated = !Array.isArray(cfg.skin_stack);
+  stack = migrated ? (cfg.last_skin ? [cfg.last_skin] : []) : cfg.skin_stack;
+  // refreshSkins drops skins that no longer exist (renamed/deleted).
+  await refreshSkins();
+  ctx.store.set({ skinStack: currentStack() });
+  ctx.store.setStatus(t('status.ready'));
+  if (migrated) await saveConfig({ skin_stack: currentStack(), last_skin: null });
+  if (!cfg.osu_path) await saveConfig({ osu_path: osuPath });
+}
+
+function refreshLabels() {
+  const searchHint = t('skins.search');
+  search.placeholder = searchHint;
+  search.setAttribute('aria-label', searchHint);
+}
+
+export default {
+  id: 'skins',
+  init(ctxRef) {
+    ctx = ctxRef;
+    search = $('skin-search');
+    listEl = $('skin-list');
+    stackEl = $('skin-stack');
+    noteEl = $('skin-mode-note');
+    quickEl = $('skin-quick');
+    quickNameEl = $('skin-quick-name');
+    applyBarEl = $('skin-apply-bar');
+    quickEl.addEventListener('click', onQuickClick);
+    $('skin-apply').addEventListener('click', (e) => {
+      applyShownDraft();
+      e.currentTarget.blur(); // keep Space = play/pause
+    });
+    $('skin-revert').addEventListener('click', (e) => {
+      revertDraft();
+      e.currentTarget.blur();
+    });
+    ctx.skins = {
+      initShell, refreshSkins, currentStack, reload: requestRebuild, useLazerSkin, applyDraft, settled,
+    };
+    renderAll();
+
+    search.addEventListener('input', () => renderRows());
+    search.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        moveActive(1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        moveActive(-1);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (activeIndex >= 0 && rows[activeIndex]) add(rows[activeIndex]);
+      } else if (e.key === 'Escape') {
+        // The drawer owns Esc (closes it, selection untouched); keys.js
+        // yields to focused inputs, so close it from here.
+        e.stopPropagation();
+        ctx.drawer?.close();
+      }
+    });
+  },
+  onState(s) {
+    if (s.renderMode !== mode) {
+      mode = s.renderMode;
+      if (isLazer() && !lazerLoaded) {
+        void refreshLazerSkins().catch((e) => ctx.store.setStatus(errorMessage(e)));
+      }
+      renderAll();
+    }
+    // Session openings push the stack they loaded into the store; adopt it
+    // only when it differs (mid-rebuild edits are never clobbered: the
+    // pending rebuild writes the newer stack right after). A dirty draft
+    // stays the user's; a clean one simply follows the applied stack.
+    const applied = JSON.stringify(s.skinStack || []);
+    if (applied !== lastAppliedStack) {
+      lastAppliedStack = applied;
+      if (!rebuilding && applied !== JSON.stringify(stack)) {
+        stack = [...(s.skinStack || [])];
+        if (draft) setDraftFor(false, draft);
+        renderAll();
+      }
+    }
+    if (s.locale !== lastLocale) {
+      lastLocale = s.locale;
+      refreshLabels();
+      renderAll();
+    }
+  },
+};
