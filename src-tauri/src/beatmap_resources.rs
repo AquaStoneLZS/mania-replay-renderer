@@ -48,9 +48,8 @@ pub struct BeatmapResources {
     pub preview_time_ms: i32,
     pub countdown: i32,
     pub countdown_offset: i32,
-    /// [Events] `0,0,"bg.jpg",x,y` — background image reference. Offsets
-    /// kept raw (osu! pixels from screen centre) for whoever renders it
-    /// (PLAN D7: the background is not rendered).
+    /// [Events] `0,0,"bg.jpg",x,y` — background image reference (PLAN D7).
+    /// Offsets are in osu! pixels from the screen centre.
     pub background: Option<BackgroundRef>,
 }
 

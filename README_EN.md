@@ -74,8 +74,8 @@ Run `export-replay --help` for the full list. Progress is printed in the termina
 
 ## Privacy
 - The app runs locally and has no networking code: replays, beatmaps and skins are never uploaded, and no usage statistics are collected.
-- Your osu!stable install folder, `osu!.db` and `Data/r`, as well as osu!lazer's `client.realm` and resource files, are opened read-only; the app never modifies either game's data.
-- Imported `.osk` files, skin folders and fonts are only copied into the app's own data directory.
+- The app opens osu!stable's `osu!.db` and `Data/r` and osu!lazer's `client.realm` and resource files in read-only mode.
+- In stable mode, the app extracts skin packs to osu!stable's `Skins` folder. The app stores skins imported in lazer mode and all imported fonts in its own data folder.
 
 ## Building from source
 You need Windows x64, Rust (stable-x86_64-pc-windows-msvc), [wasm-pack](https://rustwasm.github.io/wasm-pack/) and the WebView2 runtime; Node.js and tauri-cli are not required.

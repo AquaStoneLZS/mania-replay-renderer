@@ -54,7 +54,7 @@ impl WindowMode {
 ///   stable `(int)(公式 × mod)` 的 f64 链精确整数化，提前按键的 miss 闸
 ///   **不随 mod/rate 缩放**。
 /// - `Lazer` = lazer 回放：窗口公式与 ScoreV2 同族，但按 lazer 的 f32 链
-///   求值（mode 缩放 × rate 后 floor，见 [`Self::set_rate`]）；判定走
+///   求值（mode 缩放 × rate 后 floor，见 [`ManiaJudge::set_rate`]）；判定走
 ///   Processor 事件机的 Lazer 分支（头独立计分、尾误差 ÷1.5）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowSet {
@@ -1570,7 +1570,7 @@ impl Processor {
         missed.clear();
         let end = end_row.min(self.notes.rows.len());
         for i in start_row..end {
-            // miss 灰化（pitfalls §18）：该行 own-window miss 时刻（处理器轴）——
+            // miss 灰化：该行 own-window miss 时刻（处理器轴）——
             // stable 在各自晚窗到期即判 miss/变灰，早于共享窗的强制收场。
             let miss_moment = self.rows_t[i] - self.first_note + self.late_note_scaled;
             let past = now_rel >= miss_moment;

@@ -78,7 +78,7 @@ export default {
   },
   onState(s) {
     // The dock region-reveals even without a session
-    // (docs/dev/frontend-redesign-spec.md §14, 无回放 row) —
+    // (docs/dev/frontend-redesign-spec.md §6) —
     // only the transport controls disable; ⚙ stays usable.
     if (s.open !== lastOpen) {
       lastOpen = s.open;

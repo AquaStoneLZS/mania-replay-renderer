@@ -74,8 +74,8 @@ export-replay "<回放.osr>" "<皮肤目录>" "<输出.mp4>" --osu "<osu! 安装
 
 ## 隐私
 - 本工具在本机运行，没有联网功能：回放、谱面和皮肤不会被上传，也不收集使用统计。
-- 读取 osu!stable 的安装目录、`osu!.db` 和 `Data/r`，以及 osu!lazer 的 `client.realm` 和资源文件时都是只读，不会改动这两个游戏的任何数据。
-- 导入的 `.osk`、皮肤文件夹和字体只复制进本工具自己的数据目录。
+- 本工具只读访问 osu!stable 的 `osu!.db` 和 `Data/r`，以及 osu!lazer 的 `client.realm` 和资源文件。
+- stable 模式下导入的皮肤包解压到 osu!stable 的 `Skins` 目录。lazer 模式下导入的皮肤和所有导入的字体保存在本工具的数据目录。
 
 ## 从源码构建
 需要 Windows x64、Rust（stable-x86_64-pc-windows-msvc）、[wasm-pack](https://rustwasm.github.io/wasm-pack/) 和 WebView2 运行时；不需要 Node.js 和 tauri-cli。

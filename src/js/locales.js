@@ -1,4 +1,4 @@
-// Locale resources. zh-CN is the base language (PLAN D10);
+// Locale resources. zh-CN is the base language (docs/dev/frontend-redesign-spec.md §18);
 // en mirrors every key. Shape follows the osu-skin-configurator dialect:
 // flat keys + a `_name` meta entry per locale.
 window.LOCALES = {
