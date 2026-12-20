@@ -1,4 +1,4 @@
-//! The left side of song select (L4.1c): the title wedge with its
+//! The left side of song select: the title wedge with its
 //! difficulty display.
 //!
 //! Lazer source: osu.Game/Screens/Select/SongSelect.cs (the sheared left

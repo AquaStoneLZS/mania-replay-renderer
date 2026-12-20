@@ -1,4 +1,4 @@
-//! WASM preview host (Phase 1.5 WASM-isation): the SAME renderer core
+//! WASM preview host: the SAME renderer core
 //! (skin/judge/render) compiled for the webview. The JS side feeds all
 //! input bytes once (replay, chart text, skin files), then calls `frame`
 //! per animation tick — zero cross-process hops, so hit feedback carries
@@ -419,7 +419,7 @@ impl WasmPreview {
         serde_json::to_string(&self.session.gameplay_audio()).unwrap_or_else(|_| "{}".into())
     }
 
-    /// lazer's song select and results samples (L4.4), JSON `AudioCue`s
+    /// lazer's song select and results samples, JSON `AudioCue`s
     /// into the gameplay sound files.
     #[wasm_bindgen(js_name = uiAudio)]
     pub fn ui_audio(&mut self) -> String {
@@ -501,7 +501,7 @@ fn image_map(
             .to_vec();
         images.insert(name, bytes);
     }
-    // v6 分批占位播种：空字节让探针命中（解析层只记名字不解码）——
+    // 分批占位播种：空字节让探针命中（解析层只记名字不解码）——
     // found/missing 与纹理槽位链路完整；空字节在 GpuSkin::build 里
     // 走既有解码失败路径 = decoded=false 的 fallback 槽位（无字节不占
     // uploads），loadSkinElement 的 replace_texture 因此有槽可换。
@@ -517,7 +517,7 @@ fn image_map(
     Ok(images)
 }
 
-/// GPU spike: opaque handle to an awaited wgpu device + canvas surface.
+/// GPU init: opaque handle to an awaited wgpu device + canvas surface.
 /// `gpuInit` is async (WebGPU/WebGL2 adapter acquisition is a JS promise);
 /// everything after is sync, so the handle is handed to
 /// [`WasmPreview::gpu_attach`].
@@ -526,7 +526,7 @@ pub struct GpuDeviceHandle {
     inner: crate::gpu::pipeline::GpuDevice,
 }
 
-/// GPU spike: request an adapter against `canvas` (WebGPU preferred,
+/// GPU init: request an adapter against `canvas` (WebGPU preferred,
 /// wgpu's WebGL2 backend as fallback) — JS awaits the returned Promise.
 /// Rejections carry the reason for the status line.
 #[wasm_bindgen(js_name = gpuInit)]

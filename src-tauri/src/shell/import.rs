@@ -1,4 +1,4 @@
-//! Import (spec §8.3 代录闭环): .osz chart packs and .osk skin packs are
+//! Import: .osz chart packs and .osk skin packs are
 //! plain ZIP archives. Chart packs extract into the app's OWN library
 //! directory (never touching osu!'s Songs) and get MD5-indexed so .osr
 //! pairing and the song-select library treat imported charts exactly like

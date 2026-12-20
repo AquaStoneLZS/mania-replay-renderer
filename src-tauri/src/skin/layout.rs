@@ -71,8 +71,8 @@ pub struct ManiaLayout {
     /// Whether the LN tail cap draws vertically flipped (the v2.5+
     /// engine default; skin key `NoteFlipWhenUpsideDownT: 0` disables).
     /// **Version-gated**: skins below 2.5 never flip (the flip behaviour
-    /// shipped with 2.5 — we used to flip unconditionally, mis-rendering
-    /// legacy skins).
+    /// shipped with 2.5 — unconditional flipping mis-renders legacy
+    /// skins).
     pub note_tail_flipped: bool,
     /// `[General] AnimationFramerate`: None = unset/≤0 — the stable `-1`
     /// semantic, all frames of an animation play within one second;
@@ -189,9 +189,9 @@ fn colour_or(props: &dyn Fn(&str) -> Option<String>, key: &str, default: [u8; 4]
 /// Port of prelude `parse_comma_ints_or`, upgraded to FLOATS per stable:
 /// lazer's `parseArrayValue` uses `float.TryParse` (with 0 on failure —
 /// ppy/osu#26464 pins that as stable behaviour), and real skins ship
-/// fractional widths (`FTR.LK v2` 5K: `66.66×5` — i32 parsing zeroed all
-/// five columns). Empty string → the default list. A single value yields a
-/// one-entry list — callers expand it per column/gap.
+/// fractional widths (a 5K skin's `66.66×5` — integer parsing would zero
+/// all five columns). Empty string → the default list. A single value
+/// yields a one-entry list — callers expand it per column/gap.
 fn comma_floats_or(props: &dyn Fn(&str) -> Option<String>, key: &str, default: &[f32]) -> Vec<f32> {
     match props(key) {
         Some(v) if !v.trim().is_empty() => v
@@ -219,8 +219,8 @@ fn expand<T: Copy + Default>(list: &[T], n: usize) -> Vec<T> {
 }
 
 /// Per-column element names: ini key `{plural}{i}{suffix}`, default name
-/// `{default_prefix}{key_texture}{suffix}`（P2-7 单一来源——key/note 及
-/// 其 D/H/L/T 变体共用，default_for 与 resolve 不再各持一份默认名）。
+/// `{default_prefix}{key_texture}{suffix}`（单一来源——key/note 及
+/// 其 D/H/L/T 变体共用，default_for 与 resolve 用同一份默认名）。
 fn column_names(
     props: &dyn Fn(&str) -> Option<String>,
     keys: usize,
@@ -281,7 +281,7 @@ impl ManiaLayout {
             song_select_inactive_text: [255, 255, 255, 255],
             cursor_centre: true,
             // 默认名走与 resolve 同一 column_names 单源（props 恒 None = 纯
-            // 默认名；P2-7 消双份）。
+            // 默认名）。
             key_image: column_names(&|_| None, keys, "KeyImage", "", "mania-key"),
             key_image_down: column_names(&|_| None, keys, "KeyImage", "D", "mania-key"),
             note_image: column_names(&|_| None, keys, "NoteImage", "", "mania-note"),
@@ -400,8 +400,8 @@ impl ManiaLayout {
                     == Some(keys)
         });
         let Some(section) = section else {
-            // 无匹配 [Mania] 段：版本门是引擎级的，不吃段匹配（深审 P1
-            // ——无段时无 ini 键可读，纯版本判定）。
+            // 无匹配 [Mania] 段：版本门是引擎级的，不吃段匹配（无段时
+            // 无 ini 键可读，纯版本判定）。
             if layout.skin_version < 2.5 {
                 layout.note_body_style = 0;
                 layout.note_tail_flipped = false;
@@ -435,11 +435,10 @@ impl ManiaLayout {
             keys,
         );
         // stable clamps HitPosition into [240, 480] (top-measured in the
-        // 480-unit playfield): lazer's decoder ports it verbatim and peppy's
-        // commit c002184 / PR #11186 states it "matches osu-stable"; the
-        // community formula thread (976158) confirms "0 reads as 240".
-        // Unclamped 0/negatives zero the scroll speed and pin every note
-        // above the canvas (the "4K chart plays empty" bug).
+        // 480-unit playfield): lazer's decoder ports it verbatim and its
+        // source states it "matches osu-stable"; stable replays confirm
+        // "0 reads as 240". Unclamped 0/negatives zero the scroll speed
+        // and pin every note above the canvas (a 4K chart plays empty).
         layout.hit_position = float_or(&get, "HitPosition", layout.hit_position).clamp(240.0, 480.0);
         layout.light_position = float_or(&get, "LightPosition", layout.light_position);
         layout.score_position = float_or(&get, "ScorePosition", layout.score_position);
@@ -472,9 +471,9 @@ impl ManiaLayout {
         layout.colour_hold = colour_or(&get, "ColourHold", [255, 191, 51, 255]);
         layout.colour_break = colour_or(&get, "ColourBreak", [255, 0, 0, 255]);
 
-        // P2-7：六族列名全走 column_names 单源（suffix 拼接 ini 键与默认名）。
+        // 六族列名全走 column_names 单源（suffix 拼接 ini 键与默认名）。
         layout.key_image = column_names(&get, keys, "KeyImage", "", "mania-key");
-        // Pressed keys: prelude reads `KeyImage{i}D` (the 神人4色4k dialect).
+        // Pressed keys: prelude reads `KeyImage{i}D` (a common skin dialect).
         layout.key_image_down = column_names(&get, keys, "KeyImage", "D", "mania-key");
         layout.note_image = column_names(&get, keys, "NoteImage", "", "mania-note");
         layout.note_head = column_names(&get, keys, "NoteImage", "H", "mania-note");
@@ -514,7 +513,7 @@ impl ManiaLayout {
     /// `LightingNWidth`/`LightingLWidth` ini value or, unset, the column
     /// width; skins declaring Version < 2.5 keep scale 1 (native size).
     /// lazer lives in a 1.6×-taller unit space where 1 texture px = 1 unit,
-    /// so our 480-unit width divides by 1.6. FTR.LK anchor: 52 px × (75/30)
+    /// so our 480-unit width divides by 1.6. Example anchor: 52 px × (75/30)
     /// / 1.6 = 81.25 units ≈ 1.08 columns — pixel-verified against stable
     /// (glow/column ratio measured 1.00–1.04).
     pub fn light_draw_units(&self, tex_w_1x_px: f32, ini_width: f32, column: usize) -> f32 {

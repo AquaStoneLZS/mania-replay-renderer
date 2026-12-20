@@ -1,4 +1,4 @@
-//! GPU spike (PLAN D11): draw-list generation acceptance.
+//! GPU draw-list generation acceptance (PLAN D11).
 //!
 //! The draw list is a line-by-line copy of `StageRenderer::draw`; these
 //! tests pin the copied semantics that matter visually: cap bottom-anchoring,
@@ -139,7 +139,7 @@ fn fallback_tap_and_receptor_geometry() {
     }
 }
 
-/// 轨道平移（批次二）：pan 以 osu 单位整体平移列几何（受体/note x 全体
+/// 轨道平移：pan 以 osu 单位整体平移列几何（受体/note x 全体
 /// +pan×scale，Y 不动）；皮肤模式（centered=false）pan 被忽略——
 /// ColumnStart 权威。CPU 像素侧对应断言在 tests/render.rs。
 #[test]
@@ -552,7 +552,7 @@ fn animated_note_switches_slots_on_the_shared_clock() {
     assert_eq!(cap_slot(&list), frame1, "GPU switches to frame 1 on the shared clock");
 }
 
-/// Light sprites (刀C) carry their blend modes: the stage light rides
+/// Light sprites carry their blend modes: the stage light rides
 /// Multiplicative while its key is down, the lightingN flash rides
 /// Additive inside the 200ms window, and everything reverts to Normal
 /// once the window closes. Same no-fallback rule: undecoded lights push
@@ -641,10 +641,10 @@ fn light_fades_reach_the_gpu_draw_list() {
     assert!(feq(adds[1].tint[0], 0.5), "fade-out glow at half alpha: {:?}", adds[1]);
 }
 
-/// 刀② S-3：overhold（按住拖过尾）时判定线吃掉 LN——尾 cap 底边钉在判定
+/// overhold（按住拖过尾）时判定线吃掉 LN——尾 cap 底边钉在判定
 /// 线（603px），而非继续下坠（无钳位时 = (402+56)×1.5 = 687px）。CPU 像素
 /// 断言在此夹具下被 fallback receptor 覆盖不可分辨，几何断言是决定性手
-/// 段；CPU/GPU 钳位代码逐字镜像（pitfall §10 已人工比对）。
+/// 段；CPU/GPU 钳位代码逐字镜像（pitfall §10）。
 #[test]
 fn overhold_pins_the_tail_cap_at_the_line() {
     let notes = chart_notes("64,192,3000,128,0,3500:0:0:0:");
@@ -670,7 +670,7 @@ fn overhold_pins_the_tail_cap_at_the_line() {
     );
 }
 
-/// hub HUD（阶段 3）：分数 8 位右对齐、判定显示 220ms 生命周期、血条竖置
+/// hub HUD：分数 8 位右对齐、判定显示 220ms 生命周期、血条竖置
 /// 旋转裁剪、acc 链与进度盘段数——精灵级几何/纹理断言。
 #[test]
 fn hub_hud_reaches_the_draw_list() {
@@ -701,7 +701,7 @@ fn hub_hud_reaches_the_draw_list() {
         ));
     }
     // 夹具刻意非 35 高：防止 score_row_h 硬编码回退与贴图推导巧合同值
-    //（二轮审查抓到的遮蔽回归正是被 10×14 夹具放行的）。
+    //（score_row_h 的遮蔽回归正是靠这一高度差暴露的）。
     files.push(("score-percent.png", png(100, 8, [255, 0, 255, 255])));
     files.push(("mania-hit300g.png", png(20, 20, [255, 0, 0, 255])));
     files.push(("scorebar-bg.png", png(40, 8, [30, 30, 30, 255])));
@@ -733,7 +733,7 @@ fn hub_hud_reaches_the_draw_list() {
     );
 
     // 分数：8 位、盒顶 0（贴图自带顶空）、右缘 1268.5（=1280−11.5）、
-    // 每位盒 9.0×18.0。勘误后公式：字体 = 1x 贴图 × k × (canvas_h/768)。
+    // 每位盒 9.0×18.0。公式：字体 = 1x 贴图 × k × (canvas_h/768)。
     let font_px = 720.0 / 768.0;
     let digit_h = 20.0 * 0.96 * font_px;
     let digit_w = 10.0 * 0.96 * font_px;
@@ -752,7 +752,7 @@ fn hub_hud_reaches_the_draw_list() {
     );
 
     // acc 行：行顶 = 0 + 分数行高(贴图 20×0.96×font_px) + 行距 4.5——钉住
-    // score_row_h 走贴图真实高度（遮蔽回归在此爆）；percent 垫片按 acc
+    // score_row_h 走贴图真实高度（score_row_h 若硬编码会在此失配）；percent 垫片按 acc
     // 缩放、右缘贴分数锚，acc 链整体左移垫片宽。
     let acc_row_top = digit_h + 4.5;
     let acc_digit_h = 20.0 * 0.576 * font_px;
@@ -806,8 +806,8 @@ fn hub_hud_reaches_the_draw_list() {
     assert!(feq(judg[0].dst[0] + judg[0].dst[2] / 2.0, 640.0), "舞台水平中心");
     assert!(feq(judg[0].dst[1] + judg[0].dst[3] / 2.0, 450.0), "ScorePosition 300×1.5");
 
-    // 血条：bg 竖条（等比 5.25 × 26.25（两轴 = 1x 像素 × 0.7 × k768——stageScale≡1），
-    // stable 行为取证）在 stage 右缘外 1osupx；colour 半长裁剪（hp=0.5）
+    // 血条：bg 竖条（等比 5.25 × 26.25（两轴 = 1x 像素 × 0.7 × k768——stageScale≡1，
+    // stable 实机行为）在 stage 右缘外 1osupx；colour 半长裁剪（hp=0.5）
     // + uv 裁剪 [0.5, 0, 0, 1]。
     let bg = list
         .iter()
@@ -821,7 +821,7 @@ fn hub_hud_reaches_the_draw_list() {
     assert!(feq(col.uv[1], 0.5), "art 左边缘(=新底)裁剪 ×hp");
 }
 
-/// HUD 动画批：弹跳/断连重影/追赶显示值经 HubDisplay 到达精灵层。
+/// HUD 动画：弹跳/断连重影/追赶显示值经 HubDisplay 到达精灵层。
 #[test]
 fn hub_combo_animations_reach_the_draw_list() {
     use osr_reply_loader::hub::{HubDisplay, HubSnapshot};
@@ -917,7 +917,7 @@ fn hub_combo_animations_reach_the_draw_list() {
     // ColourHold：无 held 时主数字为白（tint=α），上面已断言。
 }
 
-/// 血条解耦（②）：全透明 1×1 占位 bg（皮肤藏底图惯用手法，FTR.LK 实证）
+/// 血条解耦：全透明 1×1 占位 bg（皮肤藏底图惯用手法）
 /// 不得连带杀掉填充条——colour 独立绘制、几何由自身尺寸兜底。
 #[test]
 fn scorebar_colour_survives_transparent_bg() {
@@ -957,7 +957,7 @@ fn scorebar_colour_survives_transparent_bg() {
     );
 }
 
-/// 进度盘三件套（stable 规格）：楔（r=10 ×屏高/480，α0.6 预乘，12 点顺时针）
+/// 进度盘三件套（stable 实机行为）：楔（r=10 ×屏高/480，α0.6 预乘，12 点顺时针）
 /// → 描边环（circularmetre 近似，×屏高/768）→ 中心圆点（⌀2.75 ×屏高/768），
 /// 各为一个着色器抗锯齿圆盘精灵（uv[3] = DISC_MARK），同心于 acc 行中线。
 fn dial_discs(list: &[osr_reply_loader::gpu::Sprite]) -> Vec<&osr_reply_loader::gpu::Sprite> {
@@ -1052,8 +1052,8 @@ fn song_progress_dial_matches_legacy_spec() {
 }
 
 /// 进度盘位置不随 acc 文本变化：100.00%（三位整数）与 99.98%（两位）两帧
-/// 的进度盘精灵必须同位（曾锚在实际字形最左缘，acc 掉出 100% 时整盘
-/// 右移一个字宽）。"1" 刻意比其它数字窄，覆盖字形宽度差带来的抖动；
+/// 的进度盘精灵必须同位（锚点不得取实际字形最左缘——否则 acc 掉出 100%
+/// 时整盘右移一个字宽）。"1" 刻意比其它数字窄，覆盖字形宽度差带来的抖动；
 /// 盘心垂直落在 acc 数字行中线上。
 #[test]
 fn song_progress_dial_does_not_follow_acc_width() {
@@ -1116,7 +1116,7 @@ fn song_progress_dial_does_not_follow_acc_width() {
     assert!(feq(cy, acc_digit.dst[1] + glyph_h / 2.0), "盘心 {cy} 与 acc 行中线齐平 {:?}", acc_digit.dst);
 }
 
-/// 深审②建议：不透明 1×1 占位 bg（paints_any=true）时填充条不得负偏移
+/// 不透明 1×1 占位 bg（paints_any=true）时填充条不得负偏移
 /// 压进轨道；bg 存在 + colour 缺失只画 bg；两者皆缺零血条精灵。
 #[test]
 fn scorebar_opaque_placeholder_clamps_fill_to_bar_edge() {
@@ -1185,7 +1185,7 @@ fn scorebar_opaque_placeholder_clamps_fill_to_bar_edge() {
     );
 }
 
-/// ⑤ miss 灰化：视觉 miss 集合中的 tap = DarkGray tint；命中 =
+/// miss 灰化：视觉 miss 集合中的 tap = DarkGray tint；命中 =
 /// 不存在；head miss 的 LN = body/tail 同灰（保贴图继续下坠）。
 #[test]
 fn missed_notes_carry_dark_gray_tint() {
@@ -1235,7 +1235,7 @@ fn missed_notes_carry_dark_gray_tint() {
     );
 
     // C. head miss 的 LN（hold 3000→3500，now=3400：尾件未过线、整根在屏）：
-    //    body/tail 与 head 全部灰化（整根 DarkGray，深审⑤要求真 LN 传导断言）。
+    //    body/tail 与 head 全部灰化（整根 DarkGray——灰化传导到整根 LN 的断言）。
     let notes_ln = chart_notes("64,192,3000,128,0,3500:0:0:0:");
     let mut missed_ln = HashSet::new();
     missed_ln.insert((0usize, 0usize)); // head
@@ -1246,7 +1246,7 @@ fn missed_notes_carry_dark_gray_tint() {
         &HashSet::new(), &HashSet::new(), &missed_ln, &p_c, GPU_TIER_FULL,
     );
     // caps（head+tail）= DarkGray tint；body = 无贴图 fallback 紫块的
-    // u8 量化灰（深审⑤：head-miss 传导 body_gray 的真 LN 断言）。
+    // u8 量化灰（head-miss 传导 body_gray 的真 LN 断言）。
     let gray_caps = list_c
         .iter()
         .filter(|sp| feq(sp.tint[0], k) && feq(sp.tint[3], 1.0))
@@ -1261,7 +1261,7 @@ fn missed_notes_carry_dark_gray_tint() {
     );
 }
 
-/// ⑤' 血条装载期旋转（M4 回归钉）：2×3 art、唯一不透明像素在左上 (0,0)。
+/// 血条装载期旋转：2×3 art、唯一不透明像素在左上 (0,0)。
 /// CCW 90°（art 左缘→新底）后应为 3×2、该像素落到左下 (0,1)。
 #[test]
 fn scorebar_texture_is_pre_rotated_ccw() {

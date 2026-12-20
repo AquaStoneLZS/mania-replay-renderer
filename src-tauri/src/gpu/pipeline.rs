@@ -8,7 +8,7 @@
 //! - **Premultiplied src-over**: skin textures are premultiplied RGBA8
 //!   (tiny-skia's native layout), so blending is `(ONE,
 //!   ONE_MINUS_SRC_ALPHA)` — the exact composite the CPU renderer does.
-//! - **Instanced quads, one draw per sprite** (spike simplification; a few
+//! - **Instanced quads, one draw per sprite** (a few
 //!   hundred draw calls are well under 1 ms on any GPU). The batch-ready
 //!   shape is kept: all instances live in ONE vertex buffer and sprites
 //!   sharing a texture could become one instanced draw later — the per-
@@ -99,10 +99,9 @@ pub async fn request(canvas: web_sys::HtmlCanvasElement) -> Result<GpuDevice, St
         .map_err(|e| format!("request_device: {e}"))?;
     // Surface EVERY wgpu error in the webview console. Uncaptured
     // validation errors are otherwise completely silent (the browser's
-    // GPUDevice.onuncapturederror has no listener) — the misaligned
-    // texture uploads that blacked the whole GPU preview went unnoticed
-    // for three rounds because of exactly this. The closure captures
-    // nothing, so it satisfies the handler's Send + Sync bound.
+    // GPUDevice.onuncapturederror has no listener), so a broken upload
+    // would black the canvas with nothing to diagnose from. The closure
+    // captures nothing, so it satisfies the handler's Send + Sync bound.
     device.on_uncaptured_error(std::sync::Arc::new(|error| {
         web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&format!(
             "wgpu uncaptured error: {error}"
@@ -233,8 +232,8 @@ pub(crate) struct GpuRenderer {
     instance_buf: wgpu::Buffer,
     instance_cap: usize,
     /// Uploaded static-layer identity (slot SLOT_STATIC is re-uploaded when
-    /// it changes — key = size + the CPU side's rebuild VERSION, P2-4: the
-    /// layer now also varies with BG brightness, which the version covers).
+    /// it changes — key = size + the CPU side's rebuild VERSION, which also
+    /// covers BG-brightness changes of the layer).
     static_uploaded: Option<(u32, u32, u32)>,
     uploaded: usize,
     max_texture_size: u32,
@@ -253,9 +252,9 @@ impl GpuRenderer {
             label: Some("preview-sprite"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
-        // The viewport uniform was REMOVED: bisection tier1 proved its data
-        // flow never reached the shader on WebGPU (bare quad red, uniform-
-        // mapped quad magenta = every vertex clipped). The canvas is a
+        // No viewport uniform: on WebGPU a uniform-mapped viewport never
+        // reaches the shader (every vertex clips — bare quad red, uniform-
+        // mapped quad magenta in the tier bisection). The canvas is a
         // fixed 1920x1080 (WasmPreview hardcodes it), so the shader carries
         // VIEWPORT as a compile-time constant. Group 0: sampler + texture.
         let tex_bind_layout =
@@ -280,8 +279,8 @@ impl GpuRenderer {
                     },
                 ],
             });
-        // Bisection pipelines: one per tier, each isolating exactly one
-        // suspect link (see gpu/mod.rs SHADER for the per-tier entry
+        // One pipeline per tier, each isolating exactly one link of the
+        // GPU pipeline (see gpu/mod.rs SHADER for the per-tier entry
         // points). Tier 4 is the shipping path.
         let pipeline_layout_none =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -757,9 +756,9 @@ impl GpuRenderer {
     fn write_texture_level(&self, texture: &wgpu::Texture, level: u32, w: u32, h: u32, rgba: &[u8]) {
         // WebGPU rejects any multi-row copy whose bytes_per_row is not a
         // multiple of 256: the write is dropped as a validation error and
-        // the texture stays uninitialised (all-transparent) — the exact
-        // mechanism of the "GPU canvas is black" spike bug (FTR.LK notes/
-        // receptors are 75/150px wide → 300/600B rows). Aligned widths
+        // the texture stays uninitialised (all-transparent) — a skin with
+        // notes/receptors 75/150px wide (→ 300/600B rows) uploads nothing
+        // this way and the canvas stays black. Aligned widths
         // upload as-is; anything else goes through a row-padded staging
         // buffer (fit_to_max's downsampled widths are arbitrary too).
         let raw_bpr = 4 * w;
@@ -1070,12 +1069,12 @@ fn mip_weights(len: usize, index: usize) -> [u64; 3] {
     }
 }
 
-/// Guard against GPU max-texture limits: troll 投皮 bodies go up to
+/// Guard against GPU max-texture limits: 投皮 LN bodies go up to
 /// 128×40000, desktop WebGL2 often tops out at 8192–16384. Nearest
 /// subsampling keeps the premultiplied bytes exact (no blending) and the
 /// draw-list's NORMALIZED uvs map the downsampled texture identically —
 /// the sprite geometry never changes. Degradation: that one texture loses
-/// resolution (reported as a known spike limitation).
+/// resolution (a warning is printed).
 fn fit_to_max(w: u32, h: u32, bytes: Vec<u8>, max: u32) -> (u32, u32, Vec<u8>) {
     if w <= max && h <= max {
         return (w, h, bytes);

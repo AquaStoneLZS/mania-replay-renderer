@@ -1,13 +1,13 @@
 //! scores.db reader — stable's local score database (`scores.db` next to
-//! osu!.exe). READ-ONLY by policy (spec §8.3): the leaderboard displays
+//! osu!.exe). READ-ONLY by policy: the leaderboard displays
 //! what stable recorded; this app never accumulates or writes back.
 //!
 //! Field order per the osu! wiki "Legacy database file structure"
-//! (github.com/ppy/osu/wiki), fetched 2026-10-05. The per-score record is
+//! (github.com/ppy/osu/wiki). The per-score record is
 //! the .osr score struct minus the lifebar graph (empty string here) — the
 //! scalar/string primitives are shared with [`crate::osr`].
 //!
-//! Verified against the wiki: header = int version + int beatmap count;
+//! Layout per the wiki: header = int version + int beatmap count;
 //! per beatmap = string md5 + int score count; per score = byte mode, int
 //! version, string beatmap md5, string player, string replay md5, shorts
 //! 300/100/50/geki/katu/miss, int score, short combo, bool perfect, int
@@ -48,7 +48,7 @@ pub struct ScoreEntry {
 impl ScoreEntry {
     /// Whether this stored score is the replay being played: replay MD5 when
     /// both sides have one, otherwise timestamp + player + score all equal.
-    /// 用户裁定 2026-12-07：偏离 stable，游玩内榜排除正在播放的回放
+    /// 刻意偏离 stable：游玩内榜排除正在播放的回放
     /// (stable keeps it listed); only the in-game board uses this.
     pub fn is_replay(&self, replay: &crate::osr::Replay) -> bool {
         if !self.replay_md5.is_empty() && !replay.replay_md5.is_empty() {

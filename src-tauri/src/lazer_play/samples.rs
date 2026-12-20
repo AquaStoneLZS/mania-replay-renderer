@@ -436,7 +436,7 @@ pub struct GameplayAudio {
 }
 
 /// Channel gains of a balanced stereo sample: the far side is turned
-/// down linearly (our reading of BASS's `BASS_ATTRIB_PAN` on stereo).
+/// down linearly (BASS's `BASS_ATTRIB_PAN` on a stereo sample).
 pub fn balance_gains(balance: f64) -> [f64; 2] {
     [(1.0 - balance).min(1.0), (1.0 + balance).min(1.0)]
 }

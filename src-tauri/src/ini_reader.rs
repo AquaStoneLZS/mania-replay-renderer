@@ -29,7 +29,7 @@ pub fn parse_ini(content: &str) -> Vec<Section> {
         // LegacyDecoder.StripComments). Skins ship annotated values like
         // `ColumnWidth: 66,66,66,66 //66 77` — without this, the annotated
         // entry fails the per-column int parse and collapses to 0 (the
-        // "4K chart renders three tracks" bug on Cirno/simytna).
+        // "4K chart renders three tracks" bug seen on some skins).
         let no_comment = match raw.find("//") {
             Some(i) => &raw[..i],
             None => raw,

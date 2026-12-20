@@ -13,9 +13,9 @@ fn open(path: &str) -> SongAudio {
     SongAudio::open(std::fs::read(path).unwrap(), None).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
-/// One decode from the start, as stereo frames: as the pre-on-demand
-/// decoder gave them (failed packets dropped), as `SongAudio` lays them
-/// out (each packet at its container length), and how many packets failed.
+/// One decode from the start, as stereo frames: as a plain decode gives
+/// them (failed packets dropped), as `SongAudio` lays them out (each packet
+/// at its container length), and how many packets failed.
 fn decode_whole(bytes: Vec<u8>) -> (Vec<[f32; 2]>, Vec<[f32; 2]>, usize) {
     use symphonia::core::{
         audio::SampleBuffer, codecs::CODEC_TYPE_NULL, errors::Error, formats::FormatOptions,
@@ -150,7 +150,7 @@ fn tempo_starts_at_the_seek_sample_and_keeps_pitch() {
 /// every `SONG_CORPUS_STRIDE`-th mp3/ogg under the folder (default 1) must
 /// read, in seeking order, exactly what one decode from the start gives
 /// (each packet at its container length). Files where that layout differs
-/// from the old decoder's (packets that fail or decode to another length),
+/// from a plain decode's (packets that fail or decode to another length),
 /// files that do not open, and files only `SongAudio` opens (by skipping
 /// a malformed ID3v2 tag the reference decode fails on) are listed.
 #[test]

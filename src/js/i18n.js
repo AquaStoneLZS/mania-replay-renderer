@@ -1,4 +1,4 @@
-// Minimal i18n runtime (P1.5): locale pick + data-i18n scan, following the
+// Minimal i18n runtime: locale pick + data-i18n scan, following the
 // osu-skin-configurator dialect (per-locale flat keys, _name meta).
 // zh-CN is the base locale — unknown keys fall back to it, then to the key
 // itself.

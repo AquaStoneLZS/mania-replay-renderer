@@ -236,14 +236,14 @@ pub struct SceneSpec {
     /// The replay's Hidden / Fade In / Cover / Flashlight.
     #[serde(default)]
     pub visual_mods: super::visual_mods::VisualMods,
-    /// Song select (L4.1), when lazer's library has the chart.
+    /// Song select, when lazer's library has the chart.
     #[serde(default)]
     pub select: Option<super::select::SelectSpec>,
     /// Translations by lookup (`namespace:key`); missing ones use the
     /// string's English fallback.
     #[serde(default)]
     pub strings: BTreeMap<String, String>,
-    /// Gameplay samples (L3.5); their bytes are among `files`.
+    /// Gameplay samples; their bytes are among `files`.
     #[serde(default)]
     pub sounds: super::samples::SoundSpec,
     /// The chart's `BeatmapUserSettings.Offset` (ms, beatmap time).

@@ -50,7 +50,7 @@ impl AnimTiming {
 /// Element-class timing rule — the ONE place mapping an `ElementKind` to
 /// its piece semantics, shared by the CPU renderer and the GPU skin build
 /// (pitfall §10: never derive the same rule twice). **逐变体显式臂**（无
-/// `_ =>` 通配——新增 ElementKind 时此处在编译期报漏，重构 P2-1）。
+/// `_ =>` 通配——新增 ElementKind 时此处在编译期报漏）。
 pub fn timing_for(
     kind: &crate::skin::ElementKind,
     frame_count: usize,
@@ -193,7 +193,7 @@ mod tests {
         );
     }
 
-    /// 对拍 v6 通配时代的 timing_for 映射：六个特例规则 + 其余全 note_family。
+    /// timing_for 映射对拍：六个特例规则 + 其余全 note_family。
     #[test]
     fn timing_for_explicit_arms_match_legacy_wildcard() {
         use crate::skin::ElementKind as K;

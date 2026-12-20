@@ -161,13 +161,13 @@ mod tests {
             keys: 4,
             stars: None,
         };
-        let r = replay("ChiZeSQR", Some(meta));
+        let r = replay("Player", Some(meta));
         assert!(Query::parse("  ").is_none());
         let hit = |q: &str| Query::parse(q).unwrap().matches(&r);
         assert!(hit("lemon"));
         assert!(hit("MARS challenge"));
         assert!(hit("レモン"));
-        assert!(hit("chize mapper"));
+        assert!(hit("play mapper"));
         assert!(!hit("lemon orange"));
         // No metadata: only the player name can match.
         let bare = replay("Someone", None);

@@ -1,7 +1,5 @@
-// Drag & drop entry + session loading flows. Ported from the legacy
-// openReplay / openAutoSession / onDragDropEvent in src/js/app.js —
-// including the error branch surface (every failure lands on the status
-// line as "出错了: <rust message>"). The staged progress card
+// Drag & drop entry + session loading flows. Every failure lands on the
+// status line as "出错了: <rust message>". The staged progress card
 // (core/loading.js) covers the session loads.
 //
 // Other modules reach the flows through ctx.sessions (registered in init).
@@ -55,15 +53,15 @@ function parseSongMeta(chartText) {
   return out;
 }
 
-// Everything a session opening pushes into the store (the legacy applyMeta
-// state slice). `nowMs: 0` resets the playhead; keepPosition paths restore
+// Everything a session opening pushes into the store.
+// `nowMs: 0` resets the playhead; keepPosition paths restore
 // it right after.
 function metaPatch(meta, data, skinStack) {
   setSelectMs(Number(meta.intro_ms));
   return {
     open: true,
     nowMs: Number(meta.play_start_ms) || 0, // 拖入直接落游玩开头——选曲段留给时间轴
-              // 左拖/段末重看（2026-10-06 用户裁定，替代旧"落选曲段起点" §8.4 旧行为）
+              // 左拖/段末重看
     playStartMs: Number(meta.play_start_ms) || 0,
     skipPlan: JSON.parse(meta.skip_plan || 'null'),
     durationMs: Number(meta.duration_ms) || 100000,
@@ -88,10 +86,9 @@ function metaPatch(meta, data, skinStack) {
 }
 
 // Bring the pipeline up after a session rebuild (the caller has already
-// rendered the first frame on CPU). The legacy build ran BOTH the applyMeta
-// auto-entry (switchToGpu(3)) and reattachGpuAfterReload after a GPU-session
-// rebuild — two concurrent gpuInit calls on one canvas. Deduplicated here
-// into exactly one bring-up; end state is identical (GPU, tier restored).
+// rendered the first frame on CPU). Exactly one bring-up per rebuild —
+// two concurrent gpuInit calls on one canvas freeze the window; the end
+// state is identical (GPU, tier restored).
 async function firstFrameAndGpu(wasGpu) {
   const s = store.get();
   if (wasGpu && s.gpuBackend) {
@@ -127,15 +124,15 @@ function followReplayRenderMode(scoreMode) {
 // it, except a settings rebuild of the same replay (keepSettings).
 async function openReplay(osrPath, keepSettings = false, recent = null) {
   // begin 与 try 之间必须零语句：transport.stop/setStatus 会同步广播
-  // store，监听器一旦抛异常 finally 不达、闸永久卡死（深审 P1）。
+  // store，监听器一旦抛异常 finally 不达、闸永久卡死。
   if (!beginSessionRebuild()) return;
   try {
     startLoading('load.replay');
     const openedAt = new Date();
     ctx.transport.stop();
     // Session fields (sessionKind/osrPath/…) commit on the SUCCESS path only:
-    // writing them up front left the chips claiming a replay session after a
-    // failed load (state drift the deep review caught).
+    // writing them up front would leave the chips claiming a replay session
+    // after a failed load.
     store.setStatus(window.I18N.t('status.loading'));
     await ensureWasm();
     await warmSceneFonts();
@@ -184,7 +181,7 @@ async function openReplay(osrPath, keepSettings = false, recent = null) {
         ?? (keepSettings && current.recentReplay?.replayPath === osrPath ? current.recentReplay : null),
     });
     ctx.transport.render(ctx.store.get().nowMs); // 游玩首帧（游玩段起点）
-    // 分批加载（v6）：缓冲门背景 + 结算/选曲家族后台分片热更新。
+    // 分批加载：缓冲门背景 + 结算/选曲家族后台分片热更新。
     setBufferBackground(`data:image/png;base64,${data.images['__bg__.png'] || ''}`);
     void kickDeferredLoad(data);
     store.setStatus(window.I18N.t('status.ready'));
@@ -204,7 +201,7 @@ async function openReplay(osrPath, keepSettings = false, recent = null) {
 // autoplay stream. `keepPosition` is the skin-change path — the
 // session rebuilds but the playhead stays; a fresh open resets to 0.
 async function openAutoSession(chartPath, keepPosition, rate = store.get().autoRate, keepSettings = keepPosition) {
-  // 与 openReplay 同款：begin 后紧贴 try（深审 P1——闸泄漏防线）。
+  // 与 openReplay 同款：begin 后紧贴 try（闸泄漏防线）。
   if (!beginSessionRebuild()) return;
   try {
     startLoading('load.chart');
@@ -262,7 +259,7 @@ async function openAutoSession(chartPath, keepPosition, rate = store.get().autoR
 }
 
 // Route a set of picked / dropped paths. Multi-file: .osr wins over
-// everything; packages (.osz/.osk/.zip, 工⑧) next; .7z is explicitly
+// everything; packages (.osz/.osk/.zip) next; .7z is explicitly
 // unsupported; then bare .osu.
 async function openPaths(paths) {
   // A skin change in flight (e.g. the settings panel auto-applied on this
@@ -288,7 +285,7 @@ async function openPaths(paths) {
     return;
   }
   const osu = paths.find((path) => path.toLowerCase().endsWith('.osu'));
-  // A fresh chart always previews at 1.0x (no rate control, plan §5).
+  // A fresh chart always previews at 1.0x (no rate control).
   if (osu) void openAutoSession(osu, false, 1.0);
 }
 
@@ -347,7 +344,7 @@ export default {
     });
   },
   onState(s) {
-    // Removal-only semantics (legacy): hidden once a session opens.
+    // Removal-only semantics: hidden once a session opens.
     if (s.open !== lastOpen) {
       lastOpen = s.open;
       dropHint.classList.toggle('drop-hint--hidden', s.open);

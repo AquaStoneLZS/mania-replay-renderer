@@ -1,4 +1,4 @@
-//! The carousel's panels (L4.1b): the shared `Panel` frame, the group
+//! The carousel's panels: the shared `Panel` frame, the group
 //! headers and the standalone difficulty.
 //!
 //! Lazer source: osu.Game/Screens/Select/Panel.cs, PanelGroup.cs,

@@ -1,4 +1,4 @@
-//! What the native side resolves for lazer's song select (PLAN D14, L4.1):
+//! What the native side resolves for lazer's song select (PLAN D14):
 //! the carousel's panels around the selection, with their text, colours
 //! and backgrounds already looked up.
 
@@ -46,11 +46,11 @@ pub struct SelectSpec {
     pub classic_score_display: bool,
     pub detail_mods_filter: bool,
     pub chrome: Option<super::chrome::Chrome>,
-    /// The PlayerLoader after confirmation (L4.2).
+    /// The PlayerLoader after confirmation.
     pub loader: Option<super::loader::LoaderSpec>,
-    /// The results screen after the replay (L4.3).
+    /// The results screen after the replay.
     pub results: Option<super::results::ResultsSpec>,
-    /// The UI samples of song select and the results screen (L4.4).
+    /// The UI samples of song select and the results screen.
     pub sounds: super::sounds::UiSounds,
 }
 

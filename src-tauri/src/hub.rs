@@ -1,7 +1,6 @@
 //! hub 数据层（HUD 的数字来源）——stable ScoreV1 计分、HP 曲线、combo/acc。
 //!
-//! 语义依据：2026-10-03 深挖批考据（
-//! lazer 移植代码 + wiki + 独立复刻三方互证）：
+//! 语义依据：lazer 源码 + osu 官方 wiki：
 //!
 //! - **ScoreV1 mania = 封顶 1M 的 base+bonus 制**，与 standard v1 的连乘
 //!   公式完全不同（无 combo 项、无难度倍率）：
@@ -14,10 +13,10 @@
 //!   血量 100% 判定驱动；逐判定增量表只依赖 HP 值；
 //!   `HpMultiplierNormal` 逐图满分模拟迭代预计算（确定性）；
 //!   fail = 触 0 即终（pass 成绩曲线恒 >0）。
-//! - combo 口径 = stable V1（tick 逐格门 2026-10-11）：LN 1 单位
+//! - combo 口径 = stable V1：LN 1 单位
 //!   （头 +1）+ hold tick 按住期每 100ms 一格（锚=press/regrab，格点须在
 //!   [head, tail] 内且早于松手帧；仅 HUD combo，不进分/acc——#8076/#24618；
-//!   He He He / aleph-0 / 旧对账样本 max combo 与 .osr 头精确一致）。
+//!   重算 max combo 与 .osr 头精确一致）。
 
 use crate::judge::{
     EventInner, GameplayEvent, ManiaJudge, NoteData, Processor, WindowSet, DEFAULT_JUDGEMENT,
@@ -174,10 +173,10 @@ fn hp_ln_half_miss(drain_rate: f64) -> f64 {
 
 /// 逐图 HP 乘数预计算：满分模拟迭代（lazer LegacyDrainingHealthProcessor
 /// 语义——mania 只取 HpMultiplierNormal，testDrop 丢弃；break 段不建模，
-/// 我们的回放时间轴无 break 概念）。
+/// 本渲染器的回放时间轴无 break 概念）。
 ///
 /// `events` = 完整判定事件流（载入时由 Processor 全时间轴跑出）。
-/// 满分模拟 = 每个判定对象都按 PERFECT 计（la lazer 按 beatmap 结构模拟，
+/// 满分模拟 = 每个判定对象都按 PERFECT 计（lazer 按 beatmap 结构模拟，
 /// 与玩家表现无关 → 确定性）。
 pub fn hp_multiplier(events: &[GameplayEvent], drain_rate: f64) -> f64 {
     let thresholds = hp_thresholds(drain_rate);
@@ -286,7 +285,7 @@ pub fn rank_of(acc: f64) -> &'static str {
     }
 }
 
-/// stable song progress bar style (stable 取证 2026-12-07): the pie dial
+/// stable song progress bar style (stable 实机行为): the pie dial
 /// (default) or one of three thin horizontal bars.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -329,7 +328,7 @@ pub struct HubSnapshot {
     /// None = 本图尚无判定或 hub 关闭）。
     pub judgement: Option<(usize, f32)>,
     /// 追赶/动画显示状态（None = 直绘目标值：测试 shorthand、结算快照）。
-    /// 语义依据 = lazer 源码逐行取证。
+    /// 语义依据 = lazer 源码。
     pub display: Option<HubDisplay>,
     /// 进度盘 playable 边界（首物件时刻 / 末物件收尾时刻，歌曲轴 ms；
     /// 会话层预计算填入——lazer SongProgress 的 FirstHitTime/LastHitTime）。
@@ -469,7 +468,7 @@ impl ComboDisplayState {
 ///
 /// `total_notes` = 判定对象总数（Hit+Release 事件总数 = tap 数 + LN 数，
 /// stable 的 LN 合并判定记一个对象）；`unit` 在载入时由预计算给出。
-/// 计分体系（批次四 F2b）：V1 = stable 经典；V2 = stable 的 ScoreV2 mod
+/// 计分体系：V1 = stable 经典；V2 = stable 的 ScoreV2 mod
 /// （200k 组合份 + 800k acc^(2+2acc) 进度份）；Lazer = V3（同构，150k/850k）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScoreMode {
@@ -478,7 +477,7 @@ pub enum ScoreMode {
     Lazer,
 }
 
-/// V2/V3 组合权重：clamp(log₄ combo, 0.5, log₄400)（stable 取证；乘
+/// V2/V3 组合权重：clamp(log₄ combo, 0.5, log₄400)（stable 实机行为；乘
 /// hitValue 后累加）。
 fn v2_combo_weight(combo: f64) -> f64 {
     let l = combo.max(1.0).log(4.0);
@@ -528,8 +527,7 @@ pub struct HubCalculator {
     /// `now ≤ tail` 门，随 hold_start 同生命周期）。
     hold_head: Vec<Option<f32>>,
     hold_tail: Vec<Option<f32>>,
-    /// 每列 LN 头是否真实命中过（miss 头后的重抓是死 note，不得计 tick
-    /// ——深审⑤'阻断 2）。
+    /// 每列 LN 头是否真实命中过（miss 头后的重抓是死 note，不得计 tick）。
     head_hit: Vec<bool>,
     /// 诊断：全图累计折入的 tick 总数（replay-check --hub-max 打印）。
     pub tick_granted: i64,
@@ -583,18 +581,17 @@ impl HubCalculator {
         }
     }
 
-    /// 切换计分体系（会话重判；批次四 F3 接线用；默认 V1）。
+    /// 切换计分体系（会话重判；默认 V1）。
     pub fn set_mode(&mut self, mode: ScoreMode) {
         self.mode = mode;
     }
 
-    /// stable tick 网格（stable 取证 2026-10-11）：锚 t0（press/regrab 时
+    /// stable tick 网格（stable 实机行为）：锚 t0（press/regrab 时
     /// 刻），格点 = t0 + 100k（k ≥ 1），须落在 `[head, tail]` 内（头未到 /
     /// 尾已过不发），且须在松手帧 t1 之前（列按住才被发）——tick 数 =
     /// 落在 `[max(head, t0+100), min(tail, t1−1)]` 的格点数。
-    /// He He He AUTO 实测 106 分毫不差（判别：全局网格与五种 drop/
-    /// regrab 语义候选全数否证，头锚定维持）；旧实现只用 (t0, t1) 数格
-    /// ——晚松越过 tail、提前于 head 的格被多计（V1 样本 combo 虚高之源）。
+    /// 不能只用 (t0, t1) 数格：晚松越过 tail、提前于 head 的格点会被
+    /// 多计，combo 虚高。
     fn hold_ticks(&self, t0: f32, t1: f32, head: f32, tail: f32) -> i32 {
         let hi = tail.min(t1 - 1.0);
         let lo = head.max(t0 + 100.0);
@@ -622,14 +619,12 @@ impl HubCalculator {
                 self.max_points += 1.0;
                 if self.mode == ScoreMode::V1 {
                     let h = HubJudgement::from_index(j);
-                    // ScoreV1（六十图语料定谳）：**先更新 bonus，后按新
-                    // bonus 计分**——Night Sky (2026-04-03) FC 实测 988,139
-                    // 精确命中（先结后更差 124.53）；miss 语义 = 清零（31 张
-                    // miss 图反解 miss 后等效 bonus ≈ 0）。全 MAX FC=1e6 锚不
-                    // 受顺序影响。
+                    // ScoreV1：**先更新 bonus，后按新 bonus 计分**（stable
+                    // 实机行为：按此序重算 988,139 与真实成绩精确一致；
+                    // 先计后更则差 124.53）。miss 语义 = 清零（miss 后等效
+                    // bonus ≈ 0）。全 MAX FC=1e6 锚不受顺序影响。
                     // ⚠ 官方 wiki ScoreV1 页 "Bonus = Bonus **before** this
-                    // hit" 的字面已被本语料否证——勿据 wiki 措辞改回，以
-                    // stable 实测为准。
+                    // hit" 的字面与 stable 实测不符——勿据 wiki 措辞改回。
                     if h == HubJudgement::Miss {
                         self.bonus = 0.0;
                     } else {
@@ -644,7 +639,7 @@ impl HubCalculator {
             }
         }
 
-        // ---- combo（stable V1 语义，tick 逐格门 2026-10-11）：LN =
+        // ---- combo（stable V1 语义）：LN =
         //      1 个合并判定（头命中 +1，尾非 miss 不再加）；hold tick =
         //      锚（press/regrab）定格的 t0+100k 格点，须落在 [head, tail]
         //      内且早于松手帧（仅 HUD combo，不进 score/acc/counts——
@@ -658,7 +653,7 @@ impl HubCalculator {
                 let j = judge.judgement_of_event(ev).unwrap_or(DEFAULT_JUDGEMENT);
                 if j == DEFAULT_JUDGEMENT {
                     self.combo = 0;
-                    // 防御清理（深审⑤'）：miss 分支不得残留 tick 锚。
+                    // 防御清理：miss 分支不得残留 tick 锚。
                     self.hold_start[ev.column] = None;
                     self.hold_head[ev.column] = None;
                     self.hold_tail[ev.column] = None;
@@ -745,10 +740,10 @@ impl HubCalculator {
                 }
             }
             EventInner::DropHold => {
-                // 同帧漏峰（深审⑤'）：drop 前的 tick 先折入 max 再归零。
-                // head/tail 槽**保留**（drop+regrab 的后续段/display 需要
-                // 尾门——深审 2026-10-11：此处曾整体 take 导致 regrab 段
-                // 丢失尾门、越过 tail 的格点被多计并永久写入 max_combo）。
+                // 同帧漏峰：drop 前的 tick 先折入 max 再归零。
+                // head/tail 槽**保留**：drop+regrab 的后续段/display 需要
+                // 尾门——若此处整体 take，regrab 段丢失尾门，越过 tail
+                // 的格点被多计并永久写入 max_combo。
                 if let Some(t0) = self.hold_start[ev.column].take() {
                     let head = self.hold_head[ev.column].unwrap_or(t0);
                     let tail = self.hold_tail[ev.column].unwrap_or(f32::INFINITY);
@@ -764,7 +759,7 @@ impl HubCalculator {
             }
             EventInner::RegrabHold => {
                 // 重抓重锚——门控：头真实命中过才计 tick（miss 头重抓是死
-                // note，深审⑤'阻断 2）；V2 无 tick 参与。
+                // note）；V2 无 tick 参与。
                 if !v2 && self.head_hit[ev.column] {
                     self.hold_start[ev.column] = Some(ev.time);
                 }
@@ -809,12 +804,12 @@ impl HubCalculator {
                 .round();
         }
         // 追赶显示缓冲（1000ms Out / 375ms OutQuad 重定目标；push 在
-        // score 定稿之后——V2 的 score 在此刻才更新）。
+        // score 最终确定之后——V2 的 score 在此刻才更新）。
         if scored {
             self.score_marks.push(ev.time, self.score);
         }
         self.combo_display.on_event(ev.time, prev_combo, self.combo);
-        // acc 追赶目标 = 含本事件权重的 acc（深审①阻断 A：push 必须在
+        // acc 追赶目标 = 含本事件权重的 acc（push 必须在
         // points/max_points 累加之后，否则恒落后一个判定）。
         if scored {
             self.acc_marks.push(ev.time, self.display_acc());
@@ -856,13 +851,13 @@ impl HubCalculator {
         self.curve.push((ev.time, self.hp));
     }
 
-    /// acc 百分比两位小数（**round 语义**——stable 实机双证：齐民要术
-    /// p80 94.997679→95.00、Aleph-o 97.1166→97.12；旧 floor 系误把 lazer
-    /// FormatUtils 的刻意偏离当 stable 语义）。
+    /// acc 百分比两位小数（**round 语义**，stable 实机行为：94.997679→95.00、
+    /// 97.1166→97.12；不能 floor——lazer FormatUtils 的取整是刻意偏离，
+    /// 不是 stable 语义）。
     /// acc 权重 ×6 全整数 → (P6×10000/M6).round()/100。
     /// 显示 acc（mode-aware）：V1 = 300 制点比；V2/V3 = 305 制（stable
-    /// 计数器 Accuracy() 在 V2 局走 305 支——300g 权重 305，"计分与显示
-    /// 共用"，2026-10-11 取证）。
+    /// 计数器 Accuracy() 在 V2 局走 305 支——300g 权重 305，计分与显示
+    /// 共用）。
     fn display_acc(&self) -> f64 {
         if self.mode == ScoreMode::V1 {
             if self.max_points == 0.0 {
@@ -914,10 +909,10 @@ impl HubCalculator {
 
     /// 追赶/动画显示状态（会话层每帧以判定轴 now 调用）。
     /// &mut：hold tick 的按住期增量在此折入 max_combo（stable max combo
-    /// 含 tick——#24584 排行榜实证）。
+    /// 含 tick——#24584）。
     pub fn display(&mut self, now: f32) -> HubDisplay {
         // 按住中的列：按住期 tick 折入 max_combo（stable max combo
-        // 含 tick——#24584 排行榜实证）。进行中按住取"格点 ≤ now"口径
+        // 含 tick——#24584）。进行中按住取"格点 ≤ now"口径
         // （`t1 = now + 1` 即含 now 的格点），与尾结算式同族。
         let active: i32 = self
             .hold_start

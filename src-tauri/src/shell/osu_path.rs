@@ -210,7 +210,7 @@ mod tests {
         let h = temp_dir("detect-h");
         let roots = [g.clone(), h.clone()];
         assert_eq!(detect_in(Some(&local), &roots), None);
-        // A second drive beyond the old C-F range, plain X:\osu! layout.
+        // A second drive beyond the common C-F range, plain X:\osu! layout.
         std::fs::create_dir_all(h.join("osu!")).unwrap();
         std::fs::write(h.join("osu!").join("osu!.exe"), b"").unwrap();
         assert_eq!(detect_in(Some(&local), &roots), h.join("osu!").to_str().map(String::from));

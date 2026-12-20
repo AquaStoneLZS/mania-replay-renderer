@@ -1,7 +1,8 @@
-//! P1.3 acceptance: skin layout resolution + element fallback chain.
+//! Skin layout resolution + element fallback chain acceptance.
 //!
 //! The mini-4k fixture is a synthetic 4K skin (committed, placeholder 0-byte
-//! images — P1.3 only resolves paths; P1.4 decodes pixels). It exercises:
+//! images — these tests only resolve paths; pixel decoding is covered
+//! elsewhere). It exercises:
 //! per-K [Mania] section override, comma-list expansion, subfolder element
 //! paths, @2x priority, jpg probing, and the LN head/body/tail fallback.
 
@@ -80,10 +81,10 @@ fn no_mania_section_yields_default_layout() {
 #[test]
 fn trailing_comment_is_stripped_from_values() {
     // stable drops everything from the first `//` on a line (lazer
-    // LegacyDecoder.StripComments). Cirno/simytna ship annotated values —
-    // without stripping, the 4th ColumnWidth entry failed the int parse and
-    // collapsed to 0 (the "4K chart renders three tracks" bug), and
-    // `JudgementLine: 0 // x` flipped to true because the raw value ≠ "0".
+    // LegacyDecoder.StripComments). Some skins ship annotated values —
+    // without stripping, the 4th ColumnWidth entry fails the int parse and
+    // collapses to 0 (a 4K chart would render only three tracks), and
+    // `JudgementLine: 0 // x` flips to true because the raw value ≠ "0".
     let text = "[Mania]\n\
                 Keys: 4\n\
                 ColumnWidth: 70,70,70,70 // #464646\n\
@@ -160,10 +161,10 @@ fn full_load_with_ln_fallback_chain() {
 
 #[test]
 fn hit_position_clamps_to_stable_range() {
-    // stable clamps HitPosition into [240, 480] (peppy c002184 "to match
-    // osu-stable"; forum 976158: "0 reads as 240"). 0/negatives put the
-    // line mid-playfield; the unclamped values zeroed our scroll speed and
-    // pinned every note above the canvas.
+    // stable clamps HitPosition into [240, 480] (the same clamp exists in
+    // the lazer source; stable reads 0 as 240). 0/negatives put the
+    // line mid-playfield; unclamped out-of-range values collapse the scroll
+    // speed and pin every note above the canvas.
     for (v, want) in [("0", 240.0), ("-5", 240.0), ("900", 480.0), ("240", 240.0), ("447", 447.0), ("480", 480.0)] {
         let text = format!("[Mania]\nKeys: 4\nHitPosition: {v}\n");
         let layout = ManiaLayout::resolve(&ini_reader::parse_ini(&text), 4);
@@ -173,13 +174,13 @@ fn hit_position_clamps_to_stable_range() {
 
 #[test]
 fn light_draw_size_is_texture_based() {
-    // 刀② geometry fix: the light sprite's base is its own texture (1x px
+    // The light sprite's base is its own texture (1x px
     // / 1.6 units), scaled by Width/30 (LightingLWidth or the column
-    // width); Version < 2.5 keeps scale 1. FTR.LK anchor measured against
+    // width); Version < 2.5 keeps scale 1. Anchor measured against
     // stable: 52px × (75/30) / 1.6 = 81.25 units ≈ 1.08 columns.
     let text = "[General]\nVersion: 2.5\n\n[Mania]\nKeys: 4\nColumnWidth: 75\n";
     let l = ManiaLayout::resolve(&ini_reader::parse_ini(text), 4);
-    assert!((l.light_draw_units(52.0, 0.0, 0) - 81.25).abs() < 1e-6, "FTR.LK: 52px glow on a 75-wide column");
+    assert!((l.light_draw_units(52.0, 0.0, 0) - 81.25).abs() < 1e-6, "52px glow on a 75-wide column");
     // Explicit LightingLWidth (90 → ×3).
     let text = "[General]\nVersion: 2.5\n\n[Mania]\nKeys: 4\nColumnWidth: 75\nLightingLWidth: 90\n";
     let l = ManiaLayout::resolve(&ini_reader::parse_ini(text), 4);
@@ -193,20 +194,21 @@ fn light_draw_size_is_texture_based() {
 #[test]
 fn comma_lists_and_geometry_parse_as_floats() {
     // stable parses [Mania] geometry as floats (lazer parseArrayValue uses
-    // float.TryParse). FTR.LK v2's 5K section ships `66.66×5` — i32 parsing
-    // zeroed all five columns; Minto ships a fractional ColumnStart.
+    // float.TryParse). Real skins ship fractional values — a 5K section with
+    // `66.66×5` would zero all five columns under i32 parsing; some ship a
+    // fractional ColumnStart.
     let text = "[General]\nVersion: 2.5\n\n[Mania]\nKeys: 5\nColumnWidth: 66.66,66.66,66.66,66.66,66.66\n";
     let l = ManiaLayout::resolve(&ini_reader::parse_ini(&text), 5);
     assert_eq!(l.column_width, vec![66.66, 66.66, 66.66, 66.66, 66.66]);
 
     let text = "[Mania]\nKeys: 4\nColumnStart: 394.17\n";
     let l = ManiaLayout::resolve(&ini_reader::parse_ini(&text), 4);
-    assert!((l.column_start - 394.17).abs() < 1e-4, "fractional ColumnStart (Minto)");
+    assert!((l.column_start - 394.17).abs() < 1e-4, "fractional ColumnStart");
 }
 
 #[test]
 fn hub_font_elements_follow_the_fonts_prefix() {
-    // [Fonts] 前缀：数字/标点全部吃前缀（星見雅形态），缺省复用 score。
+    // [Fonts] 前缀：数字/标点全部吃前缀（某皮肤形态），缺省复用 score。
     let text = "[Fonts]\nScorePrefix: fonts/score/score\nComboPrefix: fonts/combo/combo\nScoreOverlap: 2\nComboOverlap: 3\n\n[Mania]\nKeys: 4\n";
     let l = ManiaLayout::resolve(&ini_reader::parse_ini(text), 4);
     assert_eq!(l.score_prefix, "fonts/score/score");
@@ -214,7 +216,7 @@ fn hub_font_elements_follow_the_fonts_prefix() {
     assert_eq!(l.score_overlap, 2);
     assert_eq!(l.combo_overlap, 3);
 
-    // 缺省：双前缀都落 "score"（FTR.LK 形态——无 [Fonts] 段）。
+    // 缺省：双前缀都落 "score"（某皮肤形态——无 [Fonts] 段）。
     let l = ManiaLayout::resolve(&ini_reader::parse_ini("[Mania]\nKeys: 4\n"), 4);
     assert_eq!(l.score_prefix, "score");
     assert_eq!(l.combo_prefix, "score", "ComboPrefix 缺省复用 score（wiki 明文）");
@@ -264,7 +266,7 @@ fn hub_elements_load_and_ship_through_found() {
     .into_iter()
     .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()))
     .collect();
-    // ComboPrefix 显式指向子文件夹；Score 走缺省根目录（FTR.LK 形态）。
+    // ComboPrefix 显式指向子文件夹；Score 走缺省根目录（某皮肤形态）。
     files.insert(
         "skin.ini".to_string(),
         b"[Fonts]

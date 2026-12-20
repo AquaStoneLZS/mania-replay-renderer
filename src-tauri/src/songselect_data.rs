@@ -2,12 +2,11 @@
 //! carousel group the replayed beatmap sits in, its neighbours in the
 //! player's own osu! sort order, panel thumbnails and the user panel.
 //!
-//! Carousel rules (stable 实机录像反推, 2026-11-20 screenshot, sort "Date"):
-//! beatmaps are sorted one by one and adjacent beatmaps of the same set
-//! merge into one panel — Shikanoko's four 2024-10-01 diffs form a group,
-//! its UwU diff (2025-08-06) does not; "Date" orders by osu!.db's
-//! last-modification time, ascending; the search "shika" listing and its
-//! 24-result count both match that reading. Inside a group the diffs run by
+//! Carousel rules (stable 实机录像反推, sort "Date"): beatmaps are sorted
+//! one by one and adjacent beatmaps of the same set merge into one panel —
+//! four diffs of a set sharing one last-modification date form a group,
+//! a diff of the same set added later does not; "Date" orders by osu!.db's
+//! last-modification time, ascending. Inside a group the diffs run by
 //! star rating (Normal < Advanced < Hard < Hyper on screen, not db order).
 
 use std::collections::HashMap;
@@ -89,8 +88,8 @@ fn settings_file(osu_root: &Path) -> Option<PathBuf> {
 }
 
 /// Dropdown captions as the Chinese stable client prints them. Only the
-/// values seen on a stable screenshot are translated; others show the raw
-/// cfg value until a screenshot pins their wording.
+/// values seen on stable screenshots are translated; others show the raw
+/// cfg value.
 fn group_label(value: &str) -> String {
     match value {
         "Show_All" => "不分组".into(),
@@ -107,7 +106,7 @@ fn sort_label(value: &str) -> String {
 
 /// Per-beatmap order for a sort mode. Only "Date" is checked against
 /// stable; Title/Artist/Creator compare case-insensitively; anything else
-/// keeps osu!.db order (documented in the spec as unverified).
+/// keeps osu!.db order (unverified against stable).
 fn sort_beatmaps(list: &mut [(usize, &BeatmapEntry)], sort: &str) {
     let text = |e: &BeatmapEntry| -> String {
         match sort {
@@ -222,7 +221,7 @@ pub fn build(
             }
         }
         None => {
-            // Not in osu!.db (imported library / scanned siblings): the old
+            // Not in osu!.db (imported library / scanned siblings): a
             // single-folder listing without neighbours.
             let mut rows: Vec<&BeatmapEntry> = entries
                 .iter()
@@ -296,11 +295,12 @@ pub fn build(
 }
 
 /// Local leaderboard rows (song-select list and the in-game scoreboard):
-/// the map's mania scores from scores.db, best first, ties by name (stable
-/// 取证 2026-11-21: all local scores, mods not filtered).
+/// the map's mania scores from scores.db, best first, ties by name
+/// (stable 实机行为: all local scores, mods not filtered).
 /// The first row matching `current` (the replay being played) is tagged
 /// `"current": true`: the song-select list keeps it, the in-game board
-/// drops it (用户裁定 2026-12-07：偏离 stable，游玩内榜排除正在播放的回放).
+/// drops it — a deliberate deviation from stable, excluding the playing
+/// replay from the in-game board.
 fn local_board(scores: &[crate::scores_db::ScoreEntry], current: Option<&crate::osr::Replay>) -> Vec<Value> {
     const SCORE_V2: i32 = 1 << 29;
     let now_ms = std::time::SystemTime::now()
@@ -337,7 +337,7 @@ fn local_board(scores: &[crate::scores_db::ScoreEntry], current: Option<&crate::
 }
 
 /// Song-select "new score" marker text, shown for scores under 96 hours
-/// old (stable 取证 2026-11-21): days past 47 h, else hours, minutes, seconds.
+/// old (stable 实机行为): days past 47 h, else hours, minutes, seconds.
 fn age_text(age_ms: i64) -> Option<String> {
     let hours = age_ms as f64 / 3_600_000.0;
     if !(0.0..96.0).contains(&hours) {

@@ -103,8 +103,8 @@ fn skins_list(osu_path: String) -> Value {
     wrap_ok(json!({ "skins": shell::skin_scanner::scan_skins(&osu_path) }))
 }
 
-/// Song-select library (工⑦): mania difficulty sets grouped from osu!.db,
-/// merged with the imported library (工⑧, "library::" folder keys). One row
+/// Song-select library: mania difficulty sets grouped from osu!.db,
+/// merged with the imported library ("library::" folder keys). One row
 /// per set folder — the per-difficulty detail (stars/keys/stats) loads on
 /// demand via [`song_diffs`], keeping this payload (~10⁴ sets) small enough
 /// for one IPC round trip.
@@ -146,7 +146,7 @@ fn songs_list(app: AppHandle, osu_path: String) -> Value {
             })
         });
     }
-    // 导入库合并（工⑧）：后追加，键数筛选与详情走同构字段。
+    // 导入库合并：后追加，键数筛选与详情走同构字段。
     if let Ok(data_dir) = app.path().app_local_data_dir() {
         for e in shell::import::read_index(&data_dir.join("library")) {
             let key = format!("library::{}", e.folder);
@@ -173,9 +173,9 @@ fn songs_list(app: AppHandle, osu_path: String) -> Value {
     wrap_ok(json!({ "sets": sets.values().collect::<Vec<_>>() }))
 }
 
-/// Per-difficulty detail for one set folder (工⑦ 谱面信息栏 + 难度列表):
+/// Per-difficulty detail for one set folder (谱面信息栏 + 难度列表):
 /// stable's recorded stats, no re-computation. Chart paths resolve against
-/// Songs for the Auto entry. "library::" folders (工⑧ imported packs) read
+/// Songs for the Auto entry. "library::" folders (imported packs) read
 /// the .osu files directly — same shape, stats from a fresh parse, no
 /// stars (this app does not compute them).
 #[cfg(not(target_arch = "wasm32"))]
@@ -284,10 +284,10 @@ fn song_diffs(app: AppHandle, osu_path: String, folder: String) -> Value {
     wrap_ok(json!({ "diffs": diffs }))
 }
 
-/// Local leaderboard for one beatmap MD5 (工⑦, read-only scores.db).
+/// Local leaderboard for one beatmap MD5 (read-only scores.db).
 /// Raw counts ship as recorded; acc/rank presentation computes in the UI.
 
-/// db 常驻缓存（v6，stable 同款"读一次常驻进程、永不淘汰"）：键 = 文件
+/// db 常驻缓存（stable 同款"读一次常驻进程、永不淘汰"）：键 = 文件
 /// 身份（mtime+大小），失配才重读。Tauri State 持有（Mutex 包裹）。
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
@@ -473,12 +473,12 @@ fn preview_load_bytes_blocking(
         None => std::sync::Arc::new(Vec::new()),
     };
     // Chart resolution: osu!.db first, then the imported library's MD5 index
-    // (工⑧ — "按 .osu 内容 MD5 入索引，.osr 自动配对"), then the lazer
+    // (按 .osu 内容 MD5 入索引，.osr 自动配对), then the lazer
     // library (PLAN D14).
     const NOT_FOUND: &str =
         "beatmap MD5 not found (is the map in your Songs or lazer library, or imported as .osz?)";
-    let mut ss_folder: Option<String> = None; // 选曲场景组键（工 B）
-    let mut ss_md5: Option<String> = None; // 查榜键（工 B）= db entry md5（权威）
+    let mut ss_folder: Option<String> = None; // 选曲场景组键
+    let mut ss_md5: Option<String> = None; // 查榜键 = db entry md5（权威）
     let mut lazer_files = None; // the set's files when the chart is lazer's
     let entry = osu_db::find(&entries, &replay.beatmap_md5);
     let chart_path = match (entry, &osu_path) {
@@ -542,8 +542,8 @@ fn preview_load_bytes_blocking(
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
 
-    // 选曲场景数据（工 B）：组难度 + 本地排行榜。查榜键优先 db entry
-    // md5（osu!.db 落后于盘上文件时文件重算键会查空——跨链审 P2-1）。
+    // 选曲场景数据：组难度 + 本地排行榜。查榜键优先 db entry
+    // md5（osu!.db 落后于盘上文件时，文件重算键会查空）。
     let chart_md5 = ss_md5.unwrap_or_else(|| {
         use md5::{Digest, Md5};
         let mut h = Md5::new();
@@ -599,7 +599,7 @@ fn preview_load_bytes_blocking(
     };
 
     // 谱面 BG（静态背景，hub 域 L0）：伪键 __bg__.png 搭 images 货运，
-    // wasm probe 同名取用（渲染器静态层底层绘制；D7 的 v1 不渲染限制就此解除）。
+    // wasm probe 同名取用（渲染器静态层底层绘制）。
     if let Some(bg_ref) = &resources.background {
         match std::fs::read(&bg_ref.path) {
             Ok(bytes) if bytes.len() <= 24 * 1024 * 1024 => {
@@ -662,10 +662,10 @@ fn skin_stack(osu_path: &str, skin_names: &[String]) -> skin::SkinStack {
 /// resolved element images, base64-keyed by their layer key
 /// (`skin::layer_key`, the wasm probe's key). Shared by the replay and
 /// the auto (chart-only) entry.
-/// v6 分批：返回值第二项 = 结算/选曲家族的延迟货运（游玩首帧不需要）；
+/// 分批：返回值第二项 = 结算/选曲家族的延迟货运（游玩首帧不需要）；
 /// 第三项 = 延迟家族的 found 名单（仅名字不带字节——wasm ctor 以空字节
 /// 占位播种，探针命中即记 found，真实字节随后经 loadSkinElement 热更新；
-/// The placeholder names preserve the texture slots used by later uploads.
+/// 占位名字为后续上传保留贴图槽位）。
 #[cfg(not(target_arch = "wasm32"))]
 fn load_skin_payload(
     stack: &skin::SkinStack,
@@ -809,7 +809,7 @@ fn preview_load_chart_blocking(
 
     inject_scene_fonts(&mut images, &font_choice(&app, &config), held);
 
-    // 选曲场景数据（工 B，auto 回退）：单图 + 按 .osu 文件 MD5 查榜。
+    // 选曲场景数据（auto 回退）：单图 + 按 .osu 文件 MD5 查榜。
     let chart_md5 = {
         use md5::{Digest, Md5};
         let mut h = Md5::new();
@@ -819,7 +819,7 @@ fn preview_load_chart_blocking(
         h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()
     };
     let songselect = {
-        // 同包难度（用户 2026-10-11：拖 .osu 也要列同 Set 其余难度）：
+        // 同包难度（拖 .osu 也要列同 Set 其余难度）：
         // 先按 .osu 内容 MD5 反查 osu!.db 得 folder（标题/星级/难度序与
         // 回放入口同源）；db 未命中或读取失败 → 扫 chart_path 同目录的
         // *.osu 兜底（版式同形，星级缺失 → 行星行不画）。
@@ -885,7 +885,7 @@ fn preview_load_chart_blocking(
     }))
 }
 
-/// Skin sound file for UI moments (工⑥: results applause, wiki
+/// Skin sound file for UI moments (results applause, osu! wiki
 /// "Skinning/Sounds": played on the ranking screen). Sounds are NOT part of
 /// the wasm skin payload (the renderer never draws them) — this rides its
 /// own command and returns the first candidate found in the highest skin of
@@ -982,7 +982,7 @@ async fn lazer_ui_samples() -> Value {
     .await
 }
 
-/// Import domain (工⑧ 代录闭环): .osz / .osk / .zip. Chart packs extract
+/// Import domain: .osz / .osk / .zip. Chart packs extract
 /// into the app's own library directory (never osu!'s Songs) with an .osu
 /// MD5 index; skin packs extract into the osu! Skins directory (the skin
 /// list picks them up on the next scan). .7z is explicitly unsupported.

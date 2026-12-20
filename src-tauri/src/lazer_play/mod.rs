@@ -1,4 +1,4 @@
-//! The lazer render mode's gameplay screen (PLAN D14, Phase L3), shared
+//! The lazer render mode's gameplay screen (PLAN D14), shared
 //! by the WASM preview and the native export. The native side resolves the
 //! skin chain and the user's lazer settings into a [`spec::SceneSpec`].
 

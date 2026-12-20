@@ -1,8 +1,8 @@
-//! Draw-list generation for the GPU pipeline (PLAN D11 spike).
+//! Draw-list generation for the GPU pipeline (PLAN D11).
 //!
 //! The geometry here is a LINE-BY-LINE COPY of `render::StageRenderer::draw`
-//! and its draw helpers (build provenance noted per block). The spike
-//! deliberately duplicates this code — the CPU renderer must stay untouched
+//! and its draw helpers (the mirrored helper is noted per block). This file
+//! deliberately duplicates that code — the CPU renderer must stay untouched
 //! as the behavioural reference — with two mechanical translations:
 //! - tiny-skia raster calls become [`Sprite`] pushes (a texture rect → a
 //!   destination rect; the GPU side composites in the same order with
@@ -12,8 +12,7 @@
 //! Judgement semantics (the four state sets, `settle_pending`, the
 //! completed-hold vanish, the never-return head rules), the visible-row
 //! window and every constant come from the same expressions. **If draw()
-//! changes, this file must change with it** — that is the price of the
-//! spike; the full migration (D11 step 3) collapses the duplication.
+//! changes, this file must change with it.**
 //!
 //! The builder also takes a render `tier` — the black-canvas bisection
 //! harness cycled by the JS G key (see [`super::GPU_TIER_FULL`]): tier 0
@@ -337,7 +336,8 @@ pub fn build_frame_draw_list(
         + p.canvas_h as f32 / scale
         + 2.0 * PLAYFIELD_H;
     // SV: rows are placed by scroll DISTANCE — mirror of draw()'s walk
-    // (uniform chart ⇒ single constant segment ⇒ the old linear model).
+    // (uniform chart ⇒ single constant segment ⇒ the linear model gives
+    // the same placement).
     let units_per_norm = speed;
     let now_f = p.now_ms as f64;
     let dist_row = |t: f32| notes.scroll.dist_between(now_f, t as f64) as f32;
@@ -468,8 +468,8 @@ pub fn build_frame_draw_list(
                             body_gray,
                         );
                         // Tail cap on the tail time, drawn whenever the
-                        // body is on screen (stable clips; the E-fix gate
-                        // stays deleted). draw() mirrors: missing tail
+                        // body is on screen (stable clips it the same way).
+                        // draw() mirrors: missing tail
                         // texture → no cap at all. Flip = v2.5+ engine
                         // default, key-gated and version-gated (layout).
                         if let Some(t) = tail_tex {
@@ -596,7 +596,7 @@ pub fn build_frame_draw_list(
     }
 
     // --- hub HUD（分数/combo/判定显示/血条/acc+进度盘）--------------------
-    // 仅 GPU 管线（D11：hub 只铺 GPU）；hub: None（CPU/测试）→ 整体缺席。
+    // 仅 GPU 管线（hub 只铺 GPU）；hub: None（CPU/测试）→ 整体缺席。
     // 屏幕空间层，永远在轨道本体之上。
     if let Some(hub) = &p.hub {
         super::hub_draw::draw_hub(out, skin, layout, &col_x_px, &widths, scale, p, hub, !held.is_empty());
@@ -684,7 +684,7 @@ fn push_cap(
     let k = if gray { 169.0 / 255.0 } else { 1.0 };
     let Some(m) = tex else {
         // draw_note_cap's synthetic fallback Texture: aspect 1.0.
-        // 深审⑤：无贴图皮也要灰（与 CPU fallback cap 灰化镜像）。
+        // 无贴图皮也要灰（与 CPU fallback cap 灰化镜像）。
         let c = FALLBACK_CAP;
         out.push(solid(
             x,

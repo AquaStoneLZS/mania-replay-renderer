@@ -1,4 +1,4 @@
-//! stable osu!mania ScoreV2 判定的逐帧引擎（stable 取证 2026-11-20）。
+//! stable osu!mania ScoreV2 判定的逐帧引擎（stable 实机录像反推）。
 //!
 //! stable 的 V2 判定是**逐帧轮询**：每帧对活动窗内的 note 依序跑「到期闸
 //! → 按下/按住/松开」三支，LN 的掉落、置灰、尾判都取决于"哪一帧、键是
@@ -17,8 +17,8 @@
 //!   松过 = miss）；
 //! - 提前按键 miss 闸不随 mod 缩放（父模块 `set_rate`）。
 //!
-//! 回放语料（本机 421 条 stable V2 回放）：409 条六档计数与 `.osr` 头逐档
-//! 一致，HT/DT+V2 22/22；余 12 条 ±1~2 属帧相位歧义（pitfalls §17）。
+//! 与 stable 成绩头的已知残差：个别回放的六档计数 ±1~2，属帧相位歧义
+//! （pitfalls §17）。
 
 use super::{
     EventInner, GameplayEvent, HitFlag, HoldStateInternal, ManiaJudge, NoteCell, NoteData,

@@ -1,5 +1,5 @@
 //! hub 数据层验收：ScoreV1 锚点分数（1M / 968,750）、HP 曲线、mod 倍率。
-//! 语义依据 = stable 实机行为（2026-10-03 深挖批，三方互证）。
+//! 语义依据 = stable 实机行为。
 
 use osr_reply_loader::hub::{hp_multiplier, mod_multiplier, HubCalculator, HubMods};
 use osr_reply_loader::judge::{EventInner, GameplayEvent, ManiaJudge, WindowMode};
@@ -230,7 +230,7 @@ fn hold_ticks_accrue_per_100ms_and_stay_out_of_score() {
     // 断连：tick 与 combo 一并归零
     let mut hub2 = HubCalculator::new(1, 1.0, 8.0, 1.0, 4);
     hub2.apply(&judge, &ev(0.0, EI::Hold { delta: 0.0, missed: false, head_time: 0.0, tail_time: 550.0, dropped_before: false }));
-    // t=100 的 tick 在按住中已把 combo 抬到 2（同帧 drop 折入 max——深审⑤'漏峰项）。
+    // t=100 的 tick 在按住中已把 combo 抬到 2（同帧 drop 也折入 max，峰值保留）。
     hub2.apply(&judge, &ev(200.0, EI::DropHold));
     assert_eq!(hub2.snapshot().combo, 0, "drop 归零");
     assert_eq!(hub2.snapshot().max_combo, 2, "峰值真实发生过，max 保留");
@@ -258,7 +258,7 @@ fn rank_thresholds_match_stable_grade_table() {
     assert_eq!(rank_of(0.10), "D");
 }
 
-/// acc 两位小数（round——stable 实机双证；余数取舍定谳见 hub::acc_percent_round2）。
+/// acc 两位小数（round，stable 实机行为；余数取舍依据见 hub::acc_percent_round2）。
 #[test]
 fn acc_percent_round2_uses_exact_rational() {
     // 构造：2393 对象里 2341 满权重 + 其余半权重之类不好手拼——直接用

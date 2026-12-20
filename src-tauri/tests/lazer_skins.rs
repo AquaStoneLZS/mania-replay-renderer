@@ -1,4 +1,4 @@
-//! lazer skin list against the user's local lazer data (PLAN D14 L2).
+//! lazer skin list against the user's local lazer data (PLAN D14).
 //! Skipped when lazer has no data folder.
 
 use osr_reply_loader::lazer::{install, realm::Realm, skin::info as skins};

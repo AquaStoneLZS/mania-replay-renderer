@@ -217,7 +217,7 @@ impl LazerPlay {
         }
     }
 
-    /// Draws song select (L4.1) at scene time `t`; false without one.
+    /// Draws song select at scene time `t`; false without one.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_select(
         &self, out: &mut Vec<Quad>, layers: &mut Vec<crate::gpu::quad::BlurLayer>, white: u32, canvas_size: [f32; 2],
@@ -258,7 +258,7 @@ impl LazerPlay {
         true
     }
 
-    /// Draws the results screen (L4.3) `r` real ms after the push; false
+    /// Draws the results screen `r` real ms after the push; false
     /// without one. `clock` is the toolbar's (song select's) clock, `beat`
     /// the track's position on song select's clock.
     #[allow(clippy::too_many_arguments)]

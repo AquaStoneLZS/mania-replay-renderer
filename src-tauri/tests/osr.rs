@@ -3,8 +3,7 @@
 //! Fixtures are real osu!stable mania replays copied from the YAVSRG repo
 //! (MIT) `prelude/tests/Data/` — attribution in docs/reference/sources.md.
 //! Header expectations below were verified byte-level with an independent
-//! Python probe before the parser was written, and the two replays are the
-//! same ones prelude's parity tests use.
+//! probe, and the two replays are the same ones prelude's parity tests use.
 
 use osr_reply_loader::osr::Replay;
 

@@ -1,6 +1,6 @@
 // Entry: build the context, pull up every module through the registry, then
 // bootstrap the shell. Adding a feature = add its folder + one line here.
-// Module contract (docs/dev/frontend-redesign-spec.md §4):
+// Module contract (docs/dev/frontend-redesign-spec.md §19):
 //   { id, init(ctx), onState(state), onFrame?(frame), destroy? }
 
 import store, { DEFAULT_BG_BRIGHTNESS, DEFAULT_UI_VOLUME, RENDER_MODES, normalizeBgBrightness } from './core/store.js';
@@ -30,7 +30,7 @@ for (const mod of registry) {
   if (mod.onState) store.subscribe((state) => mod.onState(state));
 }
 
-// Legacy main() order: detect locale → apply → fill the language dropdown →
+// Boot order: detect locale → apply → fill the language dropdown →
 // status "opening" → (events are already wired) → initShell.
 async function bootstrap() {
   await window.I18N.detect();
@@ -41,7 +41,7 @@ async function bootstrap() {
   // falls back to stable (the saved config is left alone, so installing
   // lazer later brings the choice back).
   let lazerFellBack = false;
-  // 轨道位置（批次二）：从 config.json 恢复开关/平移。缺省 = 跟随皮肤
+  // 轨道位置：从 config.json 恢复开关/平移。缺省 = 跟随皮肤
   // （stable 行为）、平移 0（居中）；clamp 与滑块共用 STAGE_PAN_LIMIT，
   // 取整防手改配置的浮点值与 step=1 滑块每帧回写。
   try {

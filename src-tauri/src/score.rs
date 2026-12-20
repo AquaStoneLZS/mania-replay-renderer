@@ -1,4 +1,4 @@
-//! Scoring metrics — B6.
+//! Scoring metrics.
 //!
 //! Port of YAVSRG prelude `Gameplay/Scoring/ScoreProcessor.fs` (F#, MIT),
 //! osu!mania pathway only: accuracy points per judgement, combo
@@ -16,12 +16,11 @@
 //! - accuracy = points scored / max possible points (1.0 when nothing
 //!   scored yet)
 //!
-//! Known gap (not a porting bug): on the He He He fixture our event stream
-//! is identical to GosuMemory's stable-exact extraction (2429/2429 deltas),
-//! and accuracy matches prelude's own test (92.15%), yet best_combo comes
-//! out 641 vs stable's recorded 679 — stable's combo increment/reset rule
-//! differs from prelude's model in a way neither documents. Cosmetic for
-//! rendering; revisit only if HUD combo fidelity ever matters.
+//! Known gap (not a porting bug): best_combo can come out lower than
+//! stable's recorded value (641 vs 679 on a real replay while accuracy
+//! matched) — stable's combo increment/reset rule differs from prelude's
+//! model in a way neither documents. Cosmetic for rendering; revisit only
+//! if HUD combo fidelity ever matters.
 
 use crate::judge::{EventInner, GameplayEvent, ManiaJudge, DEFAULT_JUDGEMENT};
 

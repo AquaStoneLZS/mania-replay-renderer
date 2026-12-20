@@ -1,4 +1,4 @@
-//! replay-check — replay/chart parity checker (Phase 0 acceptance tool).
+//! replay-check — replay/chart parity checker.
 //!
 //! For each `.osr`: parse it, auto-locate the beatmap `.osu` by MD5 inside
 //! the songs directory, re-judge the replay against the chart, and diff the
@@ -8,8 +8,8 @@
 //! Verdicts:
 //! - `PASS`   — all six buckets match the header exactly
 //! - `PASS*`  — rate ≠ 1 and only the 300g/300 buckets differ (defensive:
-//!              the pitfalls-§2 boundary gap was closed by the LN harmony
-//!              rewrite 2026-10-11; kept in case a future DT chart trips it)
+//!              the pitfalls-§2 boundary gap is believed closed; kept
+//!              in case a future DT chart trips it)
 //! - `FAIL`   — anything else
 //!
 //! Usage: replay-check [--songs <dir>] <replay.osr> [more.osr ...]
@@ -64,7 +64,7 @@ fn main() -> ExitCode {
     let mut skip_tally = [0usize; 4]; // target match, target mismatch, offer match, offer mismatch
     let mut dump_grades = false;
     let mut sweep_od = false;
-    /// 判定窗口族（批次四）：v1=经典；v2/lazer 共用 ScoreV2 窗口族。
+    /// 判定窗口族：v1=经典；v2/lazer 共用 ScoreV2 窗口族。
     let mut window_set = WindowSet::V1;
     let mut score_mode = ScoreMode::V1;
     while let Some(arg) = args.next() {
@@ -85,10 +85,10 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            // 诊断：dump 事件级判定序列（score 公式结构判别用）。
+            // 诊断：dump 事件级判定序列（离线比对 score 公式用）。
             "--dump-grades" => dump_grades = true,
             "--sweep-od" => sweep_od = true,
-            // 批次四：多记分体系重判（v1 经典 / v2=stable ScoreV2 /
+            // 多记分体系重判（v1 经典 / v2=stable ScoreV2 /
             // lazer=V3，v2 与 lazer 共用窗口族、差异在计分公式）。
             "--score-mode" => match args.next().as_deref() {
                 Some("v1") => {
@@ -210,7 +210,7 @@ fn main() -> ExitCode {
                 }
             }
 
-            // 无条件算 V0 分数（公式判别基准），--hub-max 再补 combo。
+            // 总是算 hub 分数（与 stable 头分数比对），--hub-max 再补 combo。
             let hub_params0 = osr_reply_loader::hub::HubParams::precompute(
                 &judge,
                 &notes,
@@ -220,19 +220,19 @@ fn main() -> ExitCode {
                 osr_reply_loader::hub::mod_multiplier(mods.hub_mods(score_mode)),
             );
             let mut hub0 = hub_params0.calculator();
-            // 计分体系（F2b）：按 --score-mode 切 hub 的公式（V1/V2/Lazer）。
+            // 计分体系：按 --score-mode 切 hub 的公式（V1/V2/Lazer）。
             hub0.set_mode(score_mode);
             let judge_ref0 = processor.judge();
             for ev in &processor.events {
                 hub0.apply(judge_ref0, ev);
                 // 与运行时同口径：每事件后 display（按住段的实时 tick 折入
-                // max_combo——settle-only 会丢"未结算段"的峰值，深审 2026-10-11）。
+                // max_combo——settle-only 会丢"未结算段"的峰值）。
                 hub0.display(ev.time);
             }
             let hub_score_last = hub0.snapshot().score;
 
             // --hub-max 诊断：hub 口径 max combo（含 100ms hold tick），
-            // 供 stable 结算页对拍（锚定判别：头锚 vs 全局网格）。
+            // 供 stable 结算页对拍（判别 tick 锚定：头锚 vs 全局网格）。
             if hub_max {
                 let hub_params = osr_reply_loader::hub::HubParams::precompute(
                     &judge,
@@ -245,8 +245,8 @@ fn main() -> ExitCode {
                 let mut hub = hub_params.calculator();
                 let judge_ref = processor.judge();
                 let mut last_t = 0.0f32;
-                // 幻影下降追踪：凡 combo 较上一事件不增（对判定类事件
-                // 而言应 +1 或折 tick）即记录前 40 条。
+                // 追踪 combo 下降：判定类事件的 combo 应 +1 或折 tick，
+                // 不增即异常；记录前 40 条。
                 let mut drops_log: Vec<(usize, u8, f32, i32, i32)> = Vec::new();
                 let mut prev_c = 0i32;
                 for (idx, ev) in processor.events.iter().enumerate() {
@@ -303,7 +303,7 @@ fn main() -> ExitCode {
                     rel_miss,
                     hub.tick_granted
                 );
-                // 深挖：事件类型计数 + max 成分分解（链/_tick 归因）。
+                // 诊断：事件类型计数 + max 成分分解（链/tick 归因）。
                 let mut kind_counts = [0usize; 5];
                 for e in &processor.events {
                     kind_counts[match &e.inner {
@@ -332,8 +332,8 @@ fn main() -> ExitCode {
                 );
             }
 
-            // 诊断：事件级判定序列（grade 序 + 头尾 delta），score 公式
-            // 结构判别用（python 侧离线枚举候选）。
+            // 诊断：事件级判定序列（grade 序 + 头尾 delta），供离线比对
+            // score 公式。
             // kind 编码：H=Hit R=Release D=LN头 X=drop G=重抓 T=幽灵点；
             // grade 255 = 无计分判定（LN 头判定由 R 携带），5 = miss。
             if dump_grades {
@@ -390,7 +390,7 @@ fn main() -> ExitCode {
             ];
             let counts = if window_set != WindowSet::V1 {
                 // V2/V3 计数口径 = 头尾拆分（Hold 头 = 独立计分判定，
-                // 权重表 305 制已在 F2b hub 计分器实现；此处只做判定分布对账）。
+                // 权重表 305 制已在 hub 计分器实现；此处只做判定分布对账）。
                 let mut c = [0usize; 6];
                 for ev in &processor.events {
                     if let Some(j) = processor.judge().judgement_of_event(ev) {
@@ -433,8 +433,9 @@ fn main() -> ExitCode {
                 chart_path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
             );
             // best_combo 用 hub 口径（stable 语义：LN 合并判定 + 100ms hold
-            // tick 逐格门；ScoreProcessor 的 combo 是旧的头尾双计模型，
-            // 弃用）。combo 偏差信息性输出——暂不进 PASS/FAIL 判据。
+            // tick 逐格门；ScoreProcessor 的 combo 头尾双计、与 stable 不
+            // 符，勿用作 best_combo）。combo 偏差信息性输出——暂不进
+            // PASS/FAIL 判据。
             let hub_combo = hub0.snapshot().max_combo;
             println!(
                 "  ours  (300g/300/200/100/50/miss): {counts:?} acc={:.2}% best_combo={} (hub)",
@@ -442,7 +443,7 @@ fn main() -> ExitCode {
                 hub_combo
             );
             // V2/lazer 的 combo 语义与 V1 不同（V2 tick 不计连击、lazer 逐对象
-            // 计 combo）——V2 combo 链残差在案，暂仅 V1 口径做 combo 对账。
+            // 计 combo）——V2 combo 存在已知残差，combo 对账暂仅覆盖 V1 口径。
             if window_set == WindowSet::V1 && hub_combo != replay.max_combo as i32 {
                 println!(
                     "  DIFF combo: ours {hub_combo} vs header {}",

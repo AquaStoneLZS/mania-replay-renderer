@@ -368,8 +368,8 @@ impl FlashlightMod {
 
     /// The flashlight over the playfield at `now`: black, clear within
     /// `FlashlightSize` of the centre and opaque past 1.1 times it
-    /// (`RectangularFlashlight`, per axis; our own shading, see
-    /// [`Shape::Flashlight`]). `scale` is the playfield's screen scale
+    /// (`RectangularFlashlight`, per axis; local shading, not lazer's —
+    /// see [`Shape::Flashlight`]). `scale` is the playfield's screen scale
     /// (`playfieldDrawInfo.Matrix.ExtractScale`); the flashlight fills the
     /// screen, 1 unit past each edge (`Padding = -1`).
     pub fn draw(&self, canvas: &mut Canvas<'_>, gameplay: &Gameplay<'_>, now: f64, screen: [f32; 2], scale: f32) {

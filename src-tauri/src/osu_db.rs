@@ -23,7 +23,7 @@ pub struct BeatmapEntry {
     pub mode: u8,
     /// Signed local beatmap offset in chart milliseconds (osu 官方 wiki).
     pub local_offset_ms: i16,
-    /// Song-select fields (工⑦ 谱面库浏览器): metadata + difficulty stats
+    /// Song-select fields: metadata + difficulty stats
     /// straight from the db (stable's own values, no re-computation).
     pub artist: String,
     pub title: String,
@@ -50,11 +50,10 @@ pub struct BeatmapEntry {
     /// Nomod star rating from the mania stars group (None when absent).
     pub stars: Option<f32>,
     /// "Last modification time" (Windows ticks). Song select's "Date Added"
-    /// sort orders beatmaps by this field, ascending (stable 实机录像反推,
-    /// 2026-11-20: the "shika" search order and its 24-result count).
+    /// sort orders beatmaps by this field, ascending (stable 实机录像反推).
     pub modified: i64,
     /// Last played time (Windows ticks; 0 = never). Collapsed carousel
-    /// panels are pink once played, orange before (same screenshot).
+    /// panels are pink once played, orange before.
     pub last_played: i64,
     /// Ranked status byte (4 = ranked, 5 = approved).
     pub status: u8,
@@ -62,8 +61,7 @@ pub struct BeatmapEntry {
 
 /// One star-rating group: `int count`, then `count` protobuf-style tagged
 /// pairs — tag 0x08 + int32 mods + tag 0x0c + float32 stars (tag 0x0d +
-/// double64 stars before version 20250107). Verified byte-level against a
-/// real 20260924 database (mania stars 6.44/9.03/5.07, drain 220s).
+/// double64 stars before version 20250107).
 /// Returns the nomod (`mods == 0`) star rating when present.
 fn read_stars(data: &[u8], pos: &mut usize, double_stars: bool) -> Result<Option<f32>, crate::osr::ParseError> {
     let count = read_i32(data, pos)?.max(0) as usize;
@@ -128,9 +126,9 @@ pub fn read(data: &[u8]) -> Result<Vec<BeatmapEntry>, crate::osr::ParseError> {
         let _preview_time = read_i32(data, &mut pos)?;
         // timing points: count × (double beat_length_ms, double offset, bool
         // uninherited). The db stores MILLISECONDS PER BEAT (NOT BPM —
-        // empirically pinned: a db value of 419.58 in a chart self-labeled
-        // "(143bpm)" → 60000/419.58 = 143). The first uninherited point feeds
-        // the display BPM (same convention as the preview meta).
+        // e.g. a db value of 419.58 ↔ 60000/419.58 ≈ 143 BPM). The first
+        // uninherited point feeds the display BPM (same convention as the
+        // preview meta).
         let mut bpm = 0.0f32;
         let timing_count = read_i32(data, &mut pos)?;
         for _ in 0..timing_count {
@@ -259,8 +257,7 @@ mod tests {
         let mania: Vec<&BeatmapEntry> = entries.iter().filter(|e| e.mode == 3).collect();
         eprintln!("total={} mania={}", entries.len(), mania.len());
         // Every mania entry must carry a sane key count and BPM (the db's
-        // ms/beat → BPM conversion must land in a musical range — this is
-        // the assertion that would have caught the 60000/x inversion).
+        // ms/beat → BPM conversion must land in a musical range).
         for e in mania.iter().take(200) {
             assert!(e.cs >= 1.0 && e.cs <= 18.0, "keys out of range: {}", e.cs);
             assert!(

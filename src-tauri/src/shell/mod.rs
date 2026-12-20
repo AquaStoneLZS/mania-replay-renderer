@@ -1,7 +1,7 @@
 //! App shell: infrastructure ported from Sisurtic/osu-skin-configurator
 //! (MIT) — skin.ini parsing, osu! install discovery, skin scanning, config
 //! persistence. Business logic (their preset system) intentionally not
-//! ported; i18n comes with the Phase 1 UI.
+//! ported; i18n lives in the UI layer.
 
 pub mod config_store;
 pub mod import;

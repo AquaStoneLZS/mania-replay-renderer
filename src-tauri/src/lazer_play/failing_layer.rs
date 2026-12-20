@@ -24,7 +24,8 @@ const GRADIENT_SIZE: f32 = 0.2;
 const LOW_HEALTH_THRESHOLD: f64 = 0.2;
 /// `Lerp(alpha, target, elapsed × 0.01)`: e^(−0.01 t) in the limit.
 const RATE: f64 = 0.01;
-/// Older history no longer moves the alpha (e^(−15)).
+/// History outside the window carries a weight of e^(−15) or less: it
+/// does not move the alpha.
 const WINDOW: f64 = 1500.0;
 /// `OsuColour.Red` (`#ed1121`).
 const RED: [f32; 3] = [237.0 / 255.0, 17.0 / 255.0, 33.0 / 255.0];

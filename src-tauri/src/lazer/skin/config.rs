@@ -55,8 +55,8 @@ pub const LATEST_VERSION: f64 = 2.7;
 pub const DEFAULT_COLUMN_SIZE: f32 = 30.0 * STABLE_MAGIC_SCALE_FACTOR;
 const DEFAULT_HIT_POSITION: f32 = (480.0 - 402.0) * STABLE_MAGIC_SCALE_FACTOR;
 /// Not a lazer rule: a `Keys` value above this is treated as unparseable
-/// so a hostile skin cannot make us allocate huge arrays. No beatmap has
-/// that many columns.
+/// so a hostile skin cannot make the decoder allocate huge arrays. No
+/// beatmap has that many columns.
 const MAX_KEYS: i32 = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

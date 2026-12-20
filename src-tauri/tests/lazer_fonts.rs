@@ -1,4 +1,4 @@
-//! lazer's glyph store fallback against the local install (PLAN D14 L3.4):
+//! lazer's glyph store fallback against the local install (PLAN D14):
 //! Chinese falls through Torus to the Noto CJK store, Latin stays in Torus.
 //! Skipped when lazer is not installed.
 

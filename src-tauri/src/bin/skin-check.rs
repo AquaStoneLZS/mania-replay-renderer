@@ -1,4 +1,4 @@
-//! skin-check — skin loading report (P1.3 acceptance tool).
+//! skin-check — skin loading report.
 //!
 //! Loads a skin directory for one key count and prints the resolved layout
 //! plus the found/missing element report.

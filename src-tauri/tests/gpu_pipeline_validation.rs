@@ -1,12 +1,12 @@
 //! Native validation of the preview WGSL + render pipeline (PLAN D11).
 //!
 //! The web backend defers shader/pipeline validation to async browser
-//! errors — which release builds historically never showed (three silent
-//! black-canvas rounds). Native wgpu reports the same validation failures
-//! EAGERLY with full WGSL line numbers, so this test is the debugging
-//! instrument: run it, read the panic, fix the shader.
+//! errors, which release builds never surface (the canvas just stays
+//! black). Native wgpu reports the same validation failures EAGERLY with
+//! full WGSL line numbers, so this test is the debugging instrument: run
+//! it, read the panic, fix the shader.
 //!
-//! Requires a GPU on the machine (every dev/QA box qualifies).
+//! Requires a GPU on the machine.
 
 use osr_reply_loader::gpu::SHADER;
 
@@ -125,8 +125,8 @@ fn preview_shader_and_pipeline_validate_on_device() {
     ))
     .expect("request_device");
 
-    // Eagerly surface EVERYTHING (the web build's silent mode is exactly
-    // what made this bug cost three rounds).
+    // Eagerly surface EVERYTHING (the web build swallows these errors
+    // silently; here they must panic).
     device.on_uncaptured_error(std::sync::Arc::new(move |e: wgpu::Error| {
         panic!("wgpu validation error: {e}");
     }));

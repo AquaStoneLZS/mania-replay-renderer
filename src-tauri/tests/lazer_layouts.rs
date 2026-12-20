@@ -1,4 +1,4 @@
-//! lazer layout files against the user's lazer install (PLAN D14 L2):
+//! lazer layout files against the user's lazer install (PLAN D14):
 //! type lookups in the installed assemblies, and every layout file of every
 //! lazer-installed skin. Skipped without a lazer install.
 

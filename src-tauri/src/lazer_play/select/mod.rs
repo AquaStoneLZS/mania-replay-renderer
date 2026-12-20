@@ -1,4 +1,4 @@
-//! lazer's song select (PLAN D14, L4.1): `SoloSongSelect` as the intro.
+//! lazer's song select (PLAN D14): `SoloSongSelect` as the intro.
 //!
 //! Lazer source: osu.Game/Screens/Select/SongSelect.cs (layout),
 //! osu.Game/OsuGame.cs (the toolbar offset over screens, the footer).

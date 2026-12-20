@@ -13,7 +13,7 @@
 // it, Revert drops it. The replay panel's quick button shows the top of the
 // APPLIED stack and opens this page.
 //
-// Applying a stable draft takes the SAME light skin change as before
+// Applying a stable draft takes the light skin change
 // (session rebuild, playhead kept, chips/duration untouched, playback not
 // stopped, results overlay untouched). Changes made while a rebuild is in
 // flight coalesce into one more rebuild afterwards. The available list
@@ -225,7 +225,7 @@ function renderRows() {
   listEl.replaceChildren(...nodes);
 }
 
-// Replay panel quick button (plan §3): names the top of the APPLIED stack
+// Replay panel quick button: names the top of the APPLIED stack
 // (the built-in default when it is empty) and opens the skins page.
 function renderQuick() {
   const top = appliedShown()[0];
@@ -431,10 +431,10 @@ async function refreshSkins() {
   renderAll();
 }
 
-// Skin change on a live session (ported changeSkin): the wasm session
+// Skin change on a live session: the wasm session
 // rebuilds and judgement re-advances to the playhead on the next frame.
 // Deliberately NO meta re-apply — chips/duration stay, the results overlay
-// stays (legacy behavior), and playback is not stopped.
+// stays, and playback is not stopped.
 async function changeSkin() {
   // A failed preference write must not cancel the in-memory change or
   // reject the shared promise awaited by subsequent opens and exports.
@@ -451,7 +451,7 @@ async function changeSkin() {
   const s = ctx.store.get();
   if (!s.open) return;
   // chartPath 委托分支不持闸——openAutoSession 自己走 session-gate，
-  // 这里先持闸再委托会把两条链嵌套成死锁（重构 P0-2）。
+  // 这里先持闸再委托会把两条链嵌套成死锁。
   if (s.chartPath) {
     await ctx.sessions.openAutoSession(s.chartPath, true);
     return;
@@ -472,10 +472,10 @@ async function changeSkin() {
     const meta = next.meta();
     ctx.flow.exitResults(); // 新会话=退出结算场景（与拖入路径同语义）
     ctx.store.set({ skipPlan: JSON.parse(meta.skip_plan || 'null') });
-    // 换肤回写 store.skinStack（P1-1）：掌声 loadApplause(s.skinStack)
-    // 必须跟随当前皮肤栈（音频审计 A5：全仓唯一按皮肤取值的音频消费者）。
+    // 换肤回写 store.skinStack：掌声 loadApplause(s.skinStack)
+    // 必须跟随当前皮肤栈（全仓唯一按皮肤取值的音频消费者）。
     ctx.store.set({ skinStack });
-    // 分批加载（v6）：缓冲门背景 + 结算/选曲家族后台分片热更新。
+    // 分批加载：缓冲门背景 + 结算/选曲家族后台分片热更新。
     setBufferBackground(`data:image/png;base64,${data.images['__bg__.png'] || ''}`);
     void kickDeferredLoad(data);
     ctx.transport.render(ctx.store.get().nowMs);
@@ -495,8 +495,8 @@ async function changeSkin() {
   }
 }
 
-// Legacy initShell: load config, auto-detect the osu! path when unset
-// (persisting a hit), fill the skin list, restore the saved stack (an old
+// Startup shell init: load config, auto-detect the osu! path when unset
+// (persisting a hit), fill the skin list, restore the saved stack (a saved
 // single-skin `last_skin` becomes a one-skin stack).
 async function initShell() {
   const cfg = unwrap(await invoke('config_load'));

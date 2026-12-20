@@ -1,7 +1,7 @@
-//! render-frame — single-frame renderer CLI (P1.4 acceptance tool).
+//! render-frame — single-frame renderer CLI.
 //!
 //! Renders one frame of mania gameplay (stage + notes + LN + receptors)
-//! with the same code that will drive preview and export (PLAN D3).
+//! with the same code that drives preview and export (PLAN D3).
 //!
 //! Usage:
 //!   render-frame <chart.osu> <skin_dirs> <keys> <now_ms> <out.png>

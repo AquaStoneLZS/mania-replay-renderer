@@ -9,7 +9,7 @@ pub(crate) fn play_start(first_hit_ms: f32, audio_lead_in_ms: u32) -> f32 {
     (first_hit_ms - 1800.0).min(-(audio_lead_in_ms as f32))
 }
 
-/// Intro skip, all chart ms (stable 取证 2026-11-20). The skip button shows
+/// Intro skip, all chart ms (stable 实机行为). The skip button shows
 /// from the start of play until `target_ms`; a click cuts playback from
 /// `click` straight to `land`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -421,8 +421,8 @@ impl Selection {
 }
 
 /// Offset that centres the selected row on screen (the collapsed group
-/// panel when the group is closed). Provisional: one stable screenshot
-/// cannot pin stable's own scroll target.
+/// panel when the group is closed). Provisional: stable's own scroll
+/// target is not fully pinned (single-screenshot evidence).
 fn scroll_for(row: usize, expanded: bool) -> f32 {
     if expanded { row as f32 * c::PITCH_AFTER_DIFF } else { 0.0 }
 }
@@ -437,7 +437,7 @@ pub struct Audition {
     pub rate: f64,
     pub lazer: bool,
     /// When lazer's PlayerLoader enters (elapsed ms): its filters apply
-    /// from then (L4.2).
+    /// from then.
     pub loader_ms: Option<f64>,
 }
 
@@ -510,7 +510,7 @@ mod tests {
 
     #[test]
     fn skip_target_is_eight_beats_before_the_first_object_and_needs_a_long_intro() {
-        // Port Avenue: stable wrote 7201 (= target − 1) into all eight local replays.
+        // stable records 7201 (= target − 1) in its replays of this fixture.
         let (long, text) = chart(9602, 0);
         assert_eq!(chart_skip_target(&long, &text, 460.0), Some((7202.0, true)));
         let (short, text) = chart(4000, 0);

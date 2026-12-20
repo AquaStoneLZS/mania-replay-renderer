@@ -1,4 +1,4 @@
-//! lazer's PlayerLoader (PLAN D14, L4.2): the screen between song select's
+//! lazer's PlayerLoader (PLAN D14): the screen between song select's
 //! confirmation and gameplay, and the hand-over of the global chrome
 //! (toolbar, footer, legacy back button, logo) on both sides of it.
 //!
@@ -492,7 +492,7 @@ fn draw_back_button(pen: &mut Pen<'_, '_>, spec: &SelectSpec, loader: &LoaderSpe
 }
 
 /// The legacy back button popping in `r` ms after a screen that shows it
-/// arrived (the results screen, L4.3).
+/// arrived (the results screen).
 pub(super) fn draw_back_popping_in(pen: &mut Pen<'_, '_>, spec: &SelectSpec, loader: &LoaderSpec, viewport: HudViewport, t: f64, r: f64) {
     let x = -BACK_EXTENDED / 2.0 * (1.0 - progress(r, BACK_MOVE, Easing::OutQuint));
     back_button_at(pen, spec, loader, viewport, t, x, progress(r, 150.0, Easing::OutQuint));

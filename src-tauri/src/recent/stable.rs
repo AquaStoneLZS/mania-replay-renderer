@@ -322,7 +322,7 @@ mod tests {
         assert_eq!(rank(0.96, 0), "S");
         assert_eq!(rank(0.91, FLASHLIGHT), "A");
         assert_eq!(rank(0.5, 0), "D");
-        // ScoreV2: 300 no longer counts as perfect.
+        // ScoreV2: a 300 does not count as perfect.
         assert_eq!(accuracy(&[1, 1, 0, 0, 0, 0], 0), 1.0);
         assert!((accuracy(&[1, 1, 0, 0, 0, 0], SCORE_V2) - 605.0 / 610.0).abs() < 1e-12);
         assert_eq!(accuracy(&[0; 6], 0), 0.0);

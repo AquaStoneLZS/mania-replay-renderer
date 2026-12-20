@@ -2,8 +2,8 @@
 //! (lazer `osu.Game/Skinning/Skin.cs`: `parseLayoutInfo`, `applyMigration`,
 //! `isValidDrawable`; `SkinLayoutInfo.cs`; `SerialisedDrawableInfo.cs`).
 //!
-//! The file is taken as a `SkinLayoutInfo` object, else as the old bare
-//! list of drawables (version 0, all global). Any conversion lazer fails on
+//! The file is taken as a `SkinLayoutInfo` object, else as the bare
+//! list of drawables lazer's version-0 format holds (all global). Any conversion lazer fails on
 //! (an unresolvable type name, a wrong value type, a null entry) drops the
 //! whole file. JSON is read strictly; lazer writes it strictly.
 
@@ -226,7 +226,7 @@ pub fn parse(json: &str, target: Target, types: &dyn Types) -> Option<Layout> {
     let root: Value = serde_json::from_str(&json).ok()?;
     let mut layout = match layout_object(&root, types) {
         Ok(Some(layout)) => layout,
-        // Not a `SkinLayoutInfo` (or null): the old bare list, as global.
+        // Not a `SkinLayoutInfo` (or null): the version-0 bare list, as global.
         _ => match &root {
             Value::Null => return None,
             v => Layout { version: 0, drawables: BTreeMap::from([(GLOBAL.to_string(), drawable_list(v, types)?)]) },

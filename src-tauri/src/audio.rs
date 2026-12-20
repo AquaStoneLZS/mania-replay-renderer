@@ -1,10 +1,11 @@
-//! Audio decoding to PCM (P6 preview self-decode). The webview's
+//! Audio decoding to PCM (preview self-decode). The webview's
 //! `<audio>` element seeks MP3s via Chromium's fast-seek (byte-estimate),
 //! and its clock never re-anchors to the actually decoded content — the
 //! song position it reports drifts up to ≈±duration/512 from what is
-//! audible. Decoding to our OWN PCM (symphonia, pure Rust, dual-target)
-//! makes a seek an exact index into the samples, and gives Phase 2's
-//! export mixing the same decoder as the preview. Songs decode on demand
+//! audible. Decoding to the app's OWN PCM (symphonia, pure Rust,
+//! dual-target)
+//! makes a seek an exact index into the samples, and gives export
+//! mixing the same decoder as the preview. Songs decode on demand
 //! (`song`), so their length is not bounded by memory.
 
 pub mod filter;

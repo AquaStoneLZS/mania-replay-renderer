@@ -7,7 +7,7 @@
 /// The preview WGSL (single source of truth, compiled by both the wasm
 /// pipeline and the native validation test -- native wgpu reports shader
 /// errors with full line numbers, the web backend defers them to async
-/// browser errors that release builds historically never showed).
+/// browser errors that release builds never surface).
 pub const SHADER: &str = r#"
 // Bisection shader: every tier has its own entry points. Tiers 0-3 draw
 // FLAT RED (fs_flat -- texture/sampler/tint bypassed); tier 4 is the
@@ -235,9 +235,9 @@ pub const DISC_MARK: f32 = -1000.0;
 /// WebGPU texture-copy row alignment (`COPY_BYTES_PER_ROW_ALIGNMENT`): the
 /// `bytes_per_row` of every MULTI-ROW texture copy must be a multiple of
 /// 256. A shorter stride is a validation error — the copy is dropped and
-/// the texture stays uninitialised (all-transparent). This silently
-/// blacked the GPU preview: most FTR.LK textures (75/150px notes and
-/// receptors) failed their upload with no error surfaced anywhere. Lives
+/// the texture stays uninitialised (all-transparent): a skin whose 75px
+/// receptors / 150px notes give unaligned rows uploads nothing and the
+/// GPU preview goes black, with no error surfaced anywhere. Lives
 /// here (not in the wasm-only pipeline) so the padding math is unit-
 /// tested natively.
 pub const COPY_BYTES_PER_ROW_ALIGNMENT: u32 = 256;
@@ -308,7 +308,7 @@ mod tests {
     fn padded_bytes_per_row_hits_webgpu_alignment() {
         assert_eq!(padded_bytes_per_row(1), 256);
         assert_eq!(padded_bytes_per_row(64), 256); // 256B exactly
-        // The real FTR.LK widths that used to fail their upload:
+        // Skin widths that fail their upload when unaligned:
         assert_eq!(padded_bytes_per_row(75), 512); // receptors/arrows → 300B
         assert_eq!(padded_bytes_per_row(150), 768); // @2x notes → 600B
         assert_eq!(padded_bytes_per_row(26), 256); // fit_to_max body → 104B

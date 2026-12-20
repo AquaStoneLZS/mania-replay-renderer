@@ -1,4 +1,4 @@
-//! P1.4 acceptance: scroll-speed recovery + single-frame rendering.
+//! Scroll-speed recovery + single-frame rendering acceptance.
 //!
 //! Scroll recovery is asserted against the two real fixture replays (both
 //! must land on exact integer settings). Rendering is asserted at the
@@ -359,9 +359,9 @@ OverallDifficulty: 8
     assert!(hi - red_ys[0] < 8, "stretch squeezes the slice, got {}px", hi - red_ys[0] + 1);
 }
 
-// --- LN render semantics batch ------------------
+// --- LN render semantics ------------------
 //
-// The seam (①), tail rotation (②) and tile-phase (④) behaviour is asserted
+// The seam, tail rotation and tile-phase behaviour is asserted
 // on an IN-MEMORY fixture skin built from generated PNGs, so every colour is
 // deterministic: note.png = solid green cap, tail.png = cyan top / magenta
 // bottom halves (orientation-visible once rotated 180°), body.png = ten 1px
@@ -486,10 +486,10 @@ fn px_at(frame: &tiny_skia::Pixmap, x: usize, y: usize) -> (u8, u8, u8) {
     (p[0], p[1], p[2])
 }
 
-/// ② tail vertical flip, falling with the tail on screen (now=2900 →
+/// tail vertical flip, falling with the tail on screen (now=2900 →
 /// tail_y = 166.5, head_y = 586.5): the tail cap [76.5, 166.5] shows the
 /// texture's BOTTOM half on top (Y mirror, X preserved), body stripes tile
-/// downward from the tail end, and ① the body reaches under both caps to
+/// downward from the tail end, and the body reaches under both caps to
 /// their vertical midlines (no gap row between cap bottom edge and body
 /// pattern; body's lower reach hides under the head cap).
 #[test]
@@ -535,7 +535,7 @@ fn ln_tail_flips_vertically_and_body_tiles_from_tail_end() {
     assert_eq!(px_at(&frame, 500, 600), (0, 0, 0), "nothing below the head cap");
 }
 
-/// ④ the core regression: with the tail far ABOVE the screen top the tile
+/// the core regression: with the tail far ABOVE the screen top the tile
 /// phase must keep scrolling from the OFF-SCREEN tail position
 /// (true_top = −253.5 at now=2400), not re-root at the clip edge. Rows 2/59
 /// show tile-2/3 stripes (C8/C4); a max(0,·) clamp would re-anchor tile 0
@@ -568,7 +568,7 @@ fn ln_body_phase_survives_tail_above_screen() {
     // tail cap's cyan/magenta (implied by the exact C8/C4 asserts above).
 }
 
-/// ④ held, style 1: the pattern keeps flowing DOWN at scroll speed (the
+/// held, style 1: the pattern keeps flowing DOWN at scroll speed (the
 /// "卷纸滚落") and is clipped at the body end at the line instead of
 /// piling up. t1=3200 → tail_y = 418.5; t2=3300, Δt=100ms × 0.84px/ms =
 /// 84.0px. Held tail cap still renders rotated 180°.
@@ -613,8 +613,8 @@ fn held_ln_pattern_flows_down_and_clips_at_the_line() {
     assert_eq!(px_at(&f1, 500, 640), (80, 160, 255), "pressed receptor");
 }
 
-/// ① guard: a fully transparent tail (投皮 convention — hyahya's 1×1,
-/// FTR.LK's 128×1) cannot cover the seam overlap, so the body must stop
+/// guard: a fully transparent tail (投皮 convention — some skins ship
+/// 1×1 or 128×1 tails) cannot cover the seam overlap, so the body must stop
 /// exactly at tail_y: the tiler must NOT walk a tile up past the anchor
 /// (that exposed the previous body tile's bottom slice as a stray band/line
 /// above the tail anchor — the "default asset" rectangle / 1px white line).
@@ -649,10 +649,10 @@ fn transparent_tail_leaves_no_band_above_the_tail_anchor() {
     assert_eq!(px_at(&frame, 500, 540), GREEN);
 }
 
-/// E: stable draws the tail sprite whenever it is on screen — the tail cap
+/// stable draws the tail sprite whenever it is on screen — the tail cap
 /// must render even while the falling head is far below the canvas bottom
-/// (the old gate required BOTH ends on-screen and hid the cap of a long
-/// falling LN). Head t=1000, tail t=6000, now=5900 → tail_y = 586.5px on
+/// (a both-ends-on-screen gate would hide the cap of a long falling LN).
+/// Head t=1000, tail t=6000, now=5900 → tail_y = 586.5px on
 /// screen, head_y ≈ 4786px off-screen; cap spans [496.5, 586.5].
 #[test]
 fn falling_tail_cap_renders_while_head_is_below_the_screen() {
@@ -733,10 +733,10 @@ fn note_body_style_two_pins_the_pattern_at_the_line_when_held() {
     assert_eq!(px_at(&f1, 500, 628), GREEN, "held head cap pinned at the line");
 }
 
-/// ⑤ a long LN must keep rendering after its head ROW has scrolled far
-/// past: first_visible_row's lookback now covers the chart's longest hold.
-/// Head t=1000, tail t=6000, now=5000 — the old fixed 2s cushion bounded
-/// the window at 2202 > 1000 and the whole LN vanished mid-air with its
+/// a long LN must keep rendering after its head ROW has scrolled far
+/// past: first_visible_row's lookback must cover the chart's longest hold.
+/// Head t=1000, tail t=6000, now=5000 — a fixed 2s cushion would bound
+/// the window at 2202 > 1000 and the whole LN would vanish mid-air with its
 /// tail still above the screen. The unclamped tail sits at y = −169.5, so
 /// the stripes continue from there (C9 at row 95, C3 at row 400).
 #[test]
@@ -775,8 +775,8 @@ OverallDifficulty: 8
     assert_eq!(px_at(&frame, 500, 400), stripe(3), "phase still anchored at the off-screen tail");
 }
 
-/// ② a stray opaque texel on an otherwise transparent canvas (Minto /
-/// 和泉纱雾's tails: 1000² with ONE opaque pixel) must NOT fool the seam
+/// a stray opaque texel on an otherwise transparent canvas (投皮 tails:
+/// 1000² with ONE opaque pixel) must NOT fool the seam
 /// guard — coverage, not existence, decides. The body stops at tail_y and
 /// nothing is drawn above the anchor.
 #[test]
@@ -805,7 +805,7 @@ fn stray_opaque_texel_tail_leaves_no_band_above_the_tail_anchor() {
     assert_eq!(px_at(&frame, 500, 120), (0, 0, 0));
 }
 
-/// ⑥ held head: VISIBLE and pinned at the line. An early press (2900, head
+/// held head: VISIBLE and pinned at the line. An early press (2900, head
 /// still above the line) keeps falling and must NOT pin; a late press
 /// (3060, head already past the line) snaps back up to the line; a clean
 /// hold (3200) sits pinned — min(free_fall, line) does all three.
@@ -845,11 +845,11 @@ fn held_head_freezes_at_the_line_only_on_arrival() {
 
 /// Troll-sized body tile (投皮 128×40000 dialect) × back-to-back
 /// long→short holds on one column: the long body grows the pooled scratch
-/// FIRST, then the next hold reuses it. Regression geometry (71e330b):
+/// FIRST, then the next hold reuses it. Regression geometry:
 /// the troll tail is FULLY TRANSPARENT (tail_covers=false → no seam
 /// reach-under → body_top = tail_y → tile phase = 0), so the FIRST giant
-/// tile covers [0, +∞) of the pool — on the pre-fix code the whole pool
-/// got painted and the blit smeared art past the head cap. Asserts the
+/// tile covers [0, +∞) of the pool — a pool reused across holds without
+/// resetting paints art past the head cap. Asserts the
 /// smear band below the pinned head stays column-floor black.
 #[test]
 fn giant_tile_pool_reuse_never_smears_past_a_short_hold() {
@@ -860,7 +860,7 @@ fn giant_tile_pool_reuse_never_smears_past_a_short_hold() {
         let c = STRIPES[(y % 10) as usize];
         [c[0], c[1], c[2], 255]
     });
-    // Troll tail: fully transparent (arona/FTR.LK dialect) — hides the
+    // Troll tail: fully transparent (投皮 dialect) — hides the
     // tail cap AND kills the seam reach-under, pinning the tile phase
     // at 0. The fallback receptor would cover the smear band, so it is
     // hidden too (KeyImage{i}/KeyImage{i}D → 1×1 clear).
@@ -932,7 +932,7 @@ OverallDifficulty: 8
     assert_eq!(px_at(&b, 500, 715), (0, 0, 0), "no pooled smear near the playfield bottom");
 }
 
-/// ⑥ COMPLETED hold (head hit, tail reached the line): the whole LN —
+/// COMPLETED hold (head hit, tail reached the line): the whole LN —
 /// head cap, body, tail cap — vanishes the instant the tail finishes.
 /// A full-combo vibro roll must read as "hit then gone", not a stream of
 /// finished holds scrolling out like misses. Control: the SAME instant
@@ -940,7 +940,7 @@ OverallDifficulty: 8
 /// falling visibly.
 #[test]
 fn completed_hold_vanishes_but_a_missed_one_keeps_falling() {
-    // Transparent receptors (arona-style) so the judgement-line area is
+    // Transparent receptors (投皮 dialect) so the judgement-line area is
     // not covered by the fallback receptor block.
     let clear = png_bytes(1, 1, |_, _| [0, 0, 0, 0]);
     let base = ln_fixture(&[("KeyImage0", "keyclear"), ("KeyImage0D", "keyclear")]);
@@ -983,7 +983,7 @@ fn completed_hold_vanishes_but_a_missed_one_keeps_falling() {
     assert_eq!(px_at(&missed, 500, 660), CYAN, "missed tail cap lower half");
 }
 
-/// ⑥ re-grabbed hold: the head does NOT come back and the body is NOT
+/// re-grabbed hold: the head does NOT come back and the body is NOT
 /// truncated back above the line — it keeps its free-fall position and
 /// covers the judgement line (receptor square still paints over it) until
 /// the LN scrolls off. The tail cap keeps rendering.
@@ -1013,12 +1013,12 @@ fn regrabbed_head_stays_gone_and_body_crosses_the_line() {
     // Head cap zone [580.5, 670.5] shows BODY stripes, not a head cap…
     assert_eq!(px_at(&frame, 500, 590), stripe(9), "no head cap on a regrab");
     assert_eq!(px_at(&frame, 500, 600), stripe(0));
-    // …and the body crosses the old clip line (626.5) all the way down:
+    // …and the body crosses the held-state clip line (626.5) all the way down:
     // row 628 is a body stripe (a held body would have ended at 626.5).
     assert_eq!(px_at(&frame, 500, 628), stripe(3), "body covers the line on a regrab");
 }
 
-/// ⑥ released hold (caught once, then dropped): same never-return rule as
+/// released hold (caught once, then dropped): same never-return rule as
 /// the re-grab — the head cap is GONE (a released short LN reads as "hit
 /// then vanished", not a falling head circle) while body and tail keep
 /// free-falling across the line. A PLAIN missed head (never caught) stays
@@ -1075,7 +1075,7 @@ fn released_head_stays_gone_but_a_missed_head_still_falls() {
     assert_eq!(px_at(&missed, 500, 540), g(GREEN), "plain miss head 灰化可见");
 }
 
-/// ③ `Colour{n}` with alpha 0 (星見雅 dialect) must net out to stable's
+/// `Colour{n}` with alpha 0 (投皮 dialect) must net out to stable's
 /// pure-black column floor — the opaque black base under it — not the
 /// canvas colour bleeding through. An explicit opaque colour still shows.
 #[test]
@@ -1112,13 +1112,14 @@ fn column_floor_is_opaque_black_under_alpha0_colour() {
     assert_eq!(px_at(&frame, 300, 100), (10, 10, 12));
 }
 
-/// ⑥ ReleaseAccepted (release within the tail window): the LN keeps its
+/// ReleaseAccepted (release within the tail window): the LN keeps its
 /// held LOOK — head pinned at the line, body shrinking — until the tail
-/// reaches the line, where it vanishes (user-verified: releasing ~100ms
-/// early reads identical to holding; the release itself is invisible).
-/// The pre-fix code let the head pop into free fall the moment the key
-/// lifted. Control: a plain miss at the same instant has the head in
-/// free fall (off-screen) with body stripes through the cap zone.
+/// reaches the line, where it vanishes (stable on-screen behaviour:
+/// releasing ~100ms early reads identical to holding; the release itself
+/// is invisible). Dropping the head into free fall the moment the key
+/// lifts is the miss look, not this. Control: a plain miss at the same
+/// instant has the head in free fall (off-screen) with body stripes
+/// through the cap zone.
 #[test]
 fn release_within_window_keeps_the_held_look_until_the_tail_lands() {
     let mut renderer = ln_renderer(&[]);
@@ -1230,7 +1231,7 @@ OverallDifficulty: 8
     assert!(census(&f0, [220, 90, 160]) > 400, "static sibling keeps fallback");
 }
 
-/// Light elements (刀② geometry + fades): stage light = column-wide ×
+/// Light elements (geometry + fades): stage light = column-wide ×
 /// texture-native height, bottom on LightPosition, multiplicative, 250ms
 /// fade + squash on the key-release edge; lightingN = texture-sized
 /// additive flash (80/120ms); lightingL = texture-sized additive glow,
@@ -1360,7 +1361,7 @@ OverallDifficulty: 8
     assert_eq!(px_at(&rel, 617, 600), (120, 145, 200), "release fades the glow out, frame clock frozen");
 }
 
-/// 刀② S-3 回归补强：stage-hint 纹理中心锚——内容偏下的合成贴图应当
+/// stage-hint 纹理中心锚——内容偏下的合成贴图应当
 /// 骑在判定线上（下半露出），而非被“内容底边锚”整体抬到线上方。
 #[test]
 fn stage_hint_anchors_on_its_texture_centre() {
@@ -1421,7 +1422,7 @@ OverallDifficulty: 8
     assert_eq!(px(600, 606), (255, 255, 255), "texture centre anchors the white band below the line");
 }
 
-/// 刀① S-3 回归补强：卷速公式去 HitPosition 耦合的常数封死。
+/// 卷速公式去 HitPosition 耦合的常数封死。
 #[test]
 fn scroll_speed_is_hitposition_independent() {
     use osr_reply_loader::render::scroll_speed_px_per_ms;
@@ -1446,7 +1447,7 @@ fn scroll_speed_preserves_distance_per_real_millisecond_at_each_rate() {
     }
 }
 
-// --- 轨道平移（批次二：播放页开关/滑块）--------------------------------------
+// --- 轨道平移（播放页开关/滑块）--------------------------------------
 
 fn stage_params(centered: bool, pan_x: f32) -> FrameParams {
     FrameParams {
@@ -1482,7 +1483,7 @@ fn first_non_bg(data: &[u8], w: usize, y: usize) -> Option<usize> {
     })
 }
 
-/// 批次二：手动平移以 osu 单位整体扳动 stage 坐标系（静态列线/动态受体
+/// 手动平移以 osu 单位整体扳动 stage 坐标系（静态列线/动态受体
 /// 同位移），并驱动静态层键失效重建；皮肤模式下平移被忽略。
 #[test]
 fn stage_pan_shifts_stage_and_rebuilds_static_layer() {

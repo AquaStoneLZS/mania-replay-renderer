@@ -1,25 +1,25 @@
-//! 结算场景 draw-list builder（工 A2：按规格 §8附录A「结算绘制规范 v2」
-//! 重锚定——三源交叉定谳：stable 实机反推 × osu-wiki × danser-go）。
+//! 结算场景 draw-list builder。几何与动画按 stable 实机行为标定
+//! （stable 实机录像反推，与 osu 官方 wiki、danser-go 互证）。
 //!
 //! 坐标系 = x768 统一逻辑空间：位置与尺寸同一比例，屏幕像素 = 逻辑 ×
 //! frameH/768；贴图自然像素（@2x ÷2）即 x768 逻辑尺寸。废除旧
 //! 「位置×frameH/480、贴图×frameH/768」双轨。坐标不随面板贴图走
 //! （wiki 确证固定屏幕坐标）。
 //!
-//! 层序 = depth 升序（stable SpriteManager 二分插入序，附录A A.1），
+//! 层序 = depth 升序（stable 的绘制顺序），
 //! 同 depth 按创建序（push 序）：BG → overlay .05 → panel .2 →
 //! [.8 graph 框/Score/判定计数/combo·acc 计数] → [.81 maxcombo/acc 标签]
 //! → [.85 HP 曲线] → [.9 grade/判定标签] → [.94 retry/replay] →
 //! [.99 perfect + 顶部压暗条] → [.991 title + 标题三行] → [1.0 白闪]。
 //! mod 图标行（.92）见 `mod_icons`。
 //!
-//! Fields=8 = X 镜像锚；附录A 表内 x768 值已含镜像（W−300 / W−192 直用）。
+//! Fields=8 = X 镜像锚；各常量的 x768 值已含镜像（W−300 / W−192 直用）。
 //! GPU-only（hub 同款纪律；CPU 管线场景缺席，前端停末帧+提示）。
 
 use super::{GpuSkin, Sprite, SpriteBlend, SLOT_WHITE};
 use crate::skin::ElementKind;
 
-/// 结算布局锚（x768 逻辑单位；规格 §8附录A A.1 全表）。集中于此勿散落。
+/// 结算布局锚（x768 逻辑单位，stable 实机行为全表）。集中于此勿散落。
 pub mod c {
     /// Repeating background overlay rotation in scene milliseconds.
     pub const OVERLAY_PERIOD_MS: f32 = 20_000.0;
@@ -43,9 +43,8 @@ pub mod c {
 
     // ---- depth 0.85：HP 曲线 ----
     pub const CURVE_SIZE: (f32, f32) = (297.6, 137.6);
-    /// 线宽 2（x768）；**段终点 HP>0.5 YellowGreen / ≤0.5 Red**（stable 实机反推
-    /// Graph.cs:58 的 XNA 色——工 A3 定谳，旧"段均+(0.2,1,0.2)"系 wiki
-    /// 混入）；采样 ≤100 点。
+    /// 线宽 2（x768）；**段终点 HP>0.5 YellowGreen / ≤0.5 Red**（stable 实机
+    /// 录像反推）；采样 ≤100 点。
     pub const CURVE_LINE_W: f32 = 2.0;
     pub const CURVE_GREEN: [f32; 3] = [154.0 / 255.0, 205.0 / 255.0, 50.0 / 255.0];
     pub const CURVE_RED: [f32; 3] = [1.0, 0.0, 0.0];
@@ -53,7 +52,7 @@ pub mod c {
 
     // ---- depth 0.9 / 0.94 / 0.99 / 0.991 / 1.0 ----
     pub const BUTTON_Y: f32 = 576.0;
-    /// 顶部黑压暗条 (0,0) 全宽 × 高 96、α0.8（标题可读性衬底——实机缺失已证）。
+    /// 顶部黑压暗条 (0,0) 全宽 × 高 96、α0.8（标题可读性衬底；stable 无此元素）。
     pub const TOPBAR_H: f32 = 96.0;
     pub const TOPBAR_ALPHA: f32 = 0.8;
     /// ranking-title @ TopRight (W−32,0)；标题三行 TopLeft
@@ -61,7 +60,7 @@ pub mod c {
     pub const TITLE_RIGHT: f32 = 32.0;
     pub const TITLE_LINES_POS: [(f32, f32); 3] = [(0.0, 0.0), (1.6, 32.0), (1.6, 54.4)];
     pub const TITLE_SIZES: [f32; 3] = [22.0, 16.0, 16.0];
-    /// 背景压暗（留白：danser 0.75 单源；暂沿视频实测 12%，附录A A.3）。
+    /// 背景压暗（danser 单源取 0.75；此处取 stable 实机录像反推的 12%）。
     pub const BG_DIM_ALPHA: f32 = 0.12;
 
     /// Base results animation clock starts 300 ms after screen initialization.
@@ -74,13 +73,13 @@ pub mod c {
     /// Scale 1→1.05 Fade 1→0 @ +1000→+3400 easing#1(QuadOut)。
     pub const GRADE_ANIM_MS: f32 = 1000.0;
     pub const GRADE_ECHO_END_MS: f32 = 3400.0;
-    /// grade 入场绝对时刻（视频实测 entry+3166；白闪 = 计分完成闪在后）。
+    /// grade 入场绝对时刻（stable 实机录像反推 entry+3166；白闪 = 计分完成闪在后）。
     pub const GRADE_START_MS: f32 = 3150.0;
     /// 曲线生长 4000ms（Graph 构造第二参）。
     pub const GRAPH_DRAW_MS: f32 = 4000.0;
-    /// 入场白闪：α0.5→0、1400ms，**计分完成闪**（stable 实机反推 entry+300+num2+
-    /// 1000，mania num2=2700 → +4000；视频实测 +4250 吻合）。同层 Online
-    /// Ranking 按钮挂账未立项。
+    /// 入场白闪：α0.5→0、1400ms，**计分完成闪**（stable 实机录像反推
+    /// entry+300+delay+1000，mania 的 delay=2700 → +4000；录像实测 +4250 吻合）。
+    /// 同层 stable 还有 Online Ranking 按钮，未实现。
     pub const FLASH_START_MS: f32 = 4000.0;
     pub const FLASH_ALPHA: f32 = 0.5;
     pub const FLASH_MS: f32 = 1400.0;
@@ -97,8 +96,8 @@ pub mod c {
     pub const SCORE_SPIN_PERIOD_MS: f32 = 1000.0 / 60.0;
     /// 计数文字入场左滑距离（x768；stable x480 40 ×1.6）。
     pub const COUNT_SLIDE_X: f32 = 64.0;
-    /// BACK 按钮 @ TopLeft (21.3,700.8) 宽 121.6（stable 视频实测 ÷1.40625
-    /// 备案；ranking-back → pause-back）。
+    /// BACK 按钮 @ TopLeft (21.3,700.8) 宽 121.6（stable 实机录像反推，
+    /// 实测宽 ÷1.40625 换算 x768；元素回退 ranking-back → pause-back）。
     pub const BACK_POS: (f32, f32) = (21.3, 700.8);
     pub const BACK_W: f32 = 121.6;
     /// 游玩尾奏（最后物件命中后）：200ms 正常（判定字自然停留）→ 300ms
@@ -117,7 +116,7 @@ const UV_FULL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 /// 结算场景快照（wasm 会话在进入场景时装配）。
 pub struct ResultsScene<'a> {
     pub gpu_skin: &'a GpuSkin,
-    /// 终局分数（7 位补零由绘制方处理——mania 位宽，附录A）。
+    /// 终局分数（7 位补零由绘制方处理——mania 位宽）。
     pub score: i64,
     /// 已 round2 的准确率（hub 语义）。
     pub acc: f64,
@@ -189,8 +188,7 @@ fn tex_h(meta: &super::GpuTextureMeta) -> f32 {
 }
 
 /// 直通纹理精灵：TopLeft @(x,y)（x768），自然逻辑尺寸 × k（k 在闭包外
-/// 统一换算屏幕像素）。@2x 贴图不除会整体 2 倍大——FTR.LK 实机翻车
-/// 根因（hub_draw 同款除法）。
+/// 统一换算屏幕像素）。@2x 贴图不除 2 会整体放大 2 倍（hub_draw 同款除法）。
 fn textured(meta: &super::GpuTextureMeta, x: f32, y: f32, alpha: f32, k: f32) -> Sprite {
     Sprite {
         tex: meta.slot,
@@ -325,8 +323,8 @@ impl HpCurve {
     }
 }
 
-/// 构建结算场景 draw list（层序 = 附录A A.1 depth 升序；编排 = §8 v4：
-/// [0,350) 黑闪 → [350,650) 结算页从黑显现 → 内部动画展开）。
+/// 构建结算场景 draw list（层序 = depth 升序；时序：
+/// [0,350) 黑幕盖上 → [350,650) 结算页从黑显现 → 内部动画展开）。
 /// `t_rel` = 进入场景后毫秒；`bg` = 会话 BG 动态纹理（cover 铺满）。
 pub fn build_results_draw_list(
     out: &mut Vec<Sprite>,
@@ -414,7 +412,7 @@ pub fn build_results_draw_list(
         }
     }
 
-    // --- depth 0.8 ①：graph 框（曲线本体在 0.85）---
+    // --- depth 0.8：graph 框（曲线本体在 0.85）---
     if scene_a > 0.0 {
         if let Some(meta) = scene.gpu_skin.meta(&ElementKind::RankingGraph) {
             if meta.decoded {
@@ -524,7 +522,7 @@ pub fn build_results_draw_list(
         curve.draw(out, (256.0 + inset, graph_y + inset), k, progress, scene_a);
     }
 
-    // --- depth 0.9 ①：grade 大徽章（整块 1:1；Scale 2→1 + Fade QuadIn
+    // --- depth 0.9：grade 大徽章（整块 1:1；Scale 2→1 + Fade QuadIn
     // 1000ms；grade<C 叠回声 QuadOut 1→1.05/1→0）---
     let grade = scene.grade.min(5);
     if let Some(meta) = scene
@@ -552,8 +550,8 @@ pub fn build_results_draw_list(
                 });
                 if grade < 4 {
                     let q0 = start + c::GRADE_ANIM_MS;
-                    // 回声窗钳段内保险：v4 下 3000+3400=6400 恰为
-                    // SEGMENT−100（钳制退化恒等），段长再调时兜底。
+                    // 回声窗钳到段内：当前常数下 3000+3400=6400 恰为
+                    // SEGMENT−100（钳制为恒等），段长再调时兜底。
                     let q1 = (start + c::GRADE_ECHO_END_MS).min(c::SEGMENT_MS - 100.0);
                     if t_rel >= q0 {
                         let e = quad_out(clamp01((t_rel - q0) / (q1 - q0)));
@@ -577,7 +575,7 @@ pub fn build_results_draw_list(
         }
     }
 
-    // --- depth 0.9 ②：判定标签（Centre 槽位；驻留 scale 0.5、入场
+    // --- depth 0.9：判定标签（Centre 槽位；驻留 scale 0.5、入场
     // 1→0.5；1×1 透明占位 = 作者隐藏 → 跳过，计数照排）---
     for jidx in 0..6usize {
         let (kind, order, col, row) = judge_layout(jidx);
@@ -635,8 +633,8 @@ pub fn build_results_draw_list(
         }
         if let Some(meta) = scene.gpu_skin.meta(&ElementKind::RankingBack) {
             if meta.decoded {
-                // 视频实测宽 121.6 x768 等比缩放（不取自然尺寸——各皮肤
-                // pause-back 贴图尺寸各异）。
+                // 宽 121.6 x768 等比缩放（stable 实机录像反推；不取自然
+                // 尺寸——各皮肤 pause-back 贴图尺寸各异）。
                 let s = c::BACK_W / tex_w(meta).max(1.0);
                 out.push(Sprite {
                     tex: meta.slot,
@@ -717,8 +715,8 @@ pub fn build_results_draw_list(
         }
     }
 
-    // --- depth 1.0：白闪 α0.5→0（grade 落定同刻起跳、1400ms——stable 实机反推
-    // :487 定谳；段末冻结帧已出窗）---
+    // --- depth 1.0：白闪 α0.5→0（grade 落定同刻起跳、1400ms——stable 实机
+    // 录像反推；段末冻结帧已出窗）---
     if t_rel >= c::FLASH_START_MS {
         let flash_a = c::FLASH_ALPHA * (1.0 - (t_rel - c::FLASH_START_MS) / c::FLASH_MS);
         if flash_a > 0.0 {
