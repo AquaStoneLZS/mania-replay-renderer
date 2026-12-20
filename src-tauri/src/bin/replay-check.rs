@@ -76,7 +76,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            // §21 诊断：打印 hub 口径 max combo（含 100ms hold tick）。
+            // 诊断：打印 hub 口径 max combo（含 100ms hold tick）。
             "--hub-max" => hub_max = true,
             "--skip-check" => match args.next().and_then(|v| v.parse::<f64>().ok()) {
                 Some(hp) => skip_check = Some(hp),
@@ -85,7 +85,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            // §22 诊断：dump 事件级判定序列（score 公式结构判别用）。
+            // 诊断：dump 事件级判定序列（score 公式结构判别用）。
             "--dump-grades" => dump_grades = true,
             "--sweep-od" => sweep_od = true,
             // 批次四：多记分体系重判（v1 经典 / v2=stable ScoreV2 /
@@ -192,7 +192,7 @@ fn main() -> ExitCode {
             let mut score = ScoreProcessor::default();
             score.process(processor.judge(), &processor.events);
 
-            // 判定域诊断（§22）：OD 0-10 扫描——哪个 OD 能复现 stable 头。
+            // 判定域诊断：OD 0-10 扫描——哪个 OD 能复现 stable 头。
             if sweep_od {
                 for od in 0..=10i32 {
                     let j2 = ManiaJudge::create(od as f32, mods.window_mode())
@@ -210,7 +210,7 @@ fn main() -> ExitCode {
                 }
             }
 
-            // §22：无条件算 V0 分数（公式判别基准），--hub-max 再补 combo。
+            // 无条件算 V0 分数（公式判别基准），--hub-max 再补 combo。
             let hub_params0 = osr_reply_loader::hub::HubParams::precompute(
                 &judge,
                 &notes,
@@ -231,7 +231,7 @@ fn main() -> ExitCode {
             }
             let hub_score_last = hub0.snapshot().score;
 
-            // --hub-max 诊断（§21）：hub 口径 max combo（含 100ms hold tick），
+            // --hub-max 诊断：hub 口径 max combo（含 100ms hold tick），
             // 供 stable 结算页对拍（锚定判别：头锚 vs 全局网格）。
             if hub_max {
                 let hub_params = osr_reply_loader::hub::HubParams::precompute(
@@ -245,7 +245,7 @@ fn main() -> ExitCode {
                 let mut hub = hub_params.calculator();
                 let judge_ref = processor.judge();
                 let mut last_t = 0.0f32;
-                // §21 幻影下降追踪：凡 combo 较上一事件不增（对判定类事件
+                // 幻影下降追踪：凡 combo 较上一事件不增（对判定类事件
                 // 而言应 +1 或折 tick）即记录前 40 条。
                 let mut drops_log: Vec<(usize, u8, f32, i32, i32)> = Vec::new();
                 let mut prev_c = 0i32;
@@ -303,7 +303,7 @@ fn main() -> ExitCode {
                     rel_miss,
                     hub.tick_granted
                 );
-                // §21 深挖：事件类型计数 + max 成分分解（链/_tick 归因）。
+                // 深挖：事件类型计数 + max 成分分解（链/_tick 归因）。
                 let mut kind_counts = [0usize; 5];
                 for e in &processor.events {
                     kind_counts[match &e.inner {
@@ -332,7 +332,7 @@ fn main() -> ExitCode {
                 );
             }
 
-            // §22 诊断：事件级判定序列（grade 序 + 头尾 delta），score 公式
+            // 诊断：事件级判定序列（grade 序 + 头尾 delta），score 公式
             // 结构判别用（python 侧离线枚举候选）。
             // kind 编码：H=Hit R=Release D=LN头 X=drop G=重抓 T=幽灵点；
             // grade 255 = 无计分判定（LN 头判定由 R 携带），5 = miss。
@@ -433,7 +433,7 @@ fn main() -> ExitCode {
                 chart_path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
             );
             // best_combo 用 hub 口径（stable 语义：LN 合并判定 + 100ms hold
-            // tick 逐格门——§21；ScoreProcessor 的 combo 是旧的头尾双计模型，
+            // tick 逐格门；ScoreProcessor 的 combo 是旧的头尾双计模型，
             // 弃用）。combo 偏差信息性输出——暂不进 PASS/FAIL 判据。
             let hub_combo = hub0.snapshot().max_combo;
             println!(
@@ -442,7 +442,7 @@ fn main() -> ExitCode {
                 hub_combo
             );
             // V2/lazer 的 combo 语义与 V1 不同（V2 tick 不计连击、lazer 逐对象
-            // 计 combo）——V2 combo 链残差在案（BACKLOG），暂仅 V1 口径做 combo 对账。
+            // 计 combo）——V2 combo 链残差在案，暂仅 V1 口径做 combo 对账。
             if window_set == WindowSet::V1 && hub_combo != replay.max_combo as i32 {
                 println!(
                     "  DIFF combo: ours {hub_combo} vs header {}",

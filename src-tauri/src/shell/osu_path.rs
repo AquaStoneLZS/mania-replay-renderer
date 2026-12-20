@@ -1,7 +1,7 @@
 // Locate / validate the osu! install. Windows-only probes (osu! stable is
 // Windows-only): %LOCALAPPDATA%\osu!, then X:\osu! on every drive the machine
 // has, then a one-level scan of each drive for any directory containing
-// osu!.exe (covers installs like E:\OSU！ with non-ASCII directory names).
+// osu!.exe (covers installs whose folder name has non-ASCII characters).
 // Mirrors osu-path.js. A manually picked folder is checked by
 // [`resolve_osu_dir`].
 

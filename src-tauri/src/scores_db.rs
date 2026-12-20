@@ -185,7 +185,7 @@ mod tests {
         buf.extend(1i32.to_le_bytes()); // beatmap count
         push_string(&mut buf, "mapmd5");
         buf.extend(2i32.to_le_bytes()); // score count
-        push_score(&mut buf, "WLlk2", 987_654, false);
+        push_score(&mut buf, "player1", 987_654, false);
         push_score(&mut buf, "player2", 123_456, true);
 
         let entries = read(&buf).unwrap();
@@ -195,7 +195,7 @@ mod tests {
         assert_eq!(scores.len(), 2);
         let s = &scores[0];
         assert_eq!(s.mode, 3);
-        assert_eq!(s.player_name, "WLlk2");
+        assert_eq!(s.player_name, "player1");
         assert_eq!((s.count_300, s.count_100, s.count_50), (10, 9, 8));
         assert_eq!((s.count_geki, s.count_katu, s.count_miss), (7, 6, 5));
         assert_eq!(s.score, 987_654);

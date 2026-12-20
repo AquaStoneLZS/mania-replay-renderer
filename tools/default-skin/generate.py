@@ -591,8 +591,8 @@ def songselect():
 
 
 SKIN_INI = """[General]
-Name: osr-mania-renderer default
-Author: osr-mania-renderer
+Name: mania-replay-renderer default
+Author: mania-replay-renderer
 Version: latest
 CursorCentre: 1
 

@@ -12,7 +12,7 @@
 //! replays: He He He → 11.06719 × 253.0 / 100 = 28.00, DONUT HOLE (DT) →
 //! 7.671957 × 252.0 × 1.5 / 100 = 29.00 — both land on exact integers).
 //!
-//! Limitation (see docs/dev/pitfalls §4 once filed): "effective bpm" is taken
+//! Limitation: "effective bpm" is taken
 //! as the FIRST uninherited timing point; multi-bpm maps may disagree.
 
 use crate::osr;

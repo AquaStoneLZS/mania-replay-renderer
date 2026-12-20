@@ -587,7 +587,7 @@ struct ScrollSegment {
 }
 
 /// Piecewise time→distance map driving every on-screen Y in an SV-aware
-/// render. stable mania semantics (memory §14; wiki + four generations of
+/// render. stable mania semantics (wiki + four generations of
 /// forum archaeology + lazer source, three-way agreed): each red line
 /// (uninherited timing point) opens a NEW segment and RESETS the
 /// green-line multiplier to 1.0; segment speed ∝ base × (segment BPM /

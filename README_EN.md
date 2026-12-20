@@ -1,0 +1,106 @@
+# Mania Replay Renderer
+**English | [中文](README.md)**
+
+An offline replay renderer for osu!mania: drop in a `.osr` replay, pick a skin and export an MP4 — no screen recording needed. It reads replays from both osu!stable and osu!lazer, and can draw the video either with stable's rules or with lazer's. Windows only; the UI is available in Chinese and English.
+
+> Unofficial community tool, not affiliated with ppy Pty Ltd (the developers of osu!).
+
+## Features
+- **Replays from both clients**: reads osu!stable and osu!lazer replays and finds the beatmap by MD5 in your local stable and lazer libraries, or in imported beatmap packs.
+- **Re-judged and re-scored**: judges by stable or lazer rules (ScoreV1 / ScoreV2 / lazer), with DT, NC, HT, DC, HR, EZ, Mirror and more.
+- **stable render mode**: per-element skin fallback chain, multi-frame animations and lighting, SV changes, HUD, song-select intro and results screen.
+- **lazer render mode**: draws song select, loading, gameplay and results by osu!lazer's rules, using the assets of your local lazer install (experimental).
+- **Your own skins**: use skin folders or `.osk` files directly; stack several skins; missing elements are filled in by a built-in default skin, so rendering never fails on any key count.
+- **What you preview is what you export**: preview and export share the same rendering code.
+- **Hardware-encoded export**: NVENC / AMF / QSV, 1080p / 720p, up to 240 fps.
+- **Recent replays**: the start page lists your local stable and lazer mania replays, grouped by beatmap, with filters and search.
+
+## Quick start
+1. Download `mania-replay-renderer-v<version>.zip` from [Releases](https://github.com/AquaStoneLZS/mania-replay-renderer/releases/latest), **extract the whole archive**, then run `mania-replay-renderer.exe`. Keep the `tools` folder next to the exe.
+2. Windows 10 / 11 x64 and the WebView2 runtime are required (Windows 11 and recently updated Windows 10 already include it).
+3. Having osu!stable installed and launched at least once is recommended, so beatmaps are found automatically. It also works without stable: beatmaps are looked up in imported packs and your local osu!lazer, and the stable render mode then only has the built-in default skin.
+4. Drop an `.osr` onto the window, or pick a replay from the list on the start page.
+5. Choose a skin on the skin page and scrub the timeline to preview. Click **Export MP4** in the bottom bar and pick resolution, frame rate, bitrate and destination.
+6. See the [user guide (Chinese)](docs/release/使用说明.txt) for export settings, offset, hit-error bars, scene fonts and command-line options.
+
+Keyboard shortcuts (all suspended while a text field has focus):
+
+| Action | How |
+|---|---|
+| Play / pause | `Space` |
+| Seek back / forward | `←` / `→` (±5 s), add `Shift` for ±1 s |
+| Jump to gameplay start / results | `Home` / `End` |
+| Open / close settings | `Ctrl+O` |
+| Show / hide all floating panels | `Shift+Tab` |
+| Show / hide the in-game leaderboard | `Tab` (during gameplay) |
+| Switch GPU / CPU rendering | `G` |
+| Show / hide performance info | `D` |
+| Search replays | `Ctrl+F`, or just start typing on the start page |
+| Close the current panel | `Esc` |
+
+## Notes
+1. **It does not start or exits immediately**: most likely the WebView2 runtime is missing. Install Microsoft's WebView2 Evergreen bootstrapper first.
+2. **Export is unavailable**: make sure the archive was fully extracted and `tools\ffmpeg` sits next to the exe.
+3. **lazer render mode is unavailable**: osu!lazer must be installed. Without it the app falls back to the stable mode and tells you.
+4. **No hardware encoder**: the app falls back to the encoder built into Windows; exporting still works.
+5. **Judgement and scores**: judgement and scoring follow public documentation and have been checked against a large number of real replays. Most replays match the in-game results exactly; in roughly one ScoreV1 replay in five a few judgements land one tier off, with a small effect on score and max combo. If that matters to you, pick another replay or switch the scoring mode in the replay panel to compare. Documented residuals are in [docs/dev/pitfalls](docs/dev/pitfalls/README.md) (Chinese).
+6. **Not supported yet**: Random (RD) replays (you get a notice); Auto previews opened from a bare `.osu` cannot be exported; storyboards and background videos.
+7. **Report problems** in an issue: Windows version, GPU, osu! version (stable / lazer), render mode and steps to reproduce. Replays, beatmaps and skins are personal data — please do not commit them to the repository. Read the [contributing guide](CONTRIBUTING.md) before opening a pull request.
+
+## Settings
+Start with the defaults and adjust to taste. Every setting is described in the [user guide (Chinese)](docs/release/使用说明.txt).
+
+## Command-line export
+The command-line tools `export-replay` and `render-frame` are not part of the release archive; build them from source with `-Tools`.
+
+```powershell
+export-replay "<replay.osr>" "<skin folder>" "<output.mp4>" --osu "<osu! install folder>"
+```
+
+By default the beatmap is located by MD5 in `osu!.db`, then in your local osu!lazer; `--chart` points at a beatmap directly. Common options:
+
+| Option | Effect |
+|---|---|
+| `--render-mode stable\|lazer` | Render mode, default `stable` |
+| `--score-mode v1\|v2\|lazer` | Scoring rules, default `v1` |
+| `--resolution 1080p\|720p`, `--fps`, `--bitrate` | Output format, default 1080p60, H.264 12 Mbps |
+| `--full-power` | Full-power mode: NV12 conversion on the GPU, less transfer |
+| `--score-meter`, `--score-meter-size`, `--progress-bar` | Hit-error bar and progress bar styles |
+| `--stage center`, `--stage-pan` | Stage position: centered, then panned |
+| `--bg-brightness` | Gameplay background brightness, `0` = dark (default), `1` = full |
+| `--ffmpeg` | Path to `ffmpeg.exe`, default `tools/ffmpeg/` next to the program |
+
+Run `export-replay --help` for the full list. Progress is printed in the terminal; Ctrl+C cancels.
+
+## Privacy
+- The app runs locally and has no networking code: replays, beatmaps and skins are never uploaded, and no usage statistics are collected.
+- Your osu!stable install folder, `osu!.db` and `Data/r`, as well as osu!lazer's `client.realm` and resource files, are opened read-only; the app never modifies either game's data.
+- Imported `.osk` files, skin folders and fonts are only copied into the app's own data directory.
+
+## Building from source
+You need Windows x64, Rust (stable-x86_64-pc-windows-msvc), [wasm-pack](https://rustwasm.github.io/wasm-pack/) and the WebView2 runtime; Node.js and tauri-cli are not required.
+
+```powershell
+.\build-all.cmd
+```
+
+- Put a self-built LGPL `ffmpeg.exe` and its `LICENSE.txt` into `tools/ffmpeg/`; see [docs/dev/toolchain.md](docs/dev/toolchain.md) (Chinese).
+- Output lands in `temp/build-latest/`. By default only the main program is built; `-Tools` also builds the command-line tools, `-Dist` is the fully optimized release build, `-Test` runs the tests afterwards.
+- Developer documentation starts at [docs/README.md](docs/README.md) (Chinese); the rules for AI coding assistants are in [AGENTS.md](AGENTS.md) (Chinese).
+
+## Contributing
+See [CONTRIBUTING.md](CONTRIBUTING.md) (Chinese).
+
+## References
+- [osu!lazer](https://github.com/ppy/osu) and [osu-framework](https://github.com/ppy/osu-framework) (MIT): the port source of the lazer render mode and the official reference for mania judgement rules.
+- [YAVSRG → prelude](https://github.com/YAVSRG/YAVSRG) (MIT): port source of the stable mania judgement windows and scoring engine, and the replay-reconciliation method.
+- [rplpa](https://github.com/Wieku/rplpa) (MIT): reference for the `.osr` binary format.
+- [osu-skin-configurator](https://github.com/Sisurtic/osu-skin-configurator) (MIT): application skeleton, Tauri layout and skin.ini parsing.
+- [osu! skinning wiki](https://osu.ppy.sh/wiki/en/Skinning/skin.ini): the `[Mania]` section and skin element fallback rules.
+- [danser-go](https://github.com/Wieku/danser-go) and [interlude](https://github.com/YAVSRG/YAVSRG) (GPL; architecture and rendering reference only, no code used).
+- [mania-hub](https://github.com/aleju03/mania-hub) (no license; public ideas only): the scroll-speed formula.
+
+## License
+This project is released under the [MIT license](LICENSE). Copyright notices of ported sources and the licenses of the bundled font and FFmpeg are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+The textures, sounds and fonts used by the lazer render mode (osu-resources, CC-BY-NC 4.0) are only read at runtime from your own osu!lazer install and are not included in this repository or the release archive.

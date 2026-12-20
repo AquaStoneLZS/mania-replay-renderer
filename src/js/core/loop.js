@@ -483,7 +483,7 @@ function renderNow(ms) {
       perfSample(t0, t0, performance.now());
     } else {
       // CPU 管线场景缺席（wasm 侧钳进游玩段冻结）——画面静默冻结帧，
-      // 状态条提示一次（P2-8：词条此前不存在，提示缺口=BACKLOG 存量备忘）。
+      // 状态条提示一次（P2-8：词条此前不存在）。
       if (!eng.sceneHintShown) {
         eng.sceneHintShown = true;
         store.setStatus(window.I18N.t('pipeline.sceneGpuOnly'));

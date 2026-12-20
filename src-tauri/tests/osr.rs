@@ -1,4 +1,4 @@
-//! B3 acceptance: real-fixture parsing + round-trip (AGENTS.md §6).
+//! Acceptance: real-fixture parsing + round-trip (AGENTS.md §6).
 //!
 //! Fixtures are real osu!stable mania replays copied from the YAVSRG repo
 //! (MIT) `prelude/tests/Data/` — attribution in docs/reference/sources.md.

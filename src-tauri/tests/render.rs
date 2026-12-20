@@ -359,7 +359,7 @@ OverallDifficulty: 8
     assert!(hi - red_ys[0] < 8, "stretch squeezes the slice, got {}px", hi - red_ys[0] + 1);
 }
 
-// --- LN render semantics batch (BACKLOG "LN 渲染语义修正") ------------------
+// --- LN render semantics batch ------------------
 //
 // The seam (①), tail rotation (②) and tile-phase (④) behaviour is asserted
 // on an IN-MEMORY fixture skin built from generated PNGs, so every colour is
@@ -427,7 +427,7 @@ osu file format v3
 
 [General]
 Name: ln-4k
-Author: OSR-reply-loader test fixture
+Author: mania-replay-renderer test fixture
 
 [Mania]
 Keys: 4
@@ -1043,7 +1043,7 @@ fn released_head_stays_gone_but_a_missed_head_still_falls() {
     bg_brightness: 1.0,
     };
     let frame = renderer.render(&notes, &HashSet::new(), &HashSet::new(), &HashSet::new(), &dropped, &HashSet::new(), &params);
-    // §18 hold break（断连）= stable 的 hold break 变灰：tail/body 灰化
+    // hold break（断连）= stable 的 hold break 变灰：tail/body 灰化
     // 继续下落，head cap 消失。
     let g = |c: (u8, u8, u8)| -> (u8, u8, u8) {
         (
@@ -1056,7 +1056,7 @@ fn released_head_stays_gone_but_a_missed_head_still_falls() {
     assert_eq!(px_at(&frame, 500, 590), g(stripe(9)), "灰化 body（无 head cap）");
     assert_eq!(px_at(&frame, 500, 628), g(stripe(3)), "灰化 body 继续自由下坠");
     // Control: a frame with NO state but the VISUAL-miss set (plain miss)
-    // shows the head cap free-falling — GRAYED (§18：miss 即 DarkGray 乘)。
+    // shows the head cap free-falling — GRAYED (miss 即 DarkGray 乘)。
     let mut missed_set = HashSet::new();
     missed_set.insert((0usize, 0usize));
     let missed = renderer.render(&notes, &HashSet::new(), &HashSet::new(), &HashSet::new(), &HashSet::new(), &missed_set, &FrameParams {

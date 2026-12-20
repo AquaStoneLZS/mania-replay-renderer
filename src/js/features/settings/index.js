@@ -6,7 +6,7 @@
 // to features/drawer now.
 //
 // NO background dimming: the backend static-layer cache does not support it
-// yet (deferred, see docs/dev/BACKLOG.md).
+// yet (deferred).
 
 import { el, $ } from '../../core/dom.js';
 import { pickDirectory, pickFile, pickFiles, errorMessage, saveConfig, invoke, unwrap } from '../../core/ipc.js';

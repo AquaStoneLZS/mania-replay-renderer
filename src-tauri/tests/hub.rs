@@ -1,5 +1,5 @@
 //! hub 数据层验收：ScoreV1 锚点分数（1M / 968,750）、HP 曲线、mod 倍率。
-//! 语义依据 = 项目记忆 hub-mods-kaoju（2026-10-03 深挖批，三方互证）。
+//! 语义依据 = stable 实机行为（2026-10-03 深挖批，三方互证）。
 
 use osr_reply_loader::hub::{hp_multiplier, mod_multiplier, HubCalculator, HubMods};
 use osr_reply_loader::judge::{EventInner, GameplayEvent, ManiaJudge, WindowMode};
@@ -194,12 +194,12 @@ fn ln_scores_through_the_merged_judgement() {
     // 单对象 MAX：unit = 1e6×0.5/1 = 500,000；base 500,000 + bonus 500,000×32×10/320 = 500,000。
     assert!((hub.snapshot().score - 1_000_000.0).abs() < 1e-6);
     assert_eq!(hub.snapshot().counts, [1, 0, 0, 0, 0, 0], "LN merges into ONE MAX judgement (Release carries it)");
-    // §21：LN = 1 combo 单位（头命中 +1；尾非 miss 不再加）。hold 3000→3500
+    // LN = 1 combo 单位（头命中 +1；尾非 miss 不再加）。hold 3000→3500
     // 折入 tick：锚定格点 3100..3400（早于松手帧 3500）→ 4 个 → combo = 5。
     assert_eq!(hub.snapshot().max_combo, 5, "LN 1 单位 + 100ms 格点");
 }
 
-/// §21 hold tick 语义：100ms 格点（锚=press/regrab，格点 ∈ [head, tail]
+/// hold tick 语义：100ms 格点（锚=press/regrab，格点 ∈ [head, tail]
 /// 且早于松手帧）、仅 combo（不进分/acc）、断连归零、按住中逐帧可见。
 #[test]
 fn hold_ticks_accrue_per_100ms_and_stay_out_of_score() {

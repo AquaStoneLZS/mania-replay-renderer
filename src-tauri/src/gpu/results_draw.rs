@@ -84,10 +84,9 @@ pub mod c {
     pub const FLASH_START_MS: f32 = 4000.0;
     pub const FLASH_ALPHA: f32 = 0.5;
     pub const FLASH_MS: f32 = 1400.0;
-    // ---- 合成编排 v5（2026-10-06 定稿：stable 实机反推机制（GameBase 黑幕 10%/帧
-    // ≈167ms 盖上→黑屏下换屏→417ms 揭开；R0=Initialize+300 起计数面板
-    // 300ms 错峰；score 500ms/位；白闪=计分完成闪 entry+4000）× 视频逐帧
-    // 实测互证。v3/v4 顺序错误方案作废）----
+    // ---- 合成编排（stable 实机行为，与录像逐帧对照一致：全局黑幕 10%/帧
+    // ≈167ms 盖上→黑屏下换屏→417ms 揭开；R0 = 入场 + 300ms 起出计数面板、
+    // 各行错峰 300ms；score 500ms/位；白闪在段起点后 4000ms、计分完成时触发）----
     /// 全局黑幕：淡入盖上时长（stable 10%/帧 @60fps）。
     pub const COVER_FADE_IN_MS: f32 = 167.0;
     /// 全黑保持截止（黑屏下"换屏"；stable 头 10 帧保持全黑）。
@@ -734,9 +733,8 @@ pub fn build_results_draw_list(
         }
     }
 
-    // --- 全局黑幕（最顶层；stable GameBase 转场层 Color.Black：167ms 盖上
-    // → 保持至 337（黑屏下"换屏"）→ 417ms 揭开露出结算页；白闪时刻幕已
-    // 收完，互不重叠）---
+    // --- 全局黑幕（最顶层；stable 的场景转场黑幕：167ms 盖上 → 保持至 337
+    // （黑屏下"换屏"）→ 417ms 揭开露出结算页；白闪时刻幕已收完，互不重叠）---
     let cover_a = if t_rel < c::COVER_FADE_IN_MS {
         t_rel / c::COVER_FADE_IN_MS
     } else if t_rel < c::COVER_HOLD_UNTIL_MS {

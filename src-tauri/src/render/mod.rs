@@ -944,7 +944,7 @@ impl StageRenderer {
                 }
                 let col_w = widths[k] as f32 * scale;
                 let col_x = col_x_px[k];
-                // §18 miss 灰化：caps 按（未命中且过各自晚窗的）视觉 miss
+                // miss 灰化：caps 按（未命中且过各自晚窗的）视觉 miss
                 // 集合；LN body/tail 还看断连（dropped，stable hold break
                 // 同灰）与尾件 formal miss。重抓 latched 头由后续闸门隐藏，
                 // 灰分支不会画到它。
@@ -1367,7 +1367,7 @@ fn fix_px(px: &mut [u8]) {
 /// moment is when a falling note's bottom touches the judgement line, so
 /// the cap occupies [bottom_y − h, bottom_y] and a note at the line sits
 /// ON the strip (never below it). Fallback block uses aspect 1.0.
-/// §18 miss 灰化常数：lazer FadeColour(Colour4.DarkGray)（"matches
+/// miss 灰化常数：lazer FadeColour(Colour4.DarkGray)（"matches
 /// stable"，PR#37008）——DarkGray = (169,169,169)，premultiplied RGB 乘 k。
 const MISS_GRAY: f32 = 169.0 / 255.0;
 
@@ -1634,7 +1634,7 @@ fn draw_hold_body(
     // smear this body far below its head.
     let visible_h = (scratch_h.ceil() as u32).min(sub.height());
     if gray {
-        // §18：body 全体 DarkGray 乘（premultiplied RGB×k，α 不动）。
+        // miss 灰化：body 全体 DarkGray 乘（premultiplied RGB×k，α 不动）。
         let n = (visible_h as usize) * sub.width() as usize * 4;
         for px in sub.data_mut()[..n].chunks_exact_mut(4) {
             px[0] = (px[0] as f32 * MISS_GRAY) as u8;

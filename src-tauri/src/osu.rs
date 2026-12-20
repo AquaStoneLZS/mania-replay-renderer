@@ -1,11 +1,11 @@
-//! `.osu` beatmap parsing (mania subset) — B4.
+//! `.osu` beatmap parsing (mania subset).
 //!
 //! Port of YAVSRG prelude `prelude/src/Formats/osu!/` (F#, MIT):
 //! `Beatmap.fs` (section walker + time sort), `Headers.fs` (field
 //! defaults), `HitObject.fs`, `TimingPoint.fs`. Verified against the three
 //! real mania charts committed as `tests/fixtures/*.osu`.
 //!
-//! Minimum viable fields for judgement (BACKLOG B4): mode, key count,
+//! Minimum viable fields for judgement: mode, key count,
 //! overall difficulty, timing points, hit objects with column decoding and
 //! hold end times. Samples/edge sounds are kept raw for the audio layer.
 //!
