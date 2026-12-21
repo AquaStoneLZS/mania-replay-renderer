@@ -22,6 +22,7 @@
 use crate::osr;
 use crate::osu::Beatmap;
 
+mod lazer;
 mod v2;
 
 // ---------------------------------------------------------------------------
@@ -36,16 +37,6 @@ pub enum WindowMode {
     HardRock,
 }
 
-impl WindowMode {
-    fn apply(self, window: f32) -> f32 {
-        match self {
-            WindowMode::Easy => window * 1.4,
-            WindowMode::NoMod => window,
-            WindowMode::HardRock => window / 1.4,
-        }
-    }
-}
-
 /// 判定窗口族：V1 = 经典 stable 窗口（前述 prelude
 /// 移植逐字节不动）；ScoreV2 = stable 的 ScoreV2 mod 窗口（三锚双段线性、
 /// mod 缩放后 **(int) 截断**——V1 是 floor+0.5；其余五窗与 V1 同式）。
@@ -53,9 +44,7 @@ impl WindowMode {
 /// - `ScoreV2` = stable 回放：判定走逐帧引擎（[`v2`] 子模块）；窗口按
 ///   stable `(int)(公式 × mod)` 的 f64 链精确整数化，提前按键的 miss 闸
 ///   **不随 mod/rate 缩放**。
-/// - `Lazer` = lazer 回放：窗口公式与 ScoreV2 同族，但按 lazer 的 f32 链
-///   求值（mode 缩放 × rate 后 floor，见 [`ManiaJudge::set_rate`]）；判定走
-///   Processor 事件机的 Lazer 分支（头独立计分、尾误差 ÷1.5）。
+/// - `Lazer`: symmetric half-ms windows and separate head/tail results.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowSet {
     V1,
@@ -74,9 +63,8 @@ pub struct ManiaJudge {
     /// 一会在 DT 下产生 1ms 级偏差）。判定比较（Processor，谱面域）与事件
     /// 判档（real 域 delta ÷rate 还原后）共用本表。
     windows: [(f32, f32); 6],
-    /// 公式原值（mode/rate 缩放前；[300g,300,200,100,50,miss]）——
-    /// [`Self::set_rate`] 重算 `windows` 的原料。
-    formulas: [f32; 6],
+    /// Only ambiguous releases with a feasible whole-replay assignment.
+    lazer_tails: std::collections::HashMap<(i32, usize), usize>,
     /// 会话 rate（DT 1.5 / HT 0.75 / NM 1.0）：stable 的窗口链在整数化前
     /// 乘 rate（谱面轴补偿 real 手感）。
     rate: f32,
@@ -123,38 +111,9 @@ impl ManiaJudge {
         if !(0.0..=10.0).contains(&od) {
             return Err(format!("overall difficulty must be 0..10, was {od}"));
         }
-        // 公式原值（mode/rate 缩放前）：V1 = classic 公式；V2 = 三锚
-        // (od0, od5, od10) 双段线性（stable 实机录像反推）。
-        let formulas: [f32; 6] = match set {
-            WindowSet::V1 => [
-                16.0,
-                64.0 - 3.0 * od,
-                97.0 - 3.0 * od,
-                127.0 - 3.0 * od,
-                151.0 - 3.0 * od,
-                188.0 - 3.0 * od,
-            ],
-            WindowSet::ScoreV2 | WindowSet::Lazer => {
-                let raw_at = |a: f32, b: f32, c: f32| -> f32 {
-                    if od <= 5.0 {
-                        b - (b - a) * (5.0 - od) / 5.0
-                    } else {
-                        b + (c - b) * (od - 5.0) / 5.0
-                    }
-                };
-                [
-                    raw_at(22.4, 19.4, 13.9),
-                    raw_at(64.0, 49.0, 34.0),
-                    raw_at(97.0, 82.0, 67.0),
-                    raw_at(127.0, 112.0, 97.0),
-                    raw_at(151.0, 136.0, 121.0),
-                    raw_at(188.0, 173.0, 158.0),
-                ]
-            }
-        };
         let mut judge = ManiaJudge {
             windows: [(0.0, 0.0); 6],
-            formulas,
+            lazer_tails: Default::default(),
             rate: 1.0,
             ln_int: [0.0; 5],
             note_early: 0.0,
@@ -177,6 +136,9 @@ impl ManiaJudge {
     /// 事件判档共用（判档侧 real delta 由 [`Self::ms_to_judgement`] 换算
     /// 回谱面轴）。
     pub fn set_rate(&mut self, rate: f32) {
+        if self.rate != rate {
+            self.lazer_tails.clear();
+        }
         self.rate = rate;
         // stable 的 mod 缩放链（stable 实机行为）：公式值进 double，
         // HR ÷1.4 / EZ ×1.4，再 DT ×1.5 / HT ×0.75，最后 (int) 截断。
@@ -199,9 +161,7 @@ impl ManiaJudge {
                 let w = [scaled(16.0), f(34.0), f(67.0), f(97.0), f(121.0), f(158.0)];
                 (w, w[5])
             }
-            WindowSet::ScoreV2 => {
-                // stable ScoreV2：三锚插值在 double 上做；miss 闸直接 (int)
-                // 插值，**不经 mod 缩放**（stable 实机行为）。
+            WindowSet::ScoreV2 | WindowSet::Lazer => {
                 let od = f64::from(self.od);
                 let at = |a: f64, b: f64, c: f64| -> f64 {
                     if od > 5.0 {
@@ -212,21 +172,20 @@ impl ManiaJudge {
                         b
                     }
                 };
-                let w = [
-                    scaled(at(22.4, 19.4, 13.9)),
-                    scaled(at(64.0, 49.0, 34.0)),
-                    scaled(at(97.0, 82.0, 67.0)),
-                    scaled(at(127.0, 112.0, 97.0)),
-                    scaled(at(151.0, 136.0, 121.0)),
-                    scaled(at(188.0, 173.0, 158.0)),
+                let raw = [
+                    at(22.4, 19.4, 13.9),
+                    at(64.0, 49.0, 34.0),
+                    at(97.0, 82.0, 67.0),
+                    at(127.0, 112.0, 97.0),
+                    at(151.0, 136.0, 121.0),
+                    at(188.0, 173.0, 158.0),
                 ];
-                (w, at(188.0, 173.0, 158.0) as i64 as f32)
-            }
-            WindowSet::Lazer => {
-                // lazer 窗口链（f32 域：mode 缩放 × rate 后 floor）。
-                let wi = |f: f32| -> f32 { (self.mode.apply(f) * rate).floor() };
-                let w = self.formulas.map(wi);
-                (w, w[5])
+                if self.set == WindowSet::Lazer {
+                    self.set_lazer_windows(raw);
+                    return;
+                }
+                // ScoreV2's early miss gate is independent of mod scaling.
+                (raw.map(scaled), raw[5].trunc() as f32)
             }
         };
         self.windows = [
@@ -423,17 +382,14 @@ impl ManiaJudge {
                 dropped_before,
                 ..
             } => {
-                // V1：LN 头不单独成判定（None，判定由尾的合并事件携带）。
-                // Lazer：头 = 独立计分判定——仅"首次按下且无掉落史"给档；
-                // 头到期/掉落后重抓/头滑过后的按下 → 零贡献（不给判定）。
-                if self.set == WindowSet::Lazer {
-                    if *missed || *dropped_before {
-                        None
-                    } else {
-                        Some(self.tier_of(*delta, false))
-                    }
-                } else {
+                if self.set != WindowSet::Lazer {
                     None
+                } else if *missed {
+                    Some(DEFAULT_JUDGEMENT)
+                } else if *dropped_before {
+                    None
+                } else {
+                    Some(self.tier_of(*delta, false))
                 }
             }
             EventInner::Release {
@@ -443,16 +399,14 @@ impl ManiaJudge {
                 held,
                 dropped,
                 missed,
-                ..
+                missed_head,
+                tail_time,
             } => {
                 let judgement = if self.set == WindowSet::Lazer {
-                    // Lazer：missed 标志即"尾 miss"（Processor 判定）；否则尾
-                    // 误差 ÷1.5 比六窗（到期未释放的 50 档由 Processor 的
-                    // 到期时刻误差值自然落在 50 带）。
                     if *missed {
                         DEFAULT_JUDGEMENT
                     } else {
-                        self.tier_of(*release_delta, true)
+                        self.lazer_release_grade(*tail_time, ev.column, *release_delta, *dropped || *missed_head)
                     }
                 } else {
                     // V1：stable 和制单源（发射点填的 missed 只是同公式的
@@ -1724,6 +1678,10 @@ impl Processor {
 
     fn key_down(&mut self, chart_time: f32, k: usize) {
         self.miss_expired(chart_time);
+        if self.set == WindowSet::Lazer {
+            self.lazer_press(chart_time, k);
+            return;
+        }
         let now = self.first_note + chart_time;
 
         // 起扫点：过期指针与"该列最早的活对象头行"取较小者（对象存活与
@@ -1848,12 +1806,7 @@ impl Processor {
             self.close_hold(k, head);
             return;
         }
-        let gate = if self.set != WindowSet::V1 {
-            now >= self.rows_t[tail] - self.judge.ln_int[4]
-        } else {
-            now >= self.rows_t[tail] + self.release_early_scaled
-        };
-        if !gate {
+        if now < self.rows_t[tail] + self.release_early_scaled {
             // 早松 → 掉落。
             let rt = self.open_hold(k, head);
             rt.release = Some(chart_time);
@@ -1879,15 +1832,10 @@ impl Processor {
         let head_ref = self.ln_head_ref(k, head);
         let len = self.rows_t[tail] - self.rows_t[head] - 1.0;
         let rd = (now - self.rows_t[tail]) / self.rate;
-        let grade = if self.set != WindowSet::V1 {
-            let mut tier = self.judge.tier_of(rd, true);
-            if tier <= 3 && (st_dropped || st_missed_head) {
-                tier = 4;
-            }
-            tier
+        let grade = if self.set == WindowSet::Lazer {
+            self.judge.lazer_release_grade(self.rows_t[tail] - self.first_note, k, rd, st_dropped || st_missed_head)
         } else {
-            self.judge
-                .ln_tail_grade(head_ref, rd, len, false, st_dropped)
+            self.judge.ln_tail_grade(head_ref, rd, len, false, st_dropped)
         };
         self.rows[tail].status[k] = HitFlag::ReleaseAccepted;
         self.rows[tail].deltas[k] = rd;
@@ -1993,6 +1941,10 @@ impl Processor {
     /// V2 的 LN 尾容差 ×1.5 在 `ln_expiry_scaled` 已并入。双指针各自单调
     /// 推进；find_hit 以较慢的 LN 指针为起扫点，防止漏掉未过期的 LN 头。
     fn miss_expired(&mut self, chart_time: f32) {
+        if self.set == WindowSet::Lazer {
+            self.lazer_expire(chart_time);
+            return;
+        }
         let now = self.first_note + chart_time;
         // ---- tap：100 窗到期（含等号——stable 的 `≥ note.end + 100窗`）----
         let tap_end = now - self.expiry_100_scaled;
@@ -2147,15 +2099,10 @@ impl Processor {
         let head_ref = self.ln_head_ref(k, head);
         let len = self.rows_t[tail] - self.rows_t[head] - 1.0;
         let rd = rd_chart / self.rate;
-        let grade = if self.set != WindowSet::V1 {
-            let mut tier = self.judge.tier_of(rd, true);
-            if tier <= 3 && (st_dropped || st_missed_head) {
-                tier = 4;
-            }
-            tier
+        let grade = if self.set == WindowSet::Lazer {
+            DEFAULT_JUDGEMENT
         } else {
-            self.judge
-                .ln_tail_grade(head_ref, rd, len, held, st_dropped)
+            self.judge.ln_tail_grade(head_ref, rd, len, held, st_dropped)
         };
         self.rows[tail].deltas[k] = rd;
         self.rows[tail].status[k] = HitFlag::ReleaseAccepted;

@@ -195,9 +195,7 @@ fn is_hit(judge: &ManiaJudge, event: &crate::judge::GameplayEvent) -> bool {
 pub(crate) fn event_health(frame: Frame<'_>, event: &super::HudEvent, hp: f64) -> (f64, bool) {
     let result = &event.judgement;
     let endpoint = matches!(result.inner, EventInner::Hold { .. } | EventInner::Release { .. });
-    let grade = frame.judge.judgement_of_event(result).or_else(|| {
-        (frame.score_mode == ScoreMode::Lazer && matches!(result.inner, EventInner::Hold { missed: true, .. })).then_some(5)
-    });
+    let grade = frame.judge.judgement_of_event(result);
     let next = if frame.score_mode == ScoreMode::Lazer {
         grade.map_or(hp, |grade| frame.health_rules.apply(hp, grade, endpoint))
     } else {

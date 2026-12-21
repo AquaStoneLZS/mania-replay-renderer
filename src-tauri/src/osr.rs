@@ -275,6 +275,22 @@ impl RateMod {
 }
 
 impl Replay {
+    /// A native lazer score, not a stable replay viewed with lazer graphics.
+    /// osu.Game/Scoring/Legacy/{LegacyScoreEncoder,LegacyReplaySoloScoreInfo}.cs:
+    /// the extended statistics retain the full counts beyond the u16 header.
+    pub fn lazer_counts(&self) -> Option<[u32; 6]> {
+        let info: serde_json::Value = serde_json::from_str(self.score_info_json.as_deref()?).ok()?;
+        let stats = info.get("statistics")?.as_object()?;
+        let mut counts = [0; 6];
+        for (index, key) in ["perfect", "great", "good", "ok", "meh", "miss"].iter().enumerate() {
+            if let Some(value) = stats.get(*key) {
+                counts[index] = u32::try_from(value.as_u64()?).ok()?;
+            }
+        }
+        let header = [self.count_geki, self.count_300, self.count_katu, self.count_100, self.count_50, self.count_miss];
+        (counts.map(|n| n as u16) == header).then_some(counts)
+    }
+
     /// The rate mod as `LegacyScoreDecoder` reads it: lazer's score info
     /// replaces the legacy mask; settings it omits keep their defaults.
     /// A stable mask has NC over DT (DT bit set alongside), then HT.

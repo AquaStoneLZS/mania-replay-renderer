@@ -51,7 +51,7 @@ struct LazerState {
     hud_events: Vec<crate::lazer_play::hud::HudEvent>,
     pp_difficulty: Option<crate::lazer_play::difficulty::Difficulty>,
     pp_mods: crate::lazer_play::hud::performance::Mods,
-    pp_missed_heads: u32,
+    recorded_counts: Option<[u32; 6]>,
     hud_canvas: [f32; 2],
     /// The hold each column is on (head row), for drop/regrab events.
     current: Vec<Option<usize>>,
@@ -82,7 +82,7 @@ impl LazerState {
             hud_events: Vec::new(),
             pp_difficulty: None,
             pp_mods: crate::lazer_play::hud::performance::Mods::from_replay(replay),
-            pp_missed_heads: 0,
+            recorded_counts: replay.and_then(Replay::lazer_counts),
             hud_canvas: [1920.0, 1080.0],
             current: Vec::new(),
             consumed: 0,
@@ -101,7 +101,6 @@ impl LazerState {
         self.intervals.clear();
         self.results.clear();
         self.hud_events.clear();
-        self.pp_missed_heads = 0;
         self.current.clear();
         self.consumed = 0;
     }
@@ -1047,18 +1046,9 @@ impl RenderSession {
                     let lazer = &mut self.lazer;
                     let values = self.hub.snapshot();
                     let pp = lazer.pp_difficulty.as_ref().and_then(|difficulty| {
-                        // Lazer source: osu.Game.Rulesets.Mania/Objects/Drawables/
-                        // DrawableNote.cs. A missed hold head is a Miss for PP.
-                        let missed_head = self.judge.set == crate::judge::WindowSet::Lazer
-                            && matches!(ev.inner, EventInner::Hold { missed: true, .. });
-                        lazer.pp_missed_heads += u32::from(missed_head);
-                        if !missed_head && self.judge.judgement_of_event(ev).is_none() {
-                            return None;
-                        }
+                        self.judge.judgement_of_event(ev)?;
                         let end = crate::lazer_play::hud::performance::judgement_end(ev, first)?;
-                        let mut counts = values.counts;
-                        counts[5] += lazer.pp_missed_heads;
-                        lazer.pp_mods.target(difficulty, end, counts)
+                        lazer.pp_mods.target(difficulty, end, values.counts)
                     });
                     let events = &mut lazer.hud_events;
                     let time = ev.time + self.now_offset_ms;
@@ -1697,11 +1687,15 @@ impl RenderSession {
         judge.set_rate(self.rate);
         // hub 预计算重跑（对象数口径随 V2 变）；drain 沿用，mod 倍率随计分
         // 体系重算（ScoreV2 下 NF 不扣分）。
-        self.hub_params = crate::hub::HubParams::precompute(
+        let mut pre = Processor::new(judge.clone(), self.notes.clone(), self.rate, &self.key_events);
+        pre.process_entire();
+        if let Some(counts) = self.lazer.recorded_counts {
+            judge.reconcile_lazer_tails(&pre.events, counts);
+        }
+        self.hub_params = crate::hub::HubParams::from_events(
             &judge,
-            &self.notes,
-            self.rate,
-            &self.key_events,
+            &pre.events,
+            self.notes.keys,
             self.hub_params.drain_rate,
             crate::hub::mod_multiplier(self.mods.hub_mods(hub_mode)),
         );
@@ -1810,15 +1804,7 @@ impl RenderSession {
             let t = f64::from(ev.time + first);
             let k = ev.column;
             // Scoring follows the replay: the judge's grades, best first.
-            // lazer also shows a missed hold head, which the lazer judge
-            // leaves ungraded.
-            let grade = judge.judgement_of_event(ev).or(match ev.inner {
-                EventInner::Hold { missed: true, .. } if judge.set == crate::judge::WindowSet::Lazer => {
-                    Some(crate::judge::DEFAULT_JUDGEMENT)
-                }
-                _ => None,
-            });
-            if let Some(grade) = grade {
+            if let Some(grade) = judge.judgement_of_event(ev) {
                 let result = crate::lazer_play::judgement::LazerResult { time: t, column: k, result: 5 - grade.min(5) };
                 let at = lazer.results.partition_point(|r| r.time <= t);
                 lazer.results.insert(at, result);

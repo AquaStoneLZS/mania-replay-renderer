@@ -43,6 +43,12 @@
 - 背景：压暗与模糊读本机 lazer 的 DimLevel / BlurLevel，休息段提亮（LightenDuringBreaks）；不做 storyboard 与背景视频（PLAN D7）。
 - 失败层（低血量时轨道变淡）与 HUD 显示模式（Never / HideDuringGameplay / Always）照 lazer。
 
+### 5.1 lazer 回放的准确率
+
+- 计分模式为 lazer 时，单点与长条头按对称的半毫秒窗口判定，同列下一颗开始后不能再按上一颗。长条头尾各算一次，漏头也算 Miss；松键判定窗扩大到 1.5 倍，漏头或断条后尾判最高为 50。ACC 按 MAX / 300 / 200 / 100 / 50 / Miss 分别计 305 / 300 / 200 / 100 / 50 / 0 分，分母是已判数量 × 305。依据：lazer 源码 `osu.Game.Rulesets.Mania/` 下的 `Scoring/ManiaHitWindows.cs`、`Scoring/ManiaScoreProcessor.cs`、`UI/OrderedHitPolicy.cs` 和 `Objects/Drawables/Drawable{Note,HoldNote,HoldNoteTail}.cs`。
+- lazer 源码 `osu.Game/Scoring/Legacy/LegacyScoreEncoder.cs` 把回放按键时刻舍入到整数毫秒。渲染器先独立重判；只有原生 lazer 回放的成绩统计与文件头相符，且所有档位差额都能由松键时刻 ±0.5 ms 内的相邻两档解释时，才按时间均匀分配这些边界尾判。漏头、断条、强制到期不参与，不能整体对齐就保留原重判。分配是渲染器的估算，不是逐键原始记录；不改按键时间，不覆盖结算 ACC，也不保证总分逐分相同。
+- `replay-check --score-mode lazer` 的 `raw` 是分配前的六档计数，`inferred_releases` 是估算调整的尾判数。对账时同时看这两项和最终六档，不把约束后的相符当成原始判定完全一致。
+
 ## 6. 音频
 
 - **倍率**：lazer 回放读成绩 JSON 里 DT / HT / NC / DC 的 `speed_change` 与 `adjust_pitch`；开「调整音高」= 变速同时变调（重采样），关 = 保调变速。

@@ -236,8 +236,18 @@ impl HubParams {
     ) -> Self {
         let mut pre = Processor::new(judge.clone(), notes.clone(), rate, key_events);
         pre.update(f32::MAX / 4.0);
-        let total_scoring_objects = pre
-            .events
+        Self::from_events(judge, &pre.events, notes.keys, drain_rate, mod_multiplier)
+    }
+
+    /// Reuse the full replay pass when resolving rounded lazer releases.
+    pub fn from_events(
+        judge: &ManiaJudge,
+        events: &[GameplayEvent],
+        keys: usize,
+        drain_rate: f64,
+        mod_multiplier: f64,
+    ) -> Self {
+        let total_scoring_objects = events
             .iter()
             .filter(|e| {
                 matches!(e.inner, EventInner::Hit { .. } | EventInner::Release { .. })
@@ -251,8 +261,8 @@ impl HubParams {
             total_scoring_objects,
             mod_multiplier,
             drain_rate,
-            hp_multiplier: hp_multiplier(&pre.events, drain_rate),
-            keys: notes.keys,
+            hp_multiplier: hp_multiplier(events, drain_rate),
+            keys,
         }
     }
 

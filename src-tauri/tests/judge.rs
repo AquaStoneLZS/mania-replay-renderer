@@ -694,6 +694,78 @@ fn v2_counts(objects: &str, keys: &[(i64, u16)], rate: f32) -> [usize; 6] {
 
 const V2_LN: &str = "64,192,1000,128,0,2000:0:0:0:";
 
+fn lazer_grades(objects: &str, keys: &[(i64, u16)], step: Option<f32>) -> Vec<(f32, usize)> {
+    use osr_reply_loader::judge::WindowSet;
+    let judge = ManiaJudge::create_with(8.0, WindowMode::NoMod, WindowSet::Lazer).unwrap();
+    let mut p = Processor::new(judge, chart_from_objects(objects, 4), 1.0, keys);
+    if let Some(dt) = step {
+        let mut t = -200.0;
+        while t < 2500.0 {
+            p.update(t);
+            t += dt;
+        }
+    }
+    p.process_entire();
+    p.events.iter().filter_map(|ev| Some((ev.time, p.judge().judgement_of_event(ev)?))).collect()
+}
+
+#[test]
+fn lazer_scores_both_ends_and_caps_broken_holds() {
+    let grades = |keys| lazer_grades(V2_LN, keys, None).into_iter().map(|(_, g)| g).collect::<Vec<_>>();
+    assert_eq!(grades(&[]), [5, 5]);
+    assert_eq!(grades(&[(1200, 1), (2000, 0)]), [5, 4]);
+    assert_eq!(grades(&[(850, 1), (2000, 0)]), [5, 4]);
+    assert_eq!(grades(&[(1000, 1), (1300, 0), (1500, 1), (2000, 0)]), [0, 4]);
+    assert_eq!(grades(&[(1000, 1), (1800, 0), (1900, 1), (2000, 0)]), [0, 5]);
+    assert_eq!(grades(&[(1000, 1), (2250, 0)]), [0, 5]);
+}
+
+#[test]
+fn lazer_uses_symmetric_half_ms_windows_and_release_lenience() {
+    let grades = |down, up| lazer_grades(V2_LN, &[(down, 1), (up, 0)], None)
+        .into_iter().map(|(_, g)| g).collect::<Vec<_>>();
+    assert_eq!(grades(1127, 2191), [4, 4]);
+    assert_eq!(grades(873, 1809), [4, 4]);
+    assert_eq!(grades(1103, 2110), [3, 2]);
+    assert_eq!(grades(1000, 2025), [0, 1]);
+}
+
+#[test]
+fn lazer_later_note_wins_and_misses_are_frame_independent() {
+    let objects = "64,192,1000,128,0,1090:0:0:0:\n64,192,1100,1,0,0:0:0:0:\n192,192,1120,1,0,0:0:0:0:";
+    let keys = [(1100, 1), (1140, 0)];
+    let all = lazer_grades(objects, &keys, None);
+    assert_eq!(all.iter().map(|&(_, g)| g).collect::<Vec<_>>(), [0, 5, 5, 5]);
+    assert_eq!(all, lazer_grades(objects, &keys, Some(1000.0 / 60.0)));
+    assert_eq!(all, lazer_grades(objects, &keys, Some(1000.0 / 144.0)));
+}
+
+#[test]
+fn lazer_only_reconciles_feasible_release_boundaries_as_a_whole() {
+    use osr_reply_loader::judge::WindowSet;
+    let mut judge = ManiaJudge::create_with(8.0, WindowMode::NoMod, WindowSet::Lazer).unwrap();
+    let objects = "64,192,1000,128,0,2000:0:0:0:\n192,192,1000,128,0,2000:0:0:0:";
+    let notes = chart_from_objects(objects, 4);
+    let keys = [(1000, 3), (2025, 2), (2110, 0)];
+    let mut raw = Processor::new(judge.clone(), notes.clone(), 1.0, &keys);
+    raw.process_entire();
+    // 25 ms straddles 24.75 (Perfect/Great); 110 straddles 110.25 (Good/Ok).
+    let run = |judge: &ManiaJudge| {
+        let mut p = Processor::new(judge.clone(), notes.clone(), 1.0, &keys);
+        p.update(1030.0);
+        p.process_entire();
+        p.events.iter().filter_map(|ev| judge.judgement_of_event(ev)).collect::<Vec<_>>()
+    };
+    assert_eq!(run(&judge), [0, 0, 1, 2]);
+    assert_eq!(judge.reconcile_lazer_tails(&raw.events, [3, 0, 0, 1, 0, 0]), 2);
+    assert_eq!(run(&judge), [0, 0, 0, 3]);
+    // An impossible second crossing must also discard the feasible first.
+    assert_eq!(judge.reconcile_lazer_tails(&raw.events, [3, 0, 0, 0, 1, 0]), 0);
+    assert_eq!(run(&judge), [0, 0, 1, 2]);
+    assert_eq!(judge.reconcile_lazer_tails(&raw.events, [3, 0, 1, 0, 0, 1]), 0);
+    assert_eq!(run(&judge), [0, 0, 1, 2]);
+}
+
 #[test]
 fn stable_v2_unpressed_ln_counts_head_and_tail_miss() {
     // 头在 head+100 窗自动判 miss 并计数，尾到期再计一个 miss。

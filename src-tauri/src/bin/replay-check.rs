@@ -64,7 +64,7 @@ fn main() -> ExitCode {
     let mut skip_tally = [0usize; 4]; // target match, target mismatch, offer match, offer mismatch
     let mut dump_grades = false;
     let mut sweep_od = false;
-    /// 判定窗口族：v1=经典；v2/lazer 共用 ScoreV2 窗口族。
+    // Rendering mode and scoring rules are independent.
     let mut window_set = WindowSet::V1;
     let mut score_mode = ScoreMode::V1;
     while let Some(arg) = args.next() {
@@ -88,8 +88,6 @@ fn main() -> ExitCode {
             // 诊断：dump 事件级判定序列（离线比对 score 公式用）。
             "--dump-grades" => dump_grades = true,
             "--sweep-od" => sweep_od = true,
-            // 多记分体系重判（v1 经典 / v2=stable ScoreV2 /
-            // lazer=V3，v2 与 lazer 共用窗口族、差异在计分公式）。
             "--score-mode" => match args.next().as_deref() {
                 Some("v1") => {
                     window_set = WindowSet::V1;
@@ -176,7 +174,7 @@ fn main() -> ExitCode {
 
             let mods = ReplayMods(replay.mods);
             let rate = replay.rate();
-            let judge = ManiaJudge::create_with(
+            let mut judge = ManiaJudge::create_with(
                 chart.overall_difficulty,
                 mods.window_mode(),
                 window_set,
@@ -186,8 +184,26 @@ fn main() -> ExitCode {
             if mods.mirror() {
                 notes.mirror();
             }
-            let mut processor = Processor::new(judge.clone(), notes.clone(), rate, &key_events(&replay));
+            judge.set_rate(rate);
+            let keys = key_events(&replay);
+            let mut processor = Processor::new(judge.clone(), notes.clone(), rate, &keys);
             processor.process_entire();
+            if window_set == WindowSet::Lazer {
+                if let Some(target) = replay.lazer_counts() {
+                    let mut raw = [0u32; 6];
+                    for ev in &processor.events {
+                        if let Some(grade) = judge.judgement_of_event(ev) {
+                            raw[grade] += 1;
+                        }
+                    }
+                    let inferred = judge.reconcile_lazer_tails(&processor.events, target);
+                    println!("  lazer: raw={raw:?} inferred_releases={inferred}");
+                    if inferred > 0 {
+                        processor = Processor::new(judge.clone(), notes.clone(), rate, &keys);
+                        processor.process_entire();
+                    }
+                }
+            }
 
             let mut score = ScoreProcessor::default();
             score.process(processor.judge(), &processor.events);
@@ -211,11 +227,10 @@ fn main() -> ExitCode {
             }
 
             // 总是算 hub 分数（与 stable 头分数比对），--hub-max 再补 combo。
-            let hub_params0 = osr_reply_loader::hub::HubParams::precompute(
+            let hub_params0 = osr_reply_loader::hub::HubParams::from_events(
                 &judge,
-                &notes,
-                rate,
-                &key_events(&replay),
+                &processor.events,
+                notes.keys,
                 mods.hp_drain(chart.hp_drain),
                 osr_reply_loader::hub::mod_multiplier(mods.hub_mods(score_mode)),
             );
@@ -234,15 +249,8 @@ fn main() -> ExitCode {
             // --hub-max 诊断：hub 口径 max combo（含 100ms hold tick），
             // 供 stable 结算页对拍（判别 tick 锚定：头锚 vs 全局网格）。
             if hub_max {
-                let hub_params = osr_reply_loader::hub::HubParams::precompute(
-                    &judge,
-                    &notes,
-                    rate,
-                    &key_events(&replay),
-                    mods.hp_drain(chart.hp_drain),
-                    osr_reply_loader::hub::mod_multiplier(mods.hub_mods(score_mode)),
-                );
-                let mut hub = hub_params.calculator();
+                let mut hub = hub_params0.calculator();
+                hub.set_mode(score_mode);
                 let judge_ref = processor.judge();
                 let mut last_t = 0.0f32;
                 // 追踪 combo 下降：判定类事件的 combo 应 +1 或折 tick，
@@ -415,7 +423,7 @@ fn main() -> ExitCode {
                 .collect();
 
             let all_match = mismatches.is_empty();
-            let boundary_only = rate != 1.0
+            let boundary_only = window_set != WindowSet::Lazer && rate != 1.0
                 && !mismatches.is_empty()
                 && mismatches.iter().all(|m| m.starts_with("300g:") || m.starts_with("300:"));
             let verdict = if all_match {
@@ -439,7 +447,7 @@ fn main() -> ExitCode {
             let hub_combo = hub0.snapshot().max_combo;
             println!(
                 "  ours  (300g/300/200/100/50/miss): {counts:?} acc={:.2}% best_combo={} (hub)",
-                score.accuracy() * 100.0,
+                hub0.snapshot().acc * 100.0,
                 hub_combo
             );
             // V2/lazer 的 combo 语义与 V1 不同（V2 tick 不计连击、lazer 逐对象
