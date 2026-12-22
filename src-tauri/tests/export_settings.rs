@@ -14,7 +14,18 @@ fn video_settings_validate_ranges_and_size() {
     assert_eq!(VideoSettings::default(), VideoSettings::new(1080, 60, 12).unwrap());
     assert_eq!(VideoSettings::new(1080, 60, 12).unwrap().size(), (1920, 1080));
     assert_eq!(VideoSettings::new(720, 30, 8).unwrap().size(), (1280, 720));
-    assert!(VideoSettings::new(240, 240, 200).is_err(), "only 1080p/720p");
+    for (height, size, scale) in [
+        (720, (1280, 720), 1.0),
+        (1080, (1920, 1080), 1.0),
+        (1440, (2560, 1440), 4.0 / 3.0),
+        (2160, (3840, 2160), 2.0),
+    ] {
+        let video = VideoSettings::new(height, 240, 200).unwrap();
+        assert_eq!((video.size(), video.render_scale()), (size, scale));
+    }
+    for height in [240, 900, 1200, 4320] {
+        assert!(VideoSettings::new(height, 60, 12).is_err(), "{height}p is not offered");
+    }
     assert!(VideoSettings::new(1080, 0, 12).is_err());
     assert!(VideoSettings::new(1080, 241, 12).is_err());
     assert!(VideoSettings::new(1080, 60, 0).is_err());

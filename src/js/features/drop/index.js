@@ -119,6 +119,12 @@ function followReplayRenderMode(scoreMode) {
   return true;
 }
 
+// Local seconds since midnight: the time on lazer's song-select toolbar.
+function clockSeconds() {
+  const now = new Date();
+  return now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
+}
+
 // `recent`: the recent-replays entry this open came from (features/recent),
 // kept in store.recentReplay for the export file name; any other open clears
 // it, except a settings rebuild of the same replay (keepSettings).
@@ -128,7 +134,7 @@ async function openReplay(osrPath, keepSettings = false, recent = null) {
   if (!beginSessionRebuild()) return;
   try {
     startLoading('load.replay');
-    const openedAt = new Date();
+    const openedAt = clockSeconds();
     ctx.transport.stop();
     // Session fields (sessionKind/osrPath/…) commit on the SUCCESS path only:
     // writing them up front would leave the chips claiming a replay session
@@ -172,7 +178,7 @@ async function openReplay(osrPath, keepSettings = false, recent = null) {
       osrPath,
       lazerClockStart: keepSettings && current.osrPath === osrPath
         ? current.lazerClockStart
-        : openedAt.getHours() * 3600 + openedAt.getMinutes() * 60 + openedAt.getSeconds(),
+        : openedAt,
       replayChartPath: data.chart_path || null,
       scoreMode,
       sessionKind: 'replay',
@@ -205,6 +211,7 @@ async function openAutoSession(chartPath, keepPosition, rate = store.get().autoR
   if (!beginSessionRebuild()) return;
   try {
     startLoading('load.chart');
+    const openedAt = clockSeconds();
     ctx.transport.stop();
     const resumeAt = store.get().nowMs;
     store.setStatus(window.I18N.t('status.loadingChart'));
@@ -233,6 +240,7 @@ async function openAutoSession(chartPath, keepPosition, rate = store.get().autoR
       localOffsetOverride: keepSettings ? current.localOffsetOverride : null,
       scrollOverride,
       autoRate: rate,
+      lazerClockStart: keepSettings ? current.lazerClockStart ?? openedAt : openedAt,
       chartPath,
       sessionKind: 'auto',
       recentReplay: keepSettings ? current.recentReplay : null,

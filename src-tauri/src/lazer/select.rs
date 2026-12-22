@@ -46,11 +46,11 @@ const SPACING: f32 = crate::lazer_play::select::carousel::SPACING;
 pub fn select_spec(
     data_dir: Option<&std::path::Path>,
     assets: &mut Assets<'_>, settings: &Settings, md5: &str, chart: &crate::osu::Beatmap, set_files: &[(String, std::path::PathBuf)],
-    replay: Option<&crate::osr::Replay>,
+    replay: Option<&crate::osr::Replay>, auto_rate: f64,
     culture: &str, dll: Option<&ResourceDll>, replay_overlay: Option<&crate::lazer_play::replay_overlay::ReplaySpec>,
     beatmap_offset: f64, epilepsy: bool, profile: &crate::songselect_data::Profile,
 ) -> Option<SelectSpec> {
-    let (rate, mods) = replay.map_or((1.0, 0), |r| (f64::from(r.rate()), r.mods));
+    let (rate, mods) = replay.map_or((auto_rate, 0), |r| (f64::from(r.rate()), r.mods));
     let dir = data_dir?.to_path_buf();
     let realm_path = dir.join("client.realm");
     let realm = realm_path.is_file()
@@ -263,7 +263,7 @@ pub fn select_spec(
     );
     // The logo's visualiser runs on through the loader.
     let (chrome, preview_ms) = chrome::resolve(
-        &library, beatmap, &presented, &dir, chart, replay, replay_overlay, settings, &tr, assets, dll, loader.push(), profile,
+        &library, beatmap, &presented, &dir, chart, replay, rate, replay_overlay, settings, &tr, assets, dll, loader.push(), profile,
     );
     Some(SelectSpec {
         carousel: CarouselSpec {
@@ -851,7 +851,7 @@ fn mod_stars(
 
 /// `BeatmapPanelBackgroundTextureLoaderStore`: the background cropped to
 /// the middle rows at 512:80, shipped as a JPEG at most
-/// [`BACKGROUND_WIDTH`] wide.
+/// [`BACKGROUND_WIDTH`] (times the render scale) wide.
 fn panel_background(library: &Library, b: usize, dir: &std::path::Path, assets: &mut Assets<'_>) -> Option<usize> {
     let beatmap = &library.beatmaps[b];
     let name = &beatmap.metadata.background_file;
@@ -862,13 +862,14 @@ fn panel_background(library: &Library, b: usize, dir: &std::path::Path, assets: 
     let (_, hash) = files.iter().find(|(file, _)| file.eq_ignore_ascii_case(name))?;
     let path = library.file_path(dir, hash)?;
     let key = format!("panel-bg:{hash}");
+    let max_width = (BACKGROUND_WIDTH as f32 * crate::gpu::render_scale()).round() as u32;
     assets.add(key, 1.0, || {
         let image = image::load_from_memory(&std::fs::read(&path).ok()?).ok()?;
         let (w, h) = (image.width(), image.height());
         let usable = ((f64::from(w) * 80.0 / 512.0).ceil() as u32).min(h);
         let cropped = image.crop_imm(0, (h - usable) / 2, w, usable);
-        let scaled = if w > BACKGROUND_WIDTH {
-            cropped.resize(BACKGROUND_WIDTH, u32::MAX, image::imageops::FilterType::Triangle)
+        let scaled = if w > max_width {
+            cropped.resize(max_width, u32::MAX, image::imageops::FilterType::Triangle)
         } else {
             cropped
         };
@@ -1043,7 +1044,7 @@ mod tests {
         let profile = Default::default();
         let mut select = |data: Option<&std::path::Path>| {
             let mut assets = Assets::new(&chain);
-            select_spec(data, &mut assets, &settings, &md5, &chart, &files, None, "en", None, None, 0.0, false, &profile)
+            select_spec(data, &mut assets, &settings, &md5, &chart, &files, None, 1.0, "en", None, None, 0.0, false, &profile)
         };
         // lazer installed but never run: no `client.realm` in its data folder.
         let spec = select(Some(&root.join("lazer-data"))).expect("the replayed chart is listed");

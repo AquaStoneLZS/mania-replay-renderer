@@ -5,6 +5,7 @@
 
 pub mod config_store;
 pub mod import;
+pub mod log;
 pub mod osu_path;
 pub mod skin_scanner;
 

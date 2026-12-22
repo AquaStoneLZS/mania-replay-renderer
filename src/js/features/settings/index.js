@@ -216,6 +216,35 @@ async function initFonts() {
   });
 }
 
+// The textarea fallback covers a WebView that refuses the clipboard API.
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (e) {
+    const area = el('textarea');
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    const copied = document.execCommand('copy');
+    area.remove();
+    if (!copied) throw new Error(window.I18N.t('diagnostics.failed'));
+  }
+}
+
+// The backend's report (header, environment, log tail) plus what only the
+// page knows.
+async function copyDiagnostics() {
+  try {
+    const { text } = unwrap(await invoke('diagnostics_text'));
+    const { open, pipeline, gpuBackend } = ctx.store.get();
+    const preview = !open ? 'no session' : pipeline === 'gpu' ? `GPU (${gpuBackend ?? '?'})` : 'CPU';
+    await copyText(`${navigator.userAgent}\npreview pipeline: ${preview}\n${text}`);
+    ctx.store.setStatus(window.I18N.t('diagnostics.copied'));
+  } catch (e) {
+    ctx.store.setStatus(errorMessage(e));
+  }
+}
+
 // Render-mode options; lazer mode needs a local lazer install, so without
 // one its entry says so and cannot be picked.
 function fillRenderModeSelect(lazerInstalled) {
@@ -287,6 +316,11 @@ export default {
       } catch (e) {
         ctx.store.setStatus(errorMessage(e));
       }
+    });
+
+    $('diagnostics-copy').addEventListener('click', (event) => {
+      event.currentTarget.blur(); // keep Space = play/pause (docs/dev/frontend.md §14)
+      void copyDiagnostics();
     });
 
     // Language dropdown — persistence happens inside I18N.set (config).

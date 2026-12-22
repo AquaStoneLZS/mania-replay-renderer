@@ -6,7 +6,21 @@ fn main() {
         return;
     }
     stamp_git_hash();
+    stamp_profile();
     tauri_build::build();
+}
+
+/// Cargo's `PROFILE` only says debug or release; the profile's own name (e.g.
+/// `fast`) is the folder that holds `build/` on the way to `OUT_DIR` (the
+/// depth below `build/` differs between Cargo versions).
+fn stamp_profile() {
+    let out_dir = std::env::var("OUT_DIR").unwrap_or_default();
+    let profile = std::path::Path::new(&out_dir)
+        .ancestors()
+        .find(|dir| dir.ends_with("build"))
+        .and_then(|dir| dir.parent()?.file_name())
+        .map_or_else(|| "unknown".into(), |name| name.to_string_lossy());
+    println!("cargo:rustc-env=OSR_PROFILE={profile}");
 }
 
 /// Bake the short commit hash into the binary (`env!("OSR_BUILD_HASH")`) so

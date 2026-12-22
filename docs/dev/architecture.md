@@ -54,7 +54,7 @@ GPU 管线（`gpu/`）两边共用。tiny-skia 的 CPU 渲染器（`render/`）�
 4. **绘制**：预览走 WASM 模块，导出走原生离屏渲染，画出来的是同一帧。
 5. **成片**：时间轴分三段——选曲片头、游玩、结算；导出时画面交给 ffmpeg 编码，音轨由 `audio` 混好。
 
-没有回放时走 Auto 模式（D12）：按 lazer 的 `ManiaAutoGenerator` 生成虚拟按键流，喂给同一个判定器，判定与渲染核心零改动。入口是拖入 `.osu` 或「Auto 谱面」按钮；卷速用默认值。
+没有回放时走 Auto 模式（D12），预览和导出都支持：按 lazer 的 `ManiaAutoGenerator` 生成虚拟按键流，喂给同一个判定器，判定与渲染核心零改动。入口是拖入 `.osu` 或「Auto 谱面」按钮；卷速用默认值。
 
 ## 5. 模块地图
 
@@ -65,6 +65,7 @@ GPU 管线（`gpu/`）两边共用。tiny-skia 的 CPU 渲染器（`render/`）�
 | `osr` `osu` | `.osr` 回放与 `.osu` 谱面的解析（mania 子集） |
 | `osu_db` `scores_db` | 读 stable 的 `osu!.db`（MD5 → 谱面路径）和 `scores.db`（本地成绩，只读） |
 | `mods` | 回放的 mod 位掩码 → 判定、计分、画面各自要用的开关 |
+| `columns` | 由随机种子算出 Random 回放的列顺序，见 [judging.md](judging.md) §1 |
 | `judge` `score` `hub` | 判定、准确率、HUD 的分数 / 连击 / 血量，见 [judging.md](judging.md) |
 | `beatmap_resources` | 把谱面文本对应到旁挂文件（音频、背景图） |
 | `session` | 两个宿主共用的场景准备与回放状态 |
@@ -75,8 +76,8 @@ GPU 管线（`gpu/`）两边共用。tiny-skia 的 CPU 渲染器（`render/`）�
 | `lazer` | 读本机 lazer：安装位置、`client.realm`、资源 DLL、皮肤 |
 | `lazer_play` | lazer 渲染模式的场景：选曲、加载、游玩、结算，见 [lazer-mode.md](lazer-mode.md) |
 | `audio` | 歌曲按需解码、变速不变调（WSOLA）、lazer 的低通 / 高通滤波 |
-| `export` | 导出：输入与视频时钟、编码器探测、一次导出任务、音轨 |
-| `shell` | 应用外壳：配置、osu 路径、皮肤扫描、导入 |
+| `export` | 导出：输入与视频时钟、编码器探测、一次导出任务、任务队列、音轨 |
+| `shell` | 应用外壳：配置、osu 路径、皮肤扫描、导入、诊断日志（应用数据目录 `logs/`，每个进程一个文件，保留最新 5 个；发布版的 stderr / stdout 也写进它） |
 | `recent` | 启动页的最近回放列表（读 stable 的 `Data/r` 与 lazer 的 `client.realm`，只读） |
 | `content_cache` | 原生端与预览之间的内容寻址缓存：按文件字节的 MD5 复用已解码的图片和字体 |
 | `wasm` | WASM 预览宿主 |
@@ -96,6 +97,7 @@ GPU 管线（`gpu/`）两边共用。tiny-skia 的 CPU 渲染器（`render/`）�
 | 导出 | `export_start` `export_cancel`（进度经 Tauri channel 流式推送） |
 | 最近回放 | `recent_replays_list` `recent_replays_poll` `recent_replay_thumb` |
 | 配置 | `config_load` `config_save` |
+| 诊断 | `log_write` `diagnostics_text` |
 
 预览的数据面不走 IPC：字节经 `preview_load_bytes` 交给 WASM 模块后，之后每帧直接调 `WasmPreview` 的 `frame`。它对外的方法分四类——建会话（`new` / `new_auto`）、换设置（计分模式、渲染模式、判定条、卷速、舞台位置、背景亮度……）、编辑片头动作（`edit_intro` / `restore_intro`）、出帧（`frame_prepare` 及 GPU 绘制一组）。
 
@@ -116,7 +118,7 @@ GPU 管线（`gpu/`）两边共用。tiny-skia 的 CPU 渲染器（`render/`）�
 | D9 | 音频 = 离线混音 | 导出在采样级混合歌曲与音效；DT/HT 的保调变速由项目内的 Rust WSOLA 实现，预览与导出共用 | — |
 | D10 | 许可 | 代码全链 MIT，GPL 来源只作教材；第三方皮肤素材不捆绑 | [sources.md](../reference/sources.md) |
 | D11 | 预览与导出的渲染层用 wgpu（GPU） | tiny-skia 保留为参照与兜底；导出复用同一 GPU 核心 | §3 |
-| D12 | Auto 模式 = 合成按键流喂判定器 | 没有回放的谱面也能预览 | §4 |
+| D12 | Auto 模式 = 合成按键流喂判定器 | 没有回放的谱面也能预览和导出 | §4 |
 | D13 | SV 分段滚动模型 | 分段「时间→距离」表贯穿全部 y 计算 | [rendering.md](rendering.md) |
 | D14 | lazer 渲染模式 | 选曲片头、游玩、HUD、结算按 lazer 绘制，皮肤按 lazer 规则导入、解析与回退 | [lazer-mode.md](lazer-mode.md) |
 | D15 | 前端 lazer 风格界面 | 画布全屏，界面部件是按需唤出的悬浮窗 | [frontend.md](frontend.md) |
@@ -128,8 +130,7 @@ GPU 管线（`gpu/`）两边共用。tiny-skia 的 CPU 渲染器（`render/`）�
 设计上不做的，或目前不支持的：
 
 - storyboard 与背景视频（D7）。
-- Random（RD）回放：回放记录的是打乱后的列，渲染器没有还原列置换，打开时会提示。
-- Auto 谱面只能预览，不能导出。
+- 还原不了列顺序的 Random（RD）回放：没有随机种子，或 stable 的 Random 与 Mirror 同开，打开时会提示（[judging.md](judging.md) §1）。
 
 ---
 

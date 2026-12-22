@@ -7,13 +7,13 @@ use crate::lazer_play::{
     timing::ControlPoints,
 };
 use crate::osr::Replay;
-use crate::songselect_data::{Profile, cover_png};
+use crate::songselect_data::{Profile, cover_png, output_px};
 use std::path::Path;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve(
     library: &Library, beatmap: usize, presented: &Presented, dir: &Path, chart: &crate::osu::Beatmap,
-    replay: Option<&Replay>, overlay: Option<&ReplaySpec>, settings: &Settings,
+    replay: Option<&Replay>, rate: f64, overlay: Option<&ReplaySpec>, settings: &Settings,
     tr: &impl Fn(&str, &str) -> String, assets: &mut Assets<'_>, dll: Option<&ResourceDll>, loader_ms: f64, profile: &Profile,
 ) -> (Chrome, Option<f64>) {
     let own = &library.beatmaps[beatmap];
@@ -77,7 +77,6 @@ pub(super) fn resolve(
     // Lazer source: osu.Game/Screens/Select/FooterButtonMods.cs and
     // osu.Game.Rulesets.Mania/Scoring/ManiaScoreMultiplierCalculator.cs.
     let mods = replay.map(|r| replay_mods(r.mods, r.osu_version, r.score_info_json.as_deref())).unwrap_or_default();
-    let rate = replay.map_or(1.0, |r| f64::from(r.rate()));
     let multiplier: f64 = mods.iter().map(|m| mania_multiplier(m.acronym, rate)).product();
     let rounded = (multiplier * 1_000_000.0).round_ties_even() / 10_000.0;
     let formatted_multiplier = if multiplier > 1.0 { rounded.ceil() } else { rounded.floor() } / 100.0;
@@ -97,8 +96,9 @@ pub(super) fn resolve(
     let seconds = now.as_secs();
     let ticks = 621_355_968_000_000_000 + seconds as i64 * 10_000_000;
     let [_, _, _, hours, minutes] = crate::lazer::localisation::local_time(ticks).unwrap_or_default();
+    let avatar_px = output_px((64, 64));
     let avatar = profile.avatar.as_deref().and_then(|path| {
-        assets.add(format!("profile-avatar:{}", path.display()), 1.0, || cover_png(path, (64, 64)))
+        assets.add(format!("profile-avatar:{}", path.display()), 1.0, || cover_png(path, avatar_px))
     });
     let fallback = match replay {
         Some(replay) if avatar.is_some() => replay.player_name.as_str(),

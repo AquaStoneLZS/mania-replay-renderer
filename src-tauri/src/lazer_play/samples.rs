@@ -280,12 +280,11 @@ fn object_samples(hit_sound: i32, info: &BankInfo, point: Option<&SamplePoint>) 
 
 /// The samples of each note and hold of a mania chart, in chart order.
 /// Sliders and spinners (never in mania-native charts) are left out.
-pub fn chart_samples(chart: &Beatmap, chart_text: &str, mirror: bool) -> Vec<ObjectSamples> {
+/// `columns`: the played column of each chart column (`Replay::column_order`).
+pub fn chart_samples(chart: &Beatmap, chart_text: &str, columns: &[usize]) -> Vec<ObjectSamples> {
     let points = sample_points(chart_text);
-    let keys = chart.circle_size.max(1.0) as usize;
     chart.hit_objects.iter().filter_map(|obj| {
-        let column = usize::from(chart.column_of(obj)).min(keys - 1);
-        let column = if mirror { keys - 1 - column } else { column };
+        let column = *columns.get(usize::from(chart.column_of(obj)))?;
         let start = f64::from(obj.time_ms);
         let mut info = BankInfo::default();
         let (end, hold) = match &obj.kind {
@@ -587,7 +586,7 @@ mod tests {
             192,192,900,128,2,1100:0:0:0:0:\n\
             320,192,1200,1,8,2:0:0:70:\n\
             448,192,1300,1,4,0:0:0:0:kick.wav\n");
-        let objects = chart_samples(&chart(&text), &text, false);
+        let objects = chart_samples(&chart(&text), &text, &[0, 1, 2, 3]);
         fn key(s: &HitSample) -> (&str, &str, i32, bool, i32) {
             (s.key.name.as_str(), s.key.bank.as_str(), s.key.custom_bank, s.key.layered, s.volume)
         }
@@ -613,7 +612,7 @@ mod tests {
     #[test]
     fn without_points_the_default_bank_stays_and_volume_is_full() {
         let text = format!("{HEAD}[TimingPoints]\n\n[HitObjects]\n64,192,100,1,0\n");
-        let objects = chart_samples(&chart(&text), &text, true);
+        let objects = chart_samples(&chart(&text), &text, &[3, 2, 1, 0]);
         assert_eq!(objects[0].column, 3);
         assert_eq!((objects[0].samples[0].key.bank.as_str(), objects[0].samples[0].volume), ("normal", 100));
     }

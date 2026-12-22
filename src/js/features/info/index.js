@@ -4,6 +4,7 @@
 // and the #status message toast (store.status, see showStatus).
 
 import { $, el } from '../../core/dom.js';
+import { logLine } from '../../core/log.js';
 import { applyScrollSetting } from '../../core/loop.js';
 import { formatScrollSetting } from '../../core/store.js';
 
@@ -121,6 +122,7 @@ function showStatus(text) {
   }
   statusBusy = matchesAny(text, BUSY_KEYS);
   const error = isError(text);
+  if (error) logLine('status', text); // every error toast passes here
   clearTimeout(statusTimer);
   clearTimeout(statusFade);
   statusBar.textContent = text;

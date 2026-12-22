@@ -122,6 +122,11 @@ fn ln_tail_grade_cases() {
 /// Judge one replay against its chart and return the six judgement counts
 /// in [300g, 300, 200, 100, 50, miss] order.
 fn judge_fixture(osu: &str, osr: &str, rate: f32) -> [usize; 6] {
+    judge_columns(osu, osr, rate, None)
+}
+
+/// [`judge_fixture`] with the chart's columns moved to `order` first.
+fn judge_columns(osu: &str, osr: &str, rate: f32, order: Option<&[usize]>) -> [usize; 6] {
     let chart = load_chart(osu);
     let replay = load_replay(osr);
     let md5: String = Md5::digest(std::fs::read(osu).unwrap())
@@ -130,7 +135,10 @@ fn judge_fixture(osu: &str, osr: &str, rate: f32) -> [usize; 6] {
         .collect();
     assert_eq!(md5, replay.beatmap_md5, "fixture bytes must pair with {osr}");
     let judge = ManiaJudge::create(chart.overall_difficulty, WindowMode::NoMod).unwrap();
-    let notes = note_data(&chart).unwrap();
+    let mut notes = note_data(&chart).unwrap();
+    if let Some(order) = order {
+        notes.reorder_columns(order);
+    }
     let key_events = decode_osr_key_events(&replay);
     let mut processor = Processor::new(judge, notes, rate, &key_events);
     processor.process_entire();
@@ -195,6 +203,22 @@ fn parity_gems_ln_master() {
     // 文档化残差：300 −3、200 +1、100 +3、50 −2、miss +1。
     assert_eq!(counts[1], 623);
     assert_eq!(&counts[2..], &[76, 12, 4, 15]);
+}
+
+/// Random（4K，单点谱）：按回放里的种子换列后，六档计数与 stable 头逐项
+/// 一致；不换列就对不上。
+#[test]
+fn parity_random_restores_the_shuffled_columns() {
+    const RANDOM_OSU: &str = "../testdata/fixtures/random-4k.osu";
+    const RANDOM_OSR: &str = "../testdata/fixtures/random-4k.osr";
+    if !private_fixtures_present(&[RANDOM_OSU, RANDOM_OSR]) {
+        return;
+    }
+    let order = load_replay(RANDOM_OSR).column_order(4).unwrap();
+    assert_eq!(order, [2, 0, 1, 3]);
+    let header = [994, 524, 123, 17, 3, 13];
+    assert_eq!(judge_columns(RANDOM_OSU, RANDOM_OSR, 1.0, Some(&order)), header);
+    assert_ne!(judge_fixture(RANDOM_OSU, RANDOM_OSR, 1.0), header);
 }
 
 #[test]
@@ -835,7 +859,7 @@ fn stable_v2_incremental_update_matches_process_entire() {
 }
 
 #[test]
-fn replay_mods_drive_windows_and_mirror() {
+fn replay_mods_drive_windows() {
     use osr_reply_loader::mods::{bits, ReplayMods};
     let dt_hr = ReplayMods(bits::DOUBLE_TIME | bits::HARD_ROCK);
     assert_eq!(dt_hr.window_mode(), WindowMode::HardRock);
@@ -843,21 +867,20 @@ fn replay_mods_drive_windows_and_mirror() {
     assert_eq!(ht_ez.window_mode(), WindowMode::Easy);
     // HR 优先于 EZ（stable 判定窗口链的判断顺序）。
     assert_eq!(ReplayMods(bits::HARD_ROCK | bits::EASY).window_mode(), WindowMode::HardRock);
-    assert!(ReplayMods(bits::MIRROR).mirror());
-    assert!(!ReplayMods(0).mirror());
 }
 
 #[test]
-fn mirror_flips_columns_and_tail_rows() {
-    // 4K：col0 tap、col1 LN；翻转后 col3 tap、col2 LN（尾行配对随列走）。
+fn reordered_columns_carry_their_tail_rows() {
+    // 4K：col0 tap、col1 LN；换列后 col2 tap、col0 LN（尾行配对随列走）。
+    let order = [2, 0, 1, 3];
     let mut notes = chart_from_objects("64,192,1000,1,0,0:0:0:0:\n192,192,1000,128,0,1500:0:0:0:", 4);
     let before: Vec<_> = notes.rows.iter().map(|r| r.cells.clone()).collect();
     let tails_before = notes.tail_row.clone();
-    notes.mirror();
+    notes.reorder_columns(&order);
     for (ri, row) in notes.rows.iter().enumerate() {
         for k in 0..4 {
-            assert_eq!(format!("{:?}", row.cells[k]), format!("{:?}", before[ri][3 - k]));
-            assert_eq!(notes.tail_row[ri][k], tails_before[ri][3 - k]);
+            assert_eq!(format!("{:?}", row.cells[order[k]]), format!("{:?}", before[ri][k]));
+            assert_eq!(notes.tail_row[ri][order[k]], tails_before[ri][k]);
         }
     }
 }
@@ -925,4 +948,20 @@ fn right_edge_object_lands_in_last_column() {
         assert_eq!(notes.rows[2].cells[last], NoteCell::HoldTail, "{keys}K tail");
         assert_eq!(notes.tail_row[1][last], 2);
     }
+}
+
+/// 16K 首行全按：第一个按键掩码 0xffff 也要发出，Auto 才是满分。
+#[test]
+fn auto_presses_a_full_first_row() {
+    let row = |time: i32| {
+        (0..16).map(|k| format!("{},192,{time},1,0,0:0:0:0:", k * 32 + 16)).collect::<Vec<_>>().join("\n")
+    };
+    let notes = chart_from_objects(&format!("{}\n{}", row(1000), row(1500)), 16);
+    let key_events = auto_key_events(&notes);
+    assert_eq!(key_events[0], (1000, 0xffff));
+    let judge = ManiaJudge::create(8.0, WindowMode::NoMod).unwrap();
+    let mut processor = Processor::new(judge, notes, 1.0, &key_events);
+    processor.process_entire();
+    let grades: Vec<_> = processor.events.iter().filter_map(|ev| processor.judge().judgement_of_event(ev)).collect();
+    assert_eq!(grades, [0; 32]);
 }

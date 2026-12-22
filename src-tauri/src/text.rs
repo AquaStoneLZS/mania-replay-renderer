@@ -11,6 +11,12 @@
 
 use std::sync::Arc;
 
+/// Pixels covering `virtual_px` at the render scale, rounded up (the slack
+/// keeps 4/3 of a multiple of three whole).
+pub fn raster_size(virtual_px: u32, scale: f32) -> u32 {
+    (virtual_px as f32 * scale - 1e-3).ceil().max(1.0) as u32
+}
+
 /// One parsed face plus the GDI metrics stable's text layout uses: OS/2
 /// win ascent/descent (GDI+ cell ascent/descent) and the hhea line gap
 /// (GDI+ line spacing = ascent + descent + gap), in font units.
@@ -157,21 +163,22 @@ impl SceneFont {
 
     /// Rasterize one line at `px` size (pixel height of the em box).
     /// Returns `(w, h, premultiplied white RGBA)`, or `None` for empty
-    /// text.
-    pub fn rasterize(&self, text: &str, px: f32) -> Option<(u32, u32, Vec<u8>)> {
+    /// text. `scale` rasterises the same layout that much larger: `w`×`h`
+    /// stay the unscaled size and the RGBA is [`raster_size`] of each.
+    pub fn rasterize(&self, text: &str, px: f32, scale: f32) -> Option<(u32, u32, Vec<u8>)> {
         let px = px.round().max(4.0);
         let line_metrics = self.main.font.horizontal_line_metrics(px);
         let ascent = line_metrics.map_or(px * 0.8, |m| m.ascent);
         let descent = line_metrics.map_or(px * 0.2, |m| -m.descent);
-        self.raster(text, px, ascent, descent, false, false)
+        self.raster(text, px, ascent, descent, false, false, scale)
     }
 
     /// Baseline-anchored line for the song-select scene: the bitmap top is
     /// exactly `px` (one em) above the baseline, so a caller places it with
     /// `top = baseline − px` without knowing the font's metrics.
-    pub fn rasterize_line(&self, text: &str, px: f32, bold: bool) -> Option<(u32, u32, Vec<u8>)> {
+    pub fn rasterize_line(&self, text: &str, px: f32, bold: bool, scale: f32) -> Option<(u32, u32, Vec<u8>)> {
         let px = px.round().max(4.0);
-        self.raster(text, px, px, px * 0.3, bold, false)
+        self.raster(text, px, px, px * 0.3, bold, false, scale)
     }
 
     fn raster(
@@ -182,6 +189,7 @@ impl SceneFont {
         descent: f32,
         bold: bool,
         light: bool,
+        scale: f32,
     ) -> Option<(u32, u32, Vec<u8>)> {
         let text = text.trim();
         if text.is_empty() {
@@ -191,27 +199,32 @@ impl SceneFont {
         // Synthetic bold: each glyph is stamped again `smear` px to the right.
         let smear = |real_bold: bool| if bold && !real_bold { (px / 24.0).round().max(1.0) as i32 } else { 0 };
 
-        // Pass 1: glyph rasters + total advance width.
-        let mut glyphs: Vec<(fontdue::Metrics, Vec<u8>, i32)> = Vec::new();
+        // Pass 1: glyph rasters + total advance width (laid out at `px`).
+        let mut glyphs: Vec<(fontdue::Metrics, fontdue::Metrics, Vec<u8>, i32)> = Vec::new();
         let mut width = 0.0f32;
         for ch in text.chars() {
             let real_bold = bold && ch.is_ascii() && !whole_cjk && self.bold.is_some();
             let font = if real_bold { &self.bold.as_ref().unwrap().font } else { self.pick(ch, whole_cjk, light) };
-            let (metrics, bitmap) = font.rasterize(ch, px);
+            let metrics = font.metrics(ch, px);
+            let (drawn, bitmap) = font.rasterize(ch, px * scale);
             let extra = smear(real_bold);
             width += metrics.advance_width + extra as f32;
-            glyphs.push((metrics, bitmap, extra));
+            glyphs.push((metrics, drawn, bitmap, extra));
         }
         let width = width.ceil().max(1.0) as u32;
         let height = (ascent + descent).ceil().max(1.0) as u32;
 
         // Pass 2: blit with premultiply (fontdue alpha is coverage).
-        let mut out = vec![0u8; (width * height * 4) as usize];
+        let (out_w, out_h) = (raster_size(width, scale), raster_size(height, scale));
+        let mut out = vec![0u8; (out_w * out_h * 4) as usize];
         let mut pen_x = 0.0f32;
-        for (metrics, bitmap, extra) in glyphs {
-            let gx = pen_x.round() as i32 + metrics.xmin;
-            let gy = (ascent - metrics.ymin as f32) as i32 - metrics.height as i32;
-            pen_x += metrics.advance_width + extra as f32;
+        for (layout, metrics, bitmap, extra) in glyphs {
+            let x = pen_x.round() as i32 + layout.xmin;
+            let y = (ascent - layout.ymin as f32) as i32 - layout.height as i32;
+            let gx = scaled_origin(x as f32, layout.xmin, metrics.xmin, scale);
+            let gy = scaled_origin(y as f32, top(&layout), top(&metrics), scale);
+            pen_x += layout.advance_width + extra as f32;
+            let extra = (extra as f32 * scale).round() as i32;
             for by in 0..metrics.height as i32 {
                 for bx in 0..metrics.width as i32 {
                     let a = bitmap[(by * metrics.width as i32 + bx) as usize];
@@ -221,10 +234,10 @@ impl SceneFont {
                     for dx in 0..=extra {
                         let px_x = gx + bx + dx;
                         let px_y = gy + by;
-                        if px_x < 0 || px_y < 0 || px_x >= width as i32 || px_y >= height as i32 {
+                        if px_x < 0 || px_y < 0 || px_x >= out_w as i32 || px_y >= out_h as i32 {
                             continue;
                         }
-                        let di = ((px_y * width as i32 + px_x) * 4) as usize;
+                        let di = ((px_y * out_w as i32 + px_x) * 4) as usize;
                         // The smear keeps the strongest coverage; plain
                         // text keeps the old last-glyph-wins blit.
                         if extra > 0 && out[di + 3] >= a {
@@ -243,6 +256,19 @@ impl SceneFont {
         }
         Some((width, height, out))
     }
+}
+
+/// A glyph bitmap's top edge above the baseline, negated (y grows down).
+fn top(metrics: &fontdue::Metrics) -> i32 {
+    -(metrics.ymin + metrics.height as i32)
+}
+
+/// Where a glyph rasterised `scale` times larger goes, along one axis:
+/// `placed` is its bitmap edge in the unscaled layout, `bearing` and
+/// `scaled_bearing` that edge's distance from the pen or baseline at both
+/// sizes. The pen and baseline scale; at 1 this is `placed` rounded.
+fn scaled_origin(placed: f32, bearing: i32, scaled_bearing: i32, scale: f32) -> i32 {
+    (placed.round() * scale + (scaled_bearing as f32 - bearing as f32 * scale)).round() as i32
 }
 
 /// GDI+ DrawString's default layout spaces glyphs this much wider than
@@ -342,7 +368,8 @@ impl TextStyle {
 pub struct TextImage {
     pub w: u32,
     pub h: u32,
-    /// Premultiplied RGBA8, white glyphs over the baked decoration.
+    /// Premultiplied RGBA8, white glyphs over the baked decoration,
+    /// [`raster_size`] of `w` and `h` at the scale asked for.
     pub rgba: Vec<u8>,
 }
 
@@ -361,7 +388,10 @@ impl SceneFont {
     ///   [`GDI_ADVANCE`] times their design advance and snaps each pen
     ///   position to a whole pixel.
     /// - Shadow / outline copies sit at ±clamp(pt/14, 0.5, 1) px.
-    pub fn stable_text(&self, text: &str, style: &TextStyle, screen_h: f32) -> Option<TextImage> {
+    ///
+    /// `scale` draws that same layout (face, pen positions, box, decoration
+    /// offsets) `scale` times larger, so a larger render matches the preview.
+    pub fn stable_text(&self, text: &str, style: &TextStyle, screen_h: f32, scale: f32) -> Option<TextImage> {
         if text.trim().is_empty() && style.word_lines.is_none() {
             return None;
         }
@@ -429,18 +459,22 @@ impl SceneFont {
         };
         let (w, h) = (box_w.max(1.0) as u32, box_h.max(1.0) as u32);
 
-        // Glyph placements: (left x, top y, metrics, coverage).
+        // Glyph placements: (left x, top y) in the layout, both bitmap
+        // metrics (layout size and drawn size) and the drawn coverage.
         let mut placed = Vec::new();
         for (i, line) in lines.iter().enumerate() {
             let mut pen = if style.far { box_w - pad - advance(line) } else { pad };
             let baseline = ascent + spacing * i as f32;
             for ch in line.chars() {
                 let (font, alt) = glyph(ch);
-                let (metrics, bitmap) = drawn(ch).unwrap_or_else(|| font.rasterize(alt, em));
-                let x = pen.round() + metrics.xmin as f32;
-                let y = baseline - metrics.ymin as f32 - metrics.height as f32;
-                pen += metrics.advance_width * GDI_ADVANCE + smear_px;
-                placed.push((x, y, metrics, bitmap));
+                let (layout, (metrics, bitmap)) = match drawn(ch) {
+                    Some((layout, _)) => (layout, small_triangle(ch, em * scale).expect("a drawn triangle")),
+                    None => (font.metrics(alt, em), font.rasterize(alt, em * scale)),
+                };
+                let x = pen.round() + layout.xmin as f32;
+                let y = baseline - layout.ymin as f32 - layout.height as f32;
+                pen += layout.advance_width * GDI_ADVANCE + smear_px;
+                placed.push((x, y, layout, metrics, bitmap));
             }
         }
         let offset = (pt / 14.0).clamp(0.5, 1.0);
@@ -451,12 +485,14 @@ impl SceneFont {
                 .map(|&(sx, sy)| (sx * offset, sy * offset, 20.0 / 255.0, 160.0 / 255.0))
                 .collect(),
         };
-        let mut acc = vec![[0.0_f32; 2]; (w * h) as usize]; // (grey premultiplied, alpha)
-        let smear_steps = smear_px as i32;
+        let (out_w, out_h) = (raster_size(w, scale), raster_size(h, scale));
+        let mut acc = vec![[0.0_f32; 2]; (out_w * out_h) as usize]; // (grey premultiplied, alpha)
+        let smear_steps = (smear_px * scale).round() as i32;
         for (dx, dy, grey, alpha) in layers.into_iter().chain(std::iter::once((0.0, 0.0, 1.0, 1.0))) {
-            let mut layer = vec![0.0_f32; (w * h) as usize];
-            for (x, y, metrics, bitmap) in &placed {
-                let (gx, gy) = ((x + dx).round() as i32, (y + dy).round() as i32);
+            let mut layer = vec![0.0_f32; (out_w * out_h) as usize];
+            for (x, y, layout, metrics, bitmap) in &placed {
+                let gx = scaled_origin(x + dx, layout.xmin, metrics.xmin, scale);
+                let gy = scaled_origin(y + dy, top(layout), top(metrics), scale);
                 for by in 0..metrics.height as i32 {
                     for bx in 0..metrics.width as i32 {
                         let c = bitmap[(by * metrics.width as i32 + bx) as usize] as f32 / 255.0;
@@ -466,10 +502,10 @@ impl SceneFont {
                         let c = c.powf(GDI_COVERAGE_GAMMA);
                         for step in 0..=smear_steps {
                             let (px, py) = (gx + bx + step, gy + by);
-                            if px < 0 || py < 0 || px >= w as i32 || py >= h as i32 {
+                            if px < 0 || py < 0 || px >= out_w as i32 || py >= out_h as i32 {
                                 continue;
                             }
-                            let slot = &mut layer[(py * w as i32 + px) as usize];
+                            let slot = &mut layer[(py * out_w as i32 + px) as usize];
                             *slot = slot.max(c);
                         }
                     }
@@ -512,10 +548,10 @@ mod tests {
         let font = SceneFont::parse(&bytes).unwrap().with_family("Segoe UI");
         // 12 pt on 1080 lines: em = 22.5 px; Segoe UI win ascent+descent =
         // 2724/2048 em → box = floor(29.93 + 2.81 + 1) = 33.
-        let one = font.stable_text("Ab", &TextStyle::new(12.0), 1080.0).unwrap();
+        let one = font.stable_text("Ab", &TextStyle::new(12.0), 1080.0, 1.0).unwrap();
         assert_eq!(one.h, 33);
         // Word-per-line box: three lines, fixed width 100 × 1080/480.
-        let lines = font.stable_text(" 99.16% -", &TextStyle::new(12.0).word_lines(100.0).far(), 1080.0).unwrap();
+        let lines = font.stable_text(" 99.16% -", &TextStyle::new(12.0).word_lines(100.0).far(), 1080.0, 1.0).unwrap();
         assert_eq!(lines.w, 225);
         assert_eq!(lines.h, (29.927 + 2.0 * 29.927 + 2.8125 + 1.0_f32).floor() as u32);
         // Width: Σ advance × 1.0304 + em/3, floor(+1).
@@ -523,7 +559,46 @@ mod tests {
         let adv: f32 = "Ab".chars().map(|c| face.glyph_hor_advance(face.glyph_index(c).unwrap()).unwrap() as f32).sum();
         let expect = (adv / 2048.0 * 22.5 * GDI_ADVANCE + 22.5 / 3.0 + 1.0).floor() as u32;
         assert!(one.w.abs_diff(expect) <= 1, "{} vs {expect}", one.w);
-        assert!(font.stable_text("  ", &TextStyle::new(12.0), 1080.0).is_none());
+        assert!(font.stable_text("  ", &TextStyle::new(12.0), 1080.0, 1.0).is_none());
+    }
+
+    #[test]
+    fn scaled_text_keeps_the_unscaled_box_and_ink() {
+        let Ok(bytes) = std::fs::read("C:/Windows/Fonts/segoeui.ttf") else { return };
+        let font = SceneFont::parse(&bytes).unwrap().with_family("Segoe UI");
+        // Ink bounds in unscaled px: left, top, right, bottom.
+        let ink = |rgba: &[u8], width: u32, scale: f32| {
+            let lit = rgba.chunks_exact(4).enumerate().filter(|(_, px)| px[3] > 64);
+            let [mut l, mut t, mut r, mut b] = [u32::MAX, u32::MAX, 0, 0];
+            for (i, _) in lit {
+                let (x, y) = (i as u32 % width, i as u32 / width);
+                (l, t, r, b) = (l.min(x), t.min(y), r.max(x + 1), b.max(y + 1));
+            }
+            [l, t, r, b].map(|v| v as f32 / scale)
+        };
+        let check = |one: (u32, u32, Vec<u8>), big: (u32, u32, Vec<u8>), scale: f32| {
+            assert_eq!((big.0, big.1), (one.0, one.1), "the virtual size stays");
+            let (w, h) = (raster_size(one.0, scale), raster_size(one.1, scale));
+            assert_eq!(big.2.len(), (w * h * 4) as usize);
+            let (a, b) = (ink(&one.2, one.0, 1.0), ink(&big.2, w, scale));
+            assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1.0), "{scale}: {a:?} vs {b:?}");
+        };
+        for scale in [4.0 / 3.0, 2.0] {
+            for style in [TextStyle::new(16.0).shadow(), TextStyle::new(10.0).outline().word_lines(100.0).far()] {
+                let text = |scale| {
+                    let image = font.stable_text("Ab 99.16% ▴", &style, 1080.0, scale).unwrap();
+                    (image.w, image.h, image.rgba)
+                };
+                check(text(1.0), text(scale), scale);
+            }
+            check(font.rasterize("Ready", 54.0, 1.0).unwrap(), font.rasterize("Ready", 54.0, scale).unwrap(), scale);
+            check(
+                font.rasterize_line("HD", 31.0, true, 1.0).unwrap(),
+                font.rasterize_line("HD", 31.0, true, scale).unwrap(),
+                scale,
+            );
+        }
+        assert_eq!((raster_size(3, 4.0 / 3.0), raster_size(1920, 4.0 / 3.0), raster_size(10, 4.0 / 3.0)), (4, 2560, 14));
     }
 
     #[test]

@@ -394,13 +394,14 @@ impl ThumbSet {
 
     /// Decode, centre-crop and scale every background on worker threads.
     fn render(self) -> Vec<(String, Vec<u8>)> {
+        let size = output_px(THUMB_PX);
         let mut keyed: Vec<(String, PathBuf)> =
             self.by_path.into_iter().map(|(path, key)| (key, path)).collect();
         keyed.sort();
         std::thread::scope(|scope| {
             let jobs: Vec<_> = keyed
                 .iter()
-                .map(|(key, path)| scope.spawn(move || (key.clone(), cover_png(path, THUMB_PX))))
+                .map(|(key, path)| scope.spawn(move || (key.clone(), cover_png(path, size))))
                 .collect();
             jobs.into_iter()
                 .filter_map(|job| job.join().ok())
@@ -411,7 +412,13 @@ impl ThumbSet {
 }
 
 fn avatar_png(path: &Path) -> Option<Vec<u8>> {
-    cover_png(path, AVATAR_PX)
+    cover_png(path, output_px(AVATAR_PX))
+}
+
+/// A 1080p raster size at this thread's render scale.
+pub(crate) fn output_px((w, h): (u32, u32)) -> (u32, u32) {
+    let scale = crate::gpu::render_scale();
+    ((w as f32 * scale).round() as u32, (h as f32 * scale).round() as u32)
 }
 
 /// Centre-crop an image to the target aspect, scale it and encode as PNG.

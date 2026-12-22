@@ -5,19 +5,20 @@
 ## export-replay：导出视频
 
 ```
-export-replay <回放.osr> <皮肤目录> <输出.mp4> [选项]
+export-replay <回放.osr | 谱面.osu> <皮肤目录> <输出.mp4> [选项]
 ```
 
-`<皮肤目录>` 是皮肤栈，自上而下用 `;` 分隔。谱面默认按 MD5 在 `osu!.db` 里定位，找不到再查本机 lazer。常用选项：
+给谱面时导出它的 Auto 演奏。`<皮肤目录>` 是皮肤栈，自上而下用 `;` 分隔。回放的谱面默认按 MD5 在 `osu!.db` 里定位，找不到再查本机 lazer。常用选项：
 
 | 选项 | 作用 |
 |---|---|
 | `--osu <目录>` | osu! 安装目录 |
-| `--chart <谱面.osu>` | 直接指定谱面 |
+| `--chart <谱面.osu>` | 直接指定回放的谱面 |
+| `--rate <0.5..2>` | Auto 演奏的倍率，默认 1；回放的倍率取自它的 mod |
 | `--ffmpeg <路径>` | 指定 `ffmpeg.exe`，默认在程序同目录的 `tools/ffmpeg/` |
 | `--render-mode stable\|lazer` | 渲染模式，默认 `stable` |
 | `--score-mode v1\|v2\|lazer` | 计分模式，默认 `v1` |
-| `--resolution 1080p\|720p`、`--fps <1..240>`、`--bitrate <1..200>` | 输出规格，默认 1080p60、12 Mbps |
+| `--resolution 2160p\|1440p\|1080p\|720p`、`--fps <1..240>`、`--bitrate <1..200>` | 输出规格，默认 1080p60、12 Mbps |
 | `--full-power` | 全力模式 |
 | `--score-meter error\|colour\|off`、`--score-meter-size <0.5..5>` | 判定条 |
 | `--progress-bar pie\|topright\|bottomright\|bottom`、`--no-scoreboard` | 进度条、游玩内排行榜 |
@@ -44,7 +45,7 @@ render-frame <谱面.osu> <皮肤目录> <键数> <时刻 ms> <输出.png> [选�
 | `--auto` | 用合成的 Auto 按键流代替回放；与 `--replay`、`--scroll-from-replay` 互斥 |
 | `--rate <倍率>` | `--auto` 的倍率；回放的倍率取自它的 mod |
 | `--speed <单位/ms>`、`--scroll-from-replay` | 卷速：直接给，或从回放里的卷速标记还原 |
-| `--width`、`--height` | 输出尺寸，默认 1280 × 720 |
+| `--width`、`--height` | 输出尺寸，默认 1280 × 720。配 `--gpu` 时，2560 × 1440 与 3840 × 2160 按该尺寸原生渲染（与导出同一条路径），其余尺寸是 1080p 帧缩放 |
 | `--stage skin`、`--stage-pan <osu 单位>` | 舞台位置 |
 | `--gpu` | 走 GPU 管线 |
 | `--score-mode v1\|v2\|lazer`、`--render-mode stable\|lazer` | 计分模式、渲染模式 |

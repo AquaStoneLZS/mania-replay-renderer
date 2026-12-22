@@ -11,6 +11,7 @@
 | [Sisurtic/osu-skin-configurator](https://github.com/Sisurtic/osu-skin-configurator) | MIT © Citrusis | Tauri 应用骨架、CSS 设计系统、skin.ini 解析等 |
 | [ppy/osu](https://github.com/ppy/osu) | Copyright (c) 2025 ppy Pty Ltd \<contact@ppy.sh\> | lazer 渲染模式的皮肤、HUD、选曲、加载与结算等逻辑 |
 | [ppy/osu-framework](https://github.com/ppy/osu-framework) | Copyright (c) 2024 ppy Pty Ltd \<contact@ppy.sh\> | 缓动曲线、遮罩、模糊、位图字体等绘制原语 |
+| [dotnet/runtime](https://github.com/dotnet/runtime) | Copyright (c) .NET Foundation and Contributors | 带种子的随机数发生器（还原 Random 回放的列顺序） |
 
 上述项目共用以下许可文本：
 

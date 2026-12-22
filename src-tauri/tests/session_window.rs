@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use osr_reply_loader::session::RenderSession;
+use osr_reply_loader::session::{RenderSession, SceneFrame};
 
 const OSR: &str =
     "tests/fixtures/Lylcaruis - Cardboard Box - He He He [SPEEEDDD!!!] (2023-09-29) OsuMania.osr";
@@ -182,4 +182,35 @@ fn chart_lead_in_and_select_layer_share_the_play_clock() {
     let layer = &session.gpu_frame().unwrap().sprites[0];
     assert_eq!(layer.tex, SLOT_STATIC);
     assert_eq!(layer.tint, [1.0; 4]);
+}
+
+/// The Auto play an export renders (no replay): the generated presses score
+/// a perfect play at the given rate.
+#[test]
+fn auto_session_plays_a_chart_perfectly() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let chart = std::fs::read_to_string(format!("{root}/{OSU}")).unwrap();
+    let images = HashMap::from([("skin.ini".to_string(), b"[Mania]\nKeys: 4\n".to_vec())]);
+    let mut s = RenderSession::from_auto(&chart, images, 1.5, "").unwrap();
+    assert_eq!(s.rate(), 1.5);
+    s.prepare_gpu(SceneFrame::Play(s.duration_ms() - 1.0));
+    let state = s.render_state();
+    let counts: Vec<u64> = state["counts"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).collect();
+    assert!(counts[0] > 1000 && counts[1..].iter().all(|&n| n == 0), "{counts:?}");
+    assert_eq!(state["score"], 1_000_000);
+}
+
+/// Presses are a 16-bit mask, so Auto refuses a chart it cannot press.
+#[test]
+fn auto_session_refuses_more_keys_than_a_press_mask_holds() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let chart = std::fs::read_to_string(format!("{root}/{OSU}")).unwrap();
+    let with_keys = |keys: u32| {
+        let chart = chart.replace("CircleSize:4", &format!("CircleSize:{keys}"));
+        assert!(chart.contains(&format!("CircleSize:{keys}")));
+        RenderSession::from_auto(&chart, HashMap::new(), 1.0, "").map(|_| ())
+    };
+    assert_eq!(with_keys(16), Ok(()));
+    assert_eq!(with_keys(17).unwrap_err(), "notes: unsupported key count: 17K (at most 16K)");
+    assert!(with_keys(100_000_000).is_err(), "refused before anything is sized by it");
 }

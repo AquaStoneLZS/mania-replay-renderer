@@ -184,6 +184,54 @@ fn fs(in: VsOut) -> @location(0) vec4f {
 }
 "#;
 
+std::thread_local! {
+    static RENDER_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// Output pixels per virtual pixel for what is built on this thread: 1 in
+/// the preview and at 1080p or below, 4/3 at 1440p, 2 at 2160p. Draw lists
+/// stay in the virtual 1920×1080 space; whatever rasterises on the CPU for
+/// the output (text, the static layer, thumbnails) reads this when it is
+/// built.
+pub fn render_scale() -> f32 {
+    RENDER_SCALE.get()
+}
+
+/// Sets [`render_scale`] on this thread until dropped. An export holds one
+/// before it opens its replay.
+pub struct RenderScaleGuard(f32);
+
+impl RenderScaleGuard {
+    pub fn set(scale: f32) -> Self {
+        Self(RENDER_SCALE.replace(scale))
+    }
+}
+
+impl Drop for RenderScaleGuard {
+    fn drop(&mut self) {
+        RENDER_SCALE.set(self.0);
+    }
+}
+
+/// The sprite shader for a target `scale` times the virtual viewport. The
+/// viewport stays virtual; only what counts real pixels changes (the mip
+/// level / tap footprint and the disc's one-pixel inset). At 1 this is
+/// [`SHADER`] itself.
+pub fn sprite_shader(scale: f32) -> std::borrow::Cow<'static, str> {
+    if scale == 1.0 {
+        return SHADER.into();
+    }
+    let mut source = SHADER.to_string();
+    for (virtual_px, output_px) in [
+        ("max(abs(dst.zw), vec2f(0.00001))", "max(abs(dst.zw) * RENDER_SCALE, vec2f(0.00001))"),
+        ("let outer = 1.0 - aa;", "let outer = 1.0 - aa * RENDER_SCALE;"),
+    ] {
+        debug_assert_eq!(source.matches(virtual_px).count(), 1, "{virtual_px}");
+        source = source.replace(virtual_px, output_px);
+    }
+    format!("const RENDER_SCALE: f32 = {scale:?};\n{source}").into()
+}
+
 pub mod drawlist;
 pub mod hub_draw;
 pub mod mod_icons;
@@ -303,6 +351,26 @@ pub fn format_sprite_dump(tier: u32, sprites: &[Sprite]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sprite_shader_is_the_original_source_at_scale_one() {
+        assert_eq!(sprite_shader(1.0), SHADER);
+        assert!(matches!(sprite_shader(1.0), std::borrow::Cow::Borrowed(_)));
+        let doubled = sprite_shader(2.0);
+        assert!(doubled.starts_with("const RENDER_SCALE: f32 = 2.0;"));
+        assert_eq!(doubled.matches("* RENDER_SCALE").count(), 2);
+    }
+
+    #[test]
+    fn render_scale_guard_restores_the_previous_scale() {
+        assert_eq!(render_scale(), 1.0);
+        {
+            let _outer = RenderScaleGuard::set(2.0);
+            assert_eq!(render_scale(), 2.0);
+            assert_eq!(std::thread::spawn(render_scale).join().unwrap(), 1.0);
+        }
+        assert_eq!(render_scale(), 1.0);
+    }
 
     #[test]
     fn padded_bytes_per_row_hits_webgpu_alignment() {

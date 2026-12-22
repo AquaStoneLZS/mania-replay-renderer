@@ -7,21 +7,20 @@ use std::{thread, time::Duration};
 
 use super::pipeline::{GpuFrame, GpuRenderer, sampler_anisotropy};
 
-pub const WIDTH: u32 = 1920;
-pub const HEIGHT: u32 = 1080;
-const ROW_BYTES: u32 = WIDTH * 4;
-const FRAME_BYTES: u64 = ROW_BYTES as u64 * HEIGHT as u64;
-const NV12_BYTES: u64 = WIDTH as u64 * HEIGHT as u64 * 3 / 2;
+/// The virtual frame the draw lists are built in; the target is this times
+/// the render scale.
+const VIRTUAL_SIZE: (u32, u32) = (1920, 1080);
 const BUFFER_COUNT: usize = 3;
 
 struct Nv12Converter {
     pipeline: wgpu::ComputePipeline,
     bindings: wgpu::BindGroup,
     packed: wgpu::Buffer,
+    size: (u32, u32),
 }
 
 impl Nv12Converter {
-    async fn new(device: &wgpu::Device, view: &wgpu::TextureView) -> Option<Self> {
+    async fn new(device: &wgpu::Device, view: &wgpu::TextureView, size: (u32, u32)) -> Option<Self> {
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("RGBA to NV12"),
@@ -41,7 +40,7 @@ impl Nv12Converter {
         }
         let packed = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("NV12 frame"),
-            size: NV12_BYTES,
+            size: nv12_bytes(size),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -53,7 +52,7 @@ impl Nv12Converter {
                 wgpu::BindGroupEntry { binding: 1, resource: packed.as_entire_binding() },
             ],
         });
-        Some(Self { pipeline, bindings, packed })
+        Some(Self { pipeline, bindings, packed, size })
     }
 
     fn record(&self, encoder: &mut wgpu::CommandEncoder, buffer: &wgpu::Buffer) {
@@ -62,10 +61,14 @@ impl Nv12Converter {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bindings, &[]);
             // 8x8 threads, each packing four columns and two rows.
-            pass.dispatch_workgroups(WIDTH.div_ceil(32), HEIGHT.div_ceil(16), 1);
+            pass.dispatch_workgroups(self.size.0.div_ceil(32), self.size.1.div_ceil(16), 1);
         }
-        encoder.copy_buffer_to_buffer(&self.packed, 0, buffer, 0, NV12_BYTES);
+        encoder.copy_buffer_to_buffer(&self.packed, 0, buffer, 0, nv12_bytes(self.size));
     }
+}
+
+fn nv12_bytes((width, height): (u32, u32)) -> u64 {
+    u64::from(width) * u64::from(height) * 3 / 2
 }
 
 struct Pending {
@@ -86,18 +89,31 @@ pub struct OffscreenRenderer {
 
 impl OffscreenRenderer {
     pub fn new() -> Result<Self, String> {
-        Self::for_export(false)
+        Self::for_export(false, 1.0)
     }
 
-    pub(crate) fn for_export(full_power: bool) -> Result<Self, String> {
-        pollster::block_on(Self::request(full_power))
+    /// A target `scale` times the virtual 1920×1080 frame (see
+    /// [`super::render_scale`]).
+    pub fn with_scale(scale: f32) -> Result<Self, String> {
+        Self::for_export(false, scale)
+    }
+
+    pub(crate) fn for_export(full_power: bool, scale: f32) -> Result<Self, String> {
+        pollster::block_on(Self::request(full_power, scale))
+    }
+
+    /// The frame size in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        (self.texture.width(), self.texture.height())
     }
 
     pub(crate) fn pixel_format(&self) -> &'static str {
         if self.nv12.is_some() { "nv12" } else { "rgba" }
     }
 
-    async fn request(full_power: bool) -> Result<Self, String> {
+    async fn request(full_power: bool, scale: f32) -> Result<Self, String> {
+        let scaled = |v: u32| (v as f32 * scale).round() as u32;
+        let (width, height) = (scaled(VIRTUAL_SIZE.0), scaled(VIRTUAL_SIZE.1));
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -121,7 +137,7 @@ impl OffscreenRenderer {
         }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("mania export color"),
-            size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -130,15 +146,15 @@ impl OffscreenRenderer {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        let nv12 = if full_power { Nv12Converter::new(&device, &view).await } else { None };
+        let nv12 = if full_power { Nv12Converter::new(&device, &view, (width, height)).await } else { None };
         let buffers = (0..BUFFER_COUNT).map(|_| device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("mania export readback"),
-            size: if nv12.is_some() { NV12_BYTES } else { FRAME_BYTES },
+            size: if nv12.is_some() { nv12_bytes((width, height)) } else { u64::from(width) * 4 * u64::from(height) },
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })).collect();
         let gpu = GpuRenderer::new(
-            device, queue, format, limits.max_texture_dimension_2d, sampler_anisotropy(&adapter),
+            device, queue, format, limits.max_texture_dimension_2d, sampler_anisotropy(&adapter), scale,
         )?;
         Ok(Self { gpu, texture, view, nv12, buffers, pending: VecDeque::new() })
     }
@@ -166,8 +182,10 @@ impl OffscreenRenderer {
                     buffer,
                     layout: wgpu::TexelCopyBufferLayout {
                         offset: 0,
-                        bytes_per_row: Some(ROW_BYTES),
-                        rows_per_image: Some(HEIGHT),
+                        // A multiple of 256 at every export width
+                        // (1920, 2560, 3840), as wgpu requires.
+                        bytes_per_row: Some(self.texture.width() * 4),
+                        rows_per_image: Some(self.texture.height()),
                     },
                 },
                 self.texture.size(),

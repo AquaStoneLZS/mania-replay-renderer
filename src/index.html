@@ -418,6 +418,10 @@
               <button id="profile-avatar-btn" class="qs-btn" data-i18n="profile.avatar">选择头像</button>
               <button id="profile-avatar-clear" class="qs-btn" data-i18n="profile.avatarClear">清除头像</button>
             </div>
+            <!-- 诊断信息（features/settings）：版本、环境和日志末尾，复制到剪贴板。 -->
+            <div class="settings-block">
+              <button id="diagnostics-copy" class="qs-btn" data-i18n="diagnostics.copy">复制诊断信息</button>
+            </div>
           </section>
         </div>
       </div>
@@ -437,7 +441,9 @@
           <label class="export-field">
             <span class="export-field-label" data-i18n="export.resolution">分辨率</span>
             <select id="export-resolution" class="qs-select">
-              <option value="1080">1920 × 1080</option>
+              <option value="2160">3840 × 2160</option>
+              <option value="1440">2560 × 1440</option>
+              <option value="1080" selected>1920 × 1080</option>
               <option value="720">1280 × 720</option>
             </select>
           </label>
@@ -459,6 +465,7 @@
                 <option value="12">12 Mbps</option>
                 <option value="20">20 Mbps</option>
                 <option value="40">40 Mbps</option>
+                <option value="80">80 Mbps</option>
                 <option value="custom" data-i18n="export.custom">自定义</option>
               </select>
               <input id="export-bitrate-custom" class="export-number" type="number" min="1" max="200" step="1" hidden>
@@ -481,25 +488,28 @@
       </div>
     </dialog>
 
-    <!-- Export progress card (features/export): bottom-right above the dock;
-         the window stays usable while a job runs. Running: cancel x;
-         done: click (or Tab + Enter/Space) reveals the file; failed: red
-         accent + error text. -->
-    <div id="export-toast" class="export-toast" role="status" hidden>
-      <div class="export-toast-main">
-        <span class="export-toast-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M17 3v18"/><path d="M3 8h4"/><path d="M3 16h4"/><path d="M17 8h4"/><path d="M17 16h4"/></svg>
-        </span>
-        <div class="export-toast-text">
-          <div id="export-file" class="export-file"></div>
-          <div id="export-detail" class="export-detail"></div>
+    <!-- Export cards (features/export), one per queued job: bottom-right above
+         the dock; the window stays usable while jobs run. Waiting / running:
+         cancel x; done: click (or Tab + Enter/Space) reveals the file;
+         failed: red accent + error text. -->
+    <div id="export-cards" class="export-cards" role="group"></div>
+    <template id="export-card-template">
+      <div class="export-toast" role="status">
+        <div class="export-toast-main">
+          <span class="export-toast-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M17 3v18"/><path d="M3 8h4"/><path d="M3 16h4"/><path d="M17 8h4"/><path d="M17 16h4"/></svg>
+          </span>
+          <div class="export-toast-text">
+            <div class="export-file"></div>
+            <div class="export-detail"></div>
+          </div>
+          <button type="button" class="export-x">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
         </div>
-        <button id="export-x-btn" type="button" class="export-x">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-        </button>
+        <div class="export-bar"><div class="export-bar-fill"></div></div>
       </div>
-      <div class="export-bar"><div id="export-bar-fill" class="export-bar-fill"></div></div>
-    </div>
+    </template>
 
     <!-- New-replay toast (features/recent): bottom-right while a session is
          open; click opens the replay (informational during an export). -->

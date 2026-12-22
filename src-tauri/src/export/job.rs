@@ -8,7 +8,7 @@ use std::{
 
 use crate::audio::{self, DecodedAudio, song::SongAudio};
 
-use super::{Progress, Timeline, VideoSettings, encoder, open_replay, soundtrack};
+use super::{Progress, Source, Timeline, VideoSettings, encoder, soundtrack};
 
 /// Stage placement: the skin's ColumnStart, or centred plus a pan in osu
 /// units (the preview's 跟随皮肤 switch and pan slider).
@@ -19,12 +19,11 @@ pub struct StageLayout {
 }
 
 pub struct ExportJob {
-    pub replay: PathBuf,
+    pub source: Source,
     /// Skin stack top-down (empty = the built-in default skin only).
     pub skin_dirs: Vec<PathBuf>,
     pub output: PathBuf,
     pub osu_root: Option<PathBuf>,
-    pub chart: Option<PathBuf>,
     pub ffmpeg: Option<PathBuf>,
     pub render_mode: crate::session::RenderMode,
     /// The lazer-mode skin stack (`lazer:<guid>` / `import:<id>`; `None`
@@ -39,7 +38,7 @@ pub struct ExportJob {
     pub intro_actions: Vec<crate::intro::Action>,
     /// The app's lazer edits use the lazer carousel's ordering.
     pub lazer_intro_actions: Option<Vec<crate::intro::Action>>,
-    /// Local seconds since midnight when the preview opened the replay.
+    /// Local seconds since midnight when the preview opened the session.
     pub lazer_clock_start: Option<u32>,
     pub include_music_edges: bool,
     pub video: VideoSettings,
@@ -77,17 +76,23 @@ pub fn run(
     }
     progress(Progress::Preparing);
     let ffmpeg = encoder::ffmpeg_path(job.ffmpeg.clone())?;
-    let mut input = open_replay(
-        &job.replay, job.osu_root.as_deref(), job.chart.as_deref(), &job.skin_dirs, &job.score_mode,
-        &job.profile, &job.font,
+    // Held for the whole run: the session and its textures are built for the
+    // output resolution.
+    let _scale = crate::gpu::RenderScaleGuard::set(job.video.render_scale());
+    let mut input = super::open(
+        &job.source, job.osu_root.as_deref(), &job.skin_dirs, &job.score_mode, &job.profile, &job.font,
     )?;
     input.session.set_render_mode(job.render_mode);
     // The lazer scene's gameplay sample files, kept past the scene's
     // own use of its files.
     let mut sound_files = HashMap::new();
     if job.render_mode == crate::session::RenderMode::Lazer {
+        let (replay, auto_rate) = match &job.source {
+            Source::Replay { osr, .. } => (Some(osr.as_path()), 1.0),
+            Source::Auto { rate, .. } => (None, f64::from(*rate)),
+        };
         let mut spec = crate::lazer::play::scene_spec_with_profile(
-            &input.chart_path, job.lazer_stack.as_deref(), job.lazer_store.as_deref(), Some(&job.replay), &job.profile,
+            &input.chart_path, job.lazer_stack.as_deref(), job.lazer_store.as_deref(), replay, auto_rate, &job.profile,
         )?;
         if let (Some(clock), Some(chrome)) = (
             job.lazer_clock_start.filter(|&seconds| seconds < 86_400),

@@ -12,6 +12,18 @@
 
 计分模式跟随回放本身，和画面按哪套规则画（渲染模式）无关，也不能跨回放记住上一次的选择（[坑位 §21](pitfalls/21-score-mode-follows-replay.md)）。
 
+### Mirror 与 Random
+
+这两个 mod 只移动谱面的列，回放记下的键位就是实际按的键。载入时把谱面列换到实际游玩的列（`Replay::column_order` → `NoteData::reorder_columns`），判定、画面、音效和对账都读换列后的谱面。
+
+- **Mirror**：左右翻转。
+- **Random**：回放带有随机种子，列顺序由它算出。种子的随机数两边都是 .NET 的 `System.Random`，用法不同（`columns.rs`）：
+  - stable：种子在按键帧末尾的标记帧里。逐列抽目标列，抽到用过的就重抽。这个用法由 4K 的真实回放对账得出（按键落点还原的列顺序、重判后的计数）；其它键数没有样本可以核对。
+  - lazer：种子在成绩 JSON 的 mod 设置里。每列抽一个随机数，按大小排序（lazer 源码 `osu.Game.Rulesets.Mania/Mods/ManiaModRandom.cs`）。
+- lazer 回放的 mod 按成绩 JSON 里的顺序依次生效。
+- 按键流用 16 位掩码记录，超过 16K 的谱面拒绝打开（回放和 Auto 都是）。
+- 还原不了的 Random 回放拒绝打开：没有种子（例如 lazer 转存的 stable 成绩），或 stable 的 Random 与 Mirror 同开（先后顺序没有样本可以确认）。
+
 ## 2. 判定窗口
 
 窗口是"按键时刻偏离物件时刻多少毫秒以内"，谱面时间轴上的值。

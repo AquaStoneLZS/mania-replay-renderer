@@ -1,13 +1,12 @@
-// Export the open replay to MP4 from the dock. The backend runs the same
-// job as the export-replay CLI; this module asks for the video settings
-// (resolution / frame rate / bitrate, remembered in config.json) in a modal
-// dialog, collects the preview's settings (skin / score mode / background dim
-// / stage layout), asks where to save, and shows progress in a card at the
-// bottom right. store.exporting is true only while the settings dialog is
-// open (it gates keys and drops); once the job starts the window is free
-// again, because the job snapshots its settings at start. The backend runs a
-// single job (export_cancel has no job id), so the export button stays
-// disabled until the card reports done / failed / cancelled.
+// Export the open session (a replay or an Auto play) to MP4 from the dock.
+// The backend runs the same job as the export-replay CLI; this module asks
+// for the video settings (resolution / frame rate / bitrate, remembered in
+// config.json) in a modal dialog, collects the preview's settings (skin /
+// score mode / background dim / stage layout), asks where to save, and shows
+// one card per job at the bottom right. store.exporting is true only while
+// the settings dialog is open (it gates keys and drops); once the job is
+// queued the window is free again, because the job keeps the settings it was
+// queued with. The backend runs the queued jobs one at a time.
 
 import { $ } from '../../core/dom.js';
 import {
@@ -20,11 +19,8 @@ import { play as playSound } from '../../core/sfx.js';
 let ctx = null;
 let exportBtn = null;
 let overlay = null;
-let toast = null;
-let fileEl = null;
-let barFill = null;
-let detailEl = null;
-let xBtn = null;
+let cardsEl = null;
+let cardTemplate = null;
 let dialogCancelBtn = null;
 let startBtn = null;
 let settingsErrorEl = null;
@@ -34,9 +30,11 @@ let bitrateSel = null;
 let bitrateInput = null;
 let fullPowerSwitch = null;
 let dialogOpen = false; // the settings dialog (modal)
-let jobPhase = null; // the progress card: 'running' | 'done' | 'failed' | null
-let outputPath = null;
-let renderStart = null; // {at, done}: first rendering tick, for the ETA
+// The cards, oldest first. phase: 'waiting' | 'running' | 'done' | 'failed';
+// text(): the detail line in the current language; renderStart = {at, done}:
+// first rendering tick, for the ETA.
+let jobs = [];
+let lastJobId = 0;
 let lastKey = null;
 
 const t = (key, vars) => window.I18N.t(key, vars);
@@ -45,7 +43,7 @@ const t = (key, vars) => window.I18N.t(key, vars);
 const DEFAULT_SETTINGS = { height: 1080, fps: 60, bitrateMbps: 12 };
 
 function exportable(s) {
-  return s.open && s.sessionKind === 'replay' && !!s.osrPath;
+  return s.open && !!(s.sessionKind === 'auto' ? s.chartPath : s.osrPath);
 }
 
 function fmtDuration(seconds) {
@@ -69,17 +67,9 @@ function safeNamePart(text) {
 
 const MAX_NAME_CHARS = 150; // before " (date).mp4"; full paths stay well under MAX_PATH
 
-// Opened from the recent list (store.recentReplay, same replay as now):
-// "Player - Artist - Title [Difficulty] (YYYY-MM-DD HHmm).mp4" from the
-// session's metadata and the play time; null otherwise.
-function recentFileName(s) {
-  const recent = s.recentReplay;
-  if (!recent || recent.replayPath !== s.osrPath) return null;
-  const map = recent.beatmap || {};
-  const player = s.player || recent.player;
-  const artist = s.artist || map.artist;
-  const title = s.title || map.title;
-  const version = s.version || map.version;
+// "Player - Artist - Title [Difficulty]", safe as a file name; null when
+// nothing is left of it.
+function songFileName(player, artist, title, version) {
   const song = [artist, title].filter(Boolean).join(' - ');
   let base = [player, song].filter(Boolean).join(' - ');
   if (version) base += ` [${version}]`;
@@ -94,6 +84,20 @@ function recentFileName(s) {
   base = base.replace(/[. ]+$/, '');
   // Windows reserves device names before the first dot (CON.x, nul ...).
   if (/^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])$/i.test(base.split('.')[0].trim())) base = `_${base}`;
+  return base;
+}
+
+// Opened from the recent list (store.recentReplay, same replay as now): the
+// song name plus " (YYYY-MM-DD HHmm).mp4", from the session's metadata and
+// the play time; null otherwise.
+function recentFileName(s) {
+  const recent = s.recentReplay;
+  if (!recent || recent.replayPath !== s.osrPath) return null;
+  const map = recent.beatmap || {};
+  let base = songFileName(
+    s.player || recent.player, s.artist || map.artist, s.title || map.title, s.version || map.version,
+  );
+  if (!base) return null;
   const played = new Date(recent.playedAtMs);
   if (Number.isFinite(played.getTime())) {
     const p2 = (n) => String(n).padStart(2, '0');
@@ -103,8 +107,15 @@ function recentFileName(s) {
   return `${base}.mp4`;
 }
 
+function defaultFileName(s) {
+  if (s.sessionKind === 'auto') {
+    return `${songFileName('Auto', s.artist, s.title, s.version) ?? 'Auto'}.mp4`;
+  }
+  return recentFileName(s) ?? `${baseName(s.osrPath).replace(/\.osr$/i, '')}.mp4`;
+}
+
 async function defaultSavePath(s) {
-  const name = recentFileName(s) ?? `${baseName(s.osrPath).replace(/\.osr$/i, '')}.mp4`;
+  const name = defaultFileName(s);
   let dir = null;
   try {
     dir = unwrap(await invoke('config_load')).export_dir || null;
@@ -121,39 +132,85 @@ async function defaultSavePath(s) {
   return `${dir.replace(/[\\/]+$/, '')}\\${name}`;
 }
 
-// The export button is also disabled while a job runs (single backend job).
 function syncButton() {
-  exportBtn.disabled = !exportable(ctx.store.get()) || jobPhase === 'running';
+  exportBtn.disabled = !exportable(ctx.store.get());
 }
 
-// × cancels a running job; on a finished card it dismisses it.
-function setXLabel() {
-  const label = t(jobPhase === 'running' ? 'export.cancel' : 'export.close');
-  xBtn.title = label;
-  xBtn.setAttribute('aria-label', label);
+function addCard(path) {
+  const root = cardTemplate.content.firstElementChild.cloneNode(true);
+  const part = (name) => root.querySelector(`.export-${name}`);
+  const job = {
+    id: (lastJobId += 1), path, phase: 'waiting', cancelling: false, renderStart: null,
+    text: () => t('export.waiting'),
+    root, open: part('toast-text'), detail: part('detail'), fill: part('bar-fill'), x: part('x'),
+  };
+  part('file').textContent = baseName(path);
+  part('file').title = path;
+  job.x.addEventListener('click', (e) => {
+    e.stopPropagation(); // the card itself reveals the file when done
+    onXClick(job);
+  });
+  root.addEventListener('click', () => reveal(job));
+  // Keyboard activation of a done card's text; stopPropagation keeps
+  // keys.js (window listener) from also taking Space / Enter.
+  job.open.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    e.stopPropagation();
+    reveal(job);
+  });
+  jobs.push(job);
+  cardsEl.append(root);
+  root.scrollIntoView({ block: 'nearest' });
+  setPhase(job, 'waiting');
+  return job;
 }
 
-function setJob(state) {
-  jobPhase = state;
-  toast.hidden = state === null;
-  toast.dataset.phase = state ?? '';
-  toast.title = state === 'done' ? t('export.reveal') : '';
-  // Done: the card itself is the "reveal" control, reachable by Tab.
-  if (state === 'done') {
-    toast.tabIndex = 0;
-    toast.setAttribute('role', 'button');
-  } else {
-    toast.removeAttribute('tabindex');
-    toast.setAttribute('role', 'status');
+function removeCard(job) {
+  jobs = jobs.filter((other) => other !== job);
+  // Slide out (motion.css) before leaving the column.
+  job.root.hidden = true;
+  const done = () => job.root.remove();
+  Promise.allSettled(job.root.getAnimations().map((a) => a.finished)).then(done);
+}
+
+function setPhase(job, phase) {
+  job.phase = phase;
+  job.root.dataset.phase = phase;
+  // Done: a click anywhere on the card reveals the file; by keyboard, its
+  // text is the button (beside the x, not around it).
+  if (phase === 'done') {
+    job.open.tabIndex = 0;
+    job.open.setAttribute('role', 'button');
   }
-  xBtn.disabled = false;
-  setXLabel();
-  syncButton();
+  job.x.disabled = job.cancelling && phase === 'running';
+  setLabels(job);
 }
 
-function setProgress(fraction, detail) {
-  barFill.style.width = `${Math.round(Math.min(1, Math.max(0, fraction)) * 1000) / 10}%`;
-  detailEl.textContent = detail;
+// × cancels an unfinished job; on a finished card it dismisses it.
+function setLabels(job) {
+  const unfinished = job.phase === 'waiting' || job.phase === 'running';
+  const label = t(unfinished ? 'export.cancel' : 'export.close');
+  job.x.title = label;
+  job.x.setAttribute('aria-label', `${label}: ${baseName(job.path)}`);
+  job.root.title = job.phase === 'done' ? t('export.reveal') : '';
+  job.detail.textContent = job.text();
+}
+
+// `text` runs again when the language changes.
+function setDetail(job, text) {
+  job.text = text;
+  job.detail.textContent = text();
+}
+
+function setProgress(job, fraction, text) {
+  job.fill.style.width = `${Math.round(Math.min(1, Math.max(0, fraction)) * 1000) / 10}%`;
+  setDetail(job, text);
+}
+
+function reveal(job) {
+  if (job.phase !== 'done') return;
+  void revealInFolder(job.path).catch((e) => ctx.store.setStatus(errorMessage(e)));
 }
 
 function closeDialog() {
@@ -192,46 +249,51 @@ function readSettings() {
   };
 }
 
-function onEvent(msg) {
+function onEvent(job, msg) {
   switch (msg.kind) {
     case 'preparing':
-      setProgress(0, t('export.preparing'));
+      setPhase(job, 'running');
+      if (!job.cancelling) setProgress(job, 0, () => t('export.preparing'));
       break;
     case 'mixing':
-      setProgress(0, t('export.mixing'));
+      if (!job.cancelling) setProgress(job, 0, () => t('export.mixing'));
       break;
     case 'rendering': {
       const { done, total } = msg;
       const pct = total > 0 ? done / total : 0;
-      let text = t('export.rendering', { done, total, pct: Math.floor(pct * 100) });
+      let left = null; // seconds
       const now = performance.now();
-      if (done > 0 && !renderStart) renderStart = { at: now, done };
+      const start = job.renderStart;
+      if (done > 0 && !start) job.renderStart = { at: now, done };
       // ETA once a couple of seconds of frames give a stable rate.
-      if (renderStart && now - renderStart.at > 2000 && done > renderStart.done) {
-        const perFrame = (now - renderStart.at) / (done - renderStart.done);
-        text += ` · ${t('export.eta', { time: fmtDuration(((total - done) * perFrame) / 1000) })}`;
+      if (start && now - start.at > 2000 && done > start.done) {
+        const perFrame = (now - start.at) / (done - start.done);
+        left = ((total - done) * perFrame) / 1000;
       }
-      if (!xBtn.disabled) setProgress(pct, text);
+      if (!job.cancelling) {
+        setProgress(job, pct, () => t('export.rendering', { done, total, pct: Math.floor(pct * 100) })
+          + (left === null ? '' : ` · ${t('export.eta', { time: fmtDuration(left) })}`));
+      }
       break;
     }
     case 'finalizing':
-      setProgress(1, t('export.finalizing'));
-      xBtn.disabled = true; // the MP4 is being closed; nothing left to stop
+      setProgress(job, 1, () => t('export.finalizing'));
+      job.x.disabled = true; // the MP4 is being closed; nothing left to stop
       break;
     case 'done':
-      setProgress(1, `${t('export.done')} · ${t('export.doneDetail', { time: fmtDuration(msg.wall_s) })}`);
-      setJob('done');
+      setProgress(job, 1, () => `${t('export.done')} · ${t('export.doneDetail', { time: fmtDuration(msg.wall_s) })}`);
+      setPhase(job, 'done');
       playSound('UI/notification-done');
       ctx.store.setStatus(`${t('export.done')}: ${msg.path}`);
       break;
     case 'error':
       if (msg.cancelled) {
-        setJob(null);
+        removeCard(job);
         ctx.store.setStatus(t('export.cancelled'));
         break;
       }
-      detailEl.textContent = `${t('export.failed')}: ${localizeError(msg.message)}`;
-      setJob('failed');
+      setDetail(job, () => `${t('export.failed')}: ${localizeError(msg.message)}`);
+      setPhase(job, 'failed');
       playSound('UI/notification-error');
       ctx.store.setStatus(errorMessage(msg.message));
       break;
@@ -244,16 +306,16 @@ function onEvent(msg) {
 // it is open, so the snapshot taken at start matches what the user sees).
 async function openSettings() {
   const s = ctx.store.get();
-  if (s.exporting || jobPhase === 'running' || !exportable(s)) return;
-  const osrPath = s.osrPath;
+  if (s.exporting || !exportable(s)) return;
+  const { osrPath, chartPath } = s;
   // Closing the drawer on mousedown can start a skin rebuild before click.
   // Check the session gate only after that rebuild and any queued edits.
   ctx.skins?.applyDraft?.();
   ctx.drawer?.close?.();
   await ctx.skins?.settled?.();
   const now = ctx.store.get();
-  if (now.exporting || jobPhase === 'running' || !exportable(now)) return;
-  if (now.osrPath !== osrPath || sessionRebuildActive()) return;
+  if (now.exporting || !exportable(now)) return;
+  if (now.osrPath !== osrPath || now.chartPath !== chartPath || sessionRebuildActive()) return;
   ctx.transport.stop();
   ctx.store.set({ exporting: true });
   let config = {};
@@ -298,17 +360,16 @@ async function startExport() {
   }
   if (!path || !dialogOpen) return; // dialog dismissed: stay on the settings
   if (!/\.mp4$/i.test(path)) path += '.mp4';
-  outputPath = path;
-  renderStart = null;
-  fileEl.textContent = baseName(path);
-  fileEl.title = path;
-  setProgress(0, t('export.preparing'));
-  setJob('running');
+  const job = addCard(path);
   closeDialog(); // the window is free from here on; the card shows progress
+  const auto = s.sessionKind === 'auto';
   try {
     unwrap(await invoke('export_start', {
-      osrPath: s.osrPath,
-      chartPath: s.replayChartPath,
+      jobId: job.id,
+      osrPath: auto ? null : s.osrPath,
+      chartPath: auto ? s.chartPath : s.replayChartPath,
+      autoRate: s.rate,
+      autoDate: auto ? s.dateText : null,
       skinNames: ctx.skins.currentStack(),
       outPath: path,
       renderMode: s.renderMode,
@@ -332,10 +393,10 @@ async function startExport() {
       fps: settings.fps,
       bitrateMbps: settings.bitrateMbps,
       fullPower: settings.fullPower,
-      onEvent: channel(onEvent),
+      onEvent: channel((msg) => onEvent(job, msg)),
     }));
   } catch (e) {
-    onEvent({ kind: 'error', message: e?.message ?? String(e), cancelled: false });
+    onEvent(job, { kind: 'error', message: e?.message ?? String(e), cancelled: false });
     return;
   }
   const dir = path.replace(/[\\/][^\\/]*$/, '');
@@ -344,27 +405,23 @@ async function startExport() {
   }
 }
 
-function onXClick(e) {
-  e.stopPropagation(); // the card itself reveals the file when done
-  if (jobPhase !== 'running') {
-    setJob(null);
+function onXClick(job) {
+  if (job.phase === 'done' || job.phase === 'failed') {
+    removeCard(job);
     return;
   }
-  xBtn.disabled = true;
-  detailEl.textContent = t('export.cancelling');
-  void invoke('export_cancel').catch(() => { /* the job reports its own end */ });
+  job.cancelling = true;
+  job.x.disabled = true;
+  setDetail(job, () => t('export.cancelling'));
+  void invoke('export_cancel', { jobId: job.id }).catch(() => { /* the job reports its own end */ });
 }
 
-function refreshLabels(s) {
+function refreshLabels() {
   syncButton();
-  const label = s.open && s.sessionKind === 'auto' ? t('export.autoUnsupported') : t('export.button');
-  exportBtn.title = label;
-  exportBtn.setAttribute('aria-label', label);
-  toast.setAttribute('aria-label', t('export.title'));
-  if (jobPhase) {
-    setXLabel();
-    if (jobPhase === 'done') toast.title = t('export.reveal');
-  }
+  exportBtn.title = t('export.button');
+  exportBtn.setAttribute('aria-label', t('export.button'));
+  cardsEl.setAttribute('aria-label', t('export.title'));
+  jobs.forEach(setLabels);
 }
 
 export default {
@@ -373,11 +430,8 @@ export default {
     ctx = ctxRef;
     exportBtn = $('export-btn');
     overlay = $('export-overlay');
-    toast = $('export-toast');
-    fileEl = $('export-file');
-    barFill = $('export-bar-fill');
-    detailEl = $('export-detail');
-    xBtn = $('export-x-btn');
+    cardsEl = $('export-cards');
+    cardTemplate = $('export-card-template');
     dialogCancelBtn = $('export-dialog-cancel-btn');
     startBtn = $('export-start-btn');
     settingsErrorEl = $('export-settings-error');
@@ -401,28 +455,13 @@ export default {
     overlay.addEventListener('close', () => {
       if (dialogOpen) closeDialog();
     });
-    xBtn.addEventListener('click', onXClick);
     // features/recent: new-replay toasts stay informational while a job runs.
-    ctx.exporter = { isRunning: () => jobPhase === 'running' };
-    const reveal = () => {
-      if (jobPhase === 'done' && outputPath) {
-        void revealInFolder(outputPath).catch((e) => ctx.store.setStatus(errorMessage(e)));
-      }
-    };
-    toast.addEventListener('click', reveal);
-    // Keyboard activation of the focused done card; stopPropagation keeps
-    // keys.js (window listener) from also taking Space / Enter.
-    toast.addEventListener('keydown', (e) => {
-      if (e.target !== toast || (e.key !== 'Enter' && e.key !== ' ')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      reveal();
-    });
+    ctx.exporter = { isRunning: () => jobs.some((job) => job.phase === 'waiting' || job.phase === 'running') };
   },
   onState(s) {
-    const key = `${s.open}|${s.sessionKind}|${!!s.osrPath}|${s.locale}`;
+    const key = `${s.open}|${s.sessionKind}|${!!s.osrPath}|${!!s.chartPath}|${s.locale}`;
     if (key === lastKey) return;
     lastKey = key;
-    refreshLabels(s);
+    refreshLabels();
   },
 };

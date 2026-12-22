@@ -7,12 +7,13 @@
 
 ## 主要特性
 - **两个版本的回放**：读取 osu!stable 与 osu!lazer 的回放，按谱面 MD5 自动在本机的 stable 和 lazer 谱面库里配对谱面，也认导入的谱面包。
-- **重新判定与计分**：按 stable 或 lazer 的规则重判（ScoreV1 / ScoreV2 / lazer），支持 DT、NC、HT、DC、HR、EZ、Mirror 等 mod。
+- **重新判定与计分**：按 stable 或 lazer 的规则重判（ScoreV1 / ScoreV2 / lazer），支持 DT、NC、HT、DC、HR、EZ、Mirror、Random 等 mod。
 - **stable 渲染模式**：皮肤的逐元素回退链、多帧动画与光效、SV 变速、HUD、选曲片头和结算画面。
 - **lazer 渲染模式**：按 osu!lazer 的规则绘制选曲、加载、游玩和结算，素材取自本机安装的 osu!lazer（实验性）。
 - **皮肤自由**：直接用本机的皮肤文件夹或 `.osk`；多个皮肤可以叠成皮肤栈；缺元素时由内置的默认皮肤补齐，任何键数都不会渲染失败。
 - **预览即所得**：预览和导出共用同一条渲染代码，预览画面就是成片画面。
-- **硬件编码导出**：NVENC / AMF / QSV，1080p / 720p，最高 240 fps。
+- **硬件编码导出**：NVENC / AMF / QSV，4K / 1440p / 1080p / 720p，最高 240 fps。
+- **导出队列**：导出时可以接着加任务，按顺序逐个完成；没有回放的谱面也能导出 Auto 演奏。
 - **最近回放**：启动页列出本机 stable 与 lazer 的 mania 本地回放，可按谱面分组、筛选和搜索。
 
 ## 快速开始
@@ -44,8 +45,8 @@
 3. **lazer 渲染模式不可用**：需要本机装有 osu!lazer，没装时程序会退回 stable 模式并提示。
 4. **没有硬件编码器**：会退回 Windows 自带的编码器，照样能导出。
 5. **判定和分数**：判定与计分是按公开资料复刻的，并用大量真实回放对过账；多数回放与游戏内结果逐项一致，约两成 ScoreV1 回放的判定计数会有几档之差，分数和最大连击随之略有出入。介意的话换一条回放，或在回放面板换计分模式对照。在案的残差记在 [docs/dev/pitfalls](docs/dev/pitfalls/README.md)。
-6. **暂不支持**：Random（RD）回放（打开时会提示）；直接拖入 `.osu` 的 Auto 谱面只能预览，不能导出；storyboard 和背景视频。
-7. **反馈问题**欢迎提 issue，写明 Windows 版本、显卡、osu! 版本（stable / lazer）、渲染模式和复现步骤。回放、谱面和皮肤是个人数据，请不要提交进仓库。提交 PR 前请先读[贡献指南](CONTRIBUTING.md)。
+6. **暂不支持**：storyboard 和背景视频；没有随机种子的 Random（RD）回放，以及同时开了 Mirror 的 stable RD 回放（打开时会提示）。
+7. **反馈问题**欢迎提 issue，写明 Windows 版本、显卡、osu! 版本（stable / lazer）、渲染模式和复现步骤，并附上设置「高级」页「复制诊断信息」的内容（发布前看一遍，文件名里可能带玩家名）。回放、谱面和皮肤是个人数据，请不要提交进仓库。提交 PR 前请先读[贡献指南](CONTRIBUTING.md)。
 
 ## 设置说明
 推荐先用默认设置，再按个人习惯调整。各项设置的详细说明见[使用说明](docs/release/使用说明.txt)。
@@ -57,13 +58,13 @@
 export-replay "<回放.osr>" "<皮肤目录>" "<输出.mp4>" --osu "<osu! 安装目录>"
 ```
 
-默认按谱面 MD5 从 `osu!.db` 定位谱面，找不到时再查本机 osu!lazer；也可用 `--chart` 直接指定谱面。常用参数：
+第一个参数换成 `.osu` 谱面，就导出它的 Auto 演奏（倍率用 `--rate`）。回放默认按谱面 MD5 从 `osu!.db` 定位谱面，找不到时再查本机 osu!lazer；也可用 `--chart` 直接指定谱面。常用参数：
 
 | 参数 | 作用 |
 |---|---|
 | `--render-mode stable\|lazer` | 渲染模式，默认 `stable` |
 | `--score-mode v1\|v2\|lazer` | 计分模式，默认 `v1` |
-| `--resolution 1080p\|720p`、`--fps`、`--bitrate` | 输出规格，默认 1080p60、H.264 12 Mbps |
+| `--resolution 2160p\|1440p\|1080p\|720p`、`--fps`、`--bitrate` | 输出规格，默认 1080p60、H.264 12 Mbps |
 | `--full-power` | 启用全力模式：GPU 侧转 NV12，减少传输量 |
 | `--score-meter`、`--score-meter-size`、`--progress-bar` | 判定条与进度条样式 |
 | `--stage center`、`--stage-pan` | 轨道位置：居中后平移 |
@@ -74,6 +75,7 @@ export-replay "<回放.osr>" "<皮肤目录>" "<输出.mp4>" --osu "<osu! 安装
 
 ## 隐私
 - 本工具在本机运行，没有联网功能：回放、谱面和皮肤不会被上传，也不收集使用统计。
+- 运行日志保存在本工具数据目录的 `logs` 文件夹（只保留最近 5 个），同样不会上传。
 - 本工具只读访问 osu!stable 的 `osu!.db` 和 `Data/r`，以及 osu!lazer 的 `client.realm` 和资源文件。
 - stable 模式下导入的皮肤包解压到 osu!stable 的 `Skins` 目录。lazer 模式下导入的皮肤和所有导入的字体保存在本工具的数据目录。
 

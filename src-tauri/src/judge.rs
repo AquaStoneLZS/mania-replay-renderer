@@ -905,15 +905,22 @@ fn warning_arrows(timing_points: &[crate::osu::TimingPoint], first_hit_ms: f32) 
 }
 
 impl NoteData {
-    /// Mirror mod：列左右翻转（列 k ↔ keys−1−k）。载入时对谱面做一次，判定、
-    /// 渲染、对账都读翻转后的谱面——回放键位本身不动（stable 实机行为：
-    /// MR 只翻谱面列，不翻回放键位）。
-    pub fn mirror(&mut self) {
+    /// Mirror / Random mod：把谱面列换到回放实际游玩的列（`order[谱面列]` =
+    /// 游玩列，见 `Replay::column_order`）。载入时对谱面做一次，判定、渲染、
+    /// 对账都读换列后的谱面——回放键位本身不动（stable 实机行为：MR 只翻谱面
+    /// 列，不翻回放键位；RD 用真实回放的按键对账，同样如此）。
+    pub fn reorder_columns(&mut self, order: &[usize]) {
         for row in &mut self.rows {
-            row.cells.reverse();
+            let cells = row.cells.clone();
+            for (cell, &column) in cells.into_iter().zip(order) {
+                row.cells[column] = cell;
+            }
         }
         for row in &mut self.tail_row {
-            row.reverse();
+            let tails = row.clone();
+            for (tail, &column) in tails.into_iter().zip(order) {
+                row[column] = tail;
+            }
         }
     }
 }
@@ -931,6 +938,7 @@ pub fn note_data(map: &Beatmap) -> Result<NoteData, String> {
     if keys == 0 {
         return Err("circle size decodes to 0 keys".to_string());
     }
+    check_keys(keys)?;
 
     // (time, insertion order, column, cell)
     let mut cells: Vec<(i32, u32, usize, NoteCell)> = Vec::with_capacity(map.hit_objects.len() * 2);
@@ -1026,6 +1034,19 @@ pub fn note_data(map: &Beatmap) -> Result<NoteData, String> {
 // Replay decoding (prelude OsuReplay.decode + KeyPressReader)
 // ---------------------------------------------------------------------------
 
+/// Most columns a replay or Auto play can have: key events hold the pressed
+/// columns in a 16-bit mask.
+pub const MAX_KEYS: usize = u16::BITS as usize;
+
+/// Refuses a chart whose presses would not fit the mask. Loaders ask before
+/// anything is sized by the key count (a broken file can claim any).
+pub(crate) fn check_keys(keys: usize) -> Result<(), String> {
+    if keys > MAX_KEYS {
+        return Err(format!("unsupported key count: {keys}K (at most {MAX_KEYS}K)"));
+    }
+    Ok(())
+}
+
 /// Convert raw `.osr` frames into deduplicated key events: (absolute ms,
 /// pressed mask). Port of prelude `OsuReplay.decode` quirks: the -12345
 /// marker frame is skipped, the key mask is read from the **x** field
@@ -1113,7 +1134,7 @@ pub fn auto_key_events(notes: &NoteData) -> Vec<(i64, u16)> {
     // presses) settle into one mask, matching lazer's GroupBy(Time) walk.
     let mut out: Vec<(i64, u16)> = Vec::new();
     let mut mask: u16 = 0;
-    let mut last: u16 = u16::MAX; // != any mask: never collapse the first
+    let mut last: Option<u16> = None; // the first mask never collapses
     let mut i = 0;
     while i < events.len() {
         let (t, phase) = (events[i].0, events[i].1);
@@ -1126,9 +1147,9 @@ pub fn auto_key_events(notes: &NoteData) -> Vec<(i64, u16)> {
             }
             i += 1;
         }
-        if mask != last {
+        if last != Some(mask) {
             out.push((t, mask));
-            last = mask;
+            last = Some(mask);
         }
     }
     out

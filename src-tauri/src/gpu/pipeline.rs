@@ -159,7 +159,7 @@ pub async fn request(canvas: web_sys::HtmlCanvasElement) -> Result<GpuDevice, St
     })
 }
 
-use super::SHADER;
+use super::sprite_shader;
 
 pub(crate) fn sampler_anisotropy(adapter: &wgpu::Adapter) -> u16 {
     if adapter.get_downlevel_capabilities().flags
@@ -238,6 +238,8 @@ pub(crate) struct GpuRenderer {
     uploaded: usize,
     max_texture_size: u32,
     anisotropy: f32,
+    /// Target pixels per virtual pixel (see [`super::render_scale`]).
+    render_scale: f32,
 }
 
 impl GpuRenderer {
@@ -247,10 +249,11 @@ impl GpuRenderer {
         format: wgpu::TextureFormat,
         max_texture_size: u32,
         anisotropy: u16,
+        render_scale: f32,
     ) -> Result<Self, String> {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("preview-sprite"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(sprite_shader(render_scale)),
         });
         // No viewport uniform: on WebGPU a uniform-mapped viewport never
         // reaches the shader (every vertex clips — bare quad red, uniform-
@@ -537,6 +540,7 @@ impl GpuRenderer {
             uploaded: 0,
             max_texture_size: max_texture_size.min(PORTABLE_TEXTURE_LIMIT),
             anisotropy: f32::from(anisotropy),
+            render_scale,
         };
 
         // 1×1 opaque white (solid-colour sprites tint this), then every
@@ -803,6 +807,14 @@ impl GpuRenderer {
         frame: GpuFrame<'_>,
     ) -> Result<(), String> {
         let GpuFrame { skin, sprites, quads, blur_layers, static_layer, tier } = frame;
+        let scale = self.render_scale;
+        // Blur framebuffers follow the target's resolution.
+        let blur_layers: Cow<'_, [BlurLayer]> = if scale == 1.0 {
+            blur_layers.into()
+        } else {
+            blur_layers.iter().map(|layer| layer.at_render_scale(scale)).collect()
+        };
+        let blur_layers: &[BlurLayer] = &blur_layers;
         for (slot, w, h, bytes) in &skin.uploads()[self.uploaded..] {
             if (*w).max(*h) > self.max_texture_size {
                 let (w, h, bytes) = fit_to_max(*w, *h, bytes.clone(), self.max_texture_size);
@@ -824,7 +836,8 @@ impl GpuRenderer {
         for sp in sprites {
             let mut f = [0f32; INSTANCE_FLOATS];
             f[0..4].copy_from_slice(&sp.dst);
-            f[4..8].copy_from_slice(&sp.uv);
+            let [u, v] = skin.content_uv(sp.tex);
+            f[4..8].copy_from_slice(&[sp.uv[0] * u, sp.uv[1] * v, sp.uv[2] * u, sp.uv[3] * v]);
             f[8..12].copy_from_slice(&sp.tint);
             let size = self.textures.get(&sp.tex).map_or([1.0; 2], |tex| tex.size);
             f[12..14].copy_from_slice(&size);
@@ -846,7 +859,10 @@ impl GpuRenderer {
             let map = layer.projection();
             layer.quads.iter().map(move |quad| quad.reproject(map))
         });
-        let all_quads: Vec<Quad> = quads.iter().copied().chain(layer_quads).collect();
+        let mut all_quads: Vec<Quad> = quads.iter().copied().chain(layer_quads).collect();
+        if scale != 1.0 {
+            all_quads.iter_mut().for_each(|quad| *quad = quad.at_render_scale(scale));
+        }
         if all_quads.len() > self.quad_cap {
             self.quad_cap = all_quads.len().next_power_of_two();
             self.quad_buf = Self::make_quad_buffer(&self.device, self.quad_cap);
@@ -958,7 +974,7 @@ impl SurfaceRenderer {
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &config);
-        let gpu = GpuRenderer::new(device, queue, format, max_texture_size, anisotropy)?;
+        let gpu = GpuRenderer::new(device, queue, format, max_texture_size, anisotropy, 1.0)?;
         Ok(Self { gpu, surface, config, backend, dumped_tier: None })
     }
 

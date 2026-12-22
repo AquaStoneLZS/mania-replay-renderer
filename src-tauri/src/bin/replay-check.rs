@@ -181,9 +181,7 @@ fn main() -> ExitCode {
             )
             .map_err(|e| e.to_string())?;
             let mut notes = note_data(&chart).map_err(|e| e.to_string())?;
-            if mods.mirror() {
-                notes.mirror();
-            }
+            notes.reorder_columns(&replay.column_order(notes.keys)?);
             judge.set_rate(rate);
             let keys = key_events(&replay);
             let mut processor = Processor::new(judge.clone(), notes.clone(), rate, &keys);

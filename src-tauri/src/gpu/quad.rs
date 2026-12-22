@@ -291,6 +291,28 @@ impl Quad {
     }
 }
 
+impl Quad {
+    /// The same quad for a target `scale` times the virtual viewport: the
+    /// widths that stand for one screen pixel (masking smoothness, the
+    /// shapes' anti-aliasing) shrink to one output pixel.
+    pub fn at_render_scale(mut self, scale: f32) -> Quad {
+        if let Some(mask) = &mut self.mask {
+            // An edge effect (the only mask with a vertex blend range) fades
+            // over its radius, not over a pixel.
+            if mask.vertex_blend_range == 0.0 {
+                mask.blend_range /= scale;
+            }
+            mask.vertex_blend_range /= scale;
+        }
+        match &mut self.shape {
+            Shape::CircularProgress { texel_size, .. } | Shape::TriangleBorder { texel_size, .. } => *texel_size /= scale,
+            Shape::ArgonBar { antialias, .. } => *antialias /= scale,
+            _ => {}
+        }
+        self
+    }
+}
+
 /// A `BufferedContainer` with blur (osu-framework
 /// `BufferedDrawNode.cs`, `BufferedContainer.DrawNode.cs`): its children
 /// render into a framebuffer covering `rect`, are blurred horizontally then
@@ -327,6 +349,18 @@ impl BlurLayer {
         Affine { a: sx, b: 0.0, c: 0.0, d: sy, tx: -x * sx, ty: -y * sy }
     }
 
+    /// The layer for a target `scale` times the virtual viewport: the
+    /// framebuffer and the sigma (in framebuffer px) grow together. A blur
+    /// whose larger kernel would not fit the shader's taps stays at virtual
+    /// resolution, where it looks the same.
+    pub fn at_render_scale(&self, scale: f32) -> BlurLayer {
+        let sigma = self.sigma.map(|s| s * scale);
+        if sigma.iter().any(|&s| kernel_size(s) >= MAX_KERNEL) {
+            return self.clone();
+        }
+        BlurLayer { scale: self.scale * scale, sigma, ..self.clone() }
+    }
+
     /// Blur passes in order: (kernel radius, sigma, direction).
     pub fn passes(&self) -> Vec<(u32, f32, [f32; 2])> {
         [(self.sigma[0], self.rotation), (self.sigma[1], self.rotation + 90.0)]
@@ -345,18 +379,21 @@ fn gaussian(x: f32, sigma: f32) -> f64 {
     0.39894 * (-0.5 * f64::from(x) * f64::from(x) / (f64::from(sigma) * f64::from(sigma))).exp() / f64::from(sigma)
 }
 
+/// The blur shader's tap limit.
+const MAX_KERNEL: u32 = 200;
+
 /// osu-framework `Blur.KernelSize` (cut-off at 10 % of the peak).
 pub fn kernel_size(sigma: f32) -> u32 {
     if sigma == 0.0 {
         return 0;
     }
     let threshold = 0.1 * gaussian(0.0, sigma);
-    for i in 0..200u32 {
+    for i in 0..MAX_KERNEL {
         if gaussian(i as f32, sigma) < threshold {
             return i.saturating_sub(1);
         }
     }
-    200
+    MAX_KERNEL
 }
 
 /// One blur pass's parameters: texture size, kernel radius, sigma,
@@ -794,6 +831,33 @@ mod tests {
         // Scaled ×2: one screen pixel is half a local unit.
         assert!((m.blend_range - 0.5).abs() < 1e-6);
         assert_eq!(m.rect, [0.0, 0.0, 100.0, 50.0]);
+    }
+
+    #[test]
+    fn render_scale_shrinks_pixel_widths_and_grows_blur_buffers() {
+        let container = Container::new([0.0, 0.0, 100.0, 50.0], Affine::IDENTITY);
+        let quad = Quad::new(0, Affine::IDENTITY).masked(container.mask()).at_render_scale(2.0);
+        assert_eq!(quad.mask.unwrap().blend_range, 0.5);
+        // An edge effect keeps its fade (the radius).
+        let effect = EdgeEffect {
+            kind: EdgeEffectKind::Shadow,
+            colour: [1.0; 4],
+            radius: 8.0,
+            roundness: 0.0,
+            offset: [0.0; 2],
+            hollow: true,
+        };
+        let edge = edge_effect(0, &container.mask(), Affine::IDENTITY, &effect, 1.0).unwrap().at_render_scale(2.0);
+        let mask = edge.mask.unwrap();
+        assert_eq!((mask.blend_range, mask.vertex_blend_range), (8.0, 0.5));
+        let layer = BlurLayer {
+            rect: [0.0, 0.0, 100.0, 50.0], scale: 0.5, sigma: [4.0, 0.0], rotation: 0.0,
+            clear: [0.0; 4], quads: Vec::new(), slot: 1,
+        };
+        let doubled = layer.at_render_scale(2.0);
+        assert_eq!((doubled.size(), doubled.sigma), ((100, 50), [8.0, 0.0]));
+        let heavy = BlurLayer { sigma: [85.0; 2], ..layer };
+        assert_eq!(heavy.at_render_scale(2.0), heavy);
     }
 
     #[test]

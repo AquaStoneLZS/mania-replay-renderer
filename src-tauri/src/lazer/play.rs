@@ -188,11 +188,13 @@ pub fn beatmap_skin(files: &SetFiles, chart_name: &str) -> SkinSource {
 pub fn scene_spec(
     chart_path: &Path, stack: Option<&[String]>, store: Option<&Path>, replay: Option<&Path>,
 ) -> Result<SceneSpec, String> {
-    scene_spec_with_profile(chart_path, stack, store, replay, &Default::default())
+    scene_spec_with_profile(chart_path, stack, store, replay, 1.0, &Default::default())
 }
 
+/// `auto_rate`: the rate of an Auto play (no `replay`), which song select
+/// applies to its beatmap info and audition as it does a replay's.
 pub fn scene_spec_with_profile(
-    chart_path: &Path, stack: Option<&[String]>, store: Option<&Path>, replay: Option<&Path>,
+    chart_path: &Path, stack: Option<&[String]>, store: Option<&Path>, replay: Option<&Path>, auto_rate: f64,
     profile: &crate::songselect_data::Profile,
 ) -> Result<SceneSpec, String> {
     let bytes = std::fs::read(chart_path).map_err(|e| format!("read chart: {e}"))?;
@@ -307,7 +309,7 @@ pub fn scene_spec_with_profile(
     // track there too).
     spec.beatmap_offset = beatmap_offset(&md5);
     spec.select = super::select::select_spec(
-        install::data_root().as_deref(), &mut assets, &spec.settings, &md5, &chart, &set_files(&files), parsed.as_ref(), &spec.culture, resources.as_deref(), spec.replay.as_ref(),
+        install::data_root().as_deref(), &mut assets, &spec.settings, &md5, &chart, &set_files(&files), parsed.as_ref(), auto_rate, &spec.culture, resources.as_deref(), spec.replay.as_ref(),
         spec.beatmap_offset, super::select::epilepsy_warning(chart_text), profile,
     );
     if let Some(dll) = &resources {
@@ -330,7 +332,9 @@ fn sounds(
     assets: &mut Assets<'_>, chart: &crate::osu::Beatmap, chart_text: &str, beatmap_hitsounds: bool,
 ) -> crate::lazer_play::samples::SoundSpec {
     use crate::lazer_play::samples::{chart_samples, sample_keys, SoundSpec, NIGHTCORE_NAMES};
-    let objects = chart_samples(chart, chart_text, false);
+    // Only the samples matter here, so the columns stay the chart's.
+    let columns: Vec<usize> = (0..chart.circle_size.round().max(1.0) as usize).collect();
+    let objects = chart_samples(chart, chart_text, &columns);
     let hit = sample_keys(&objects).into_iter()
         .filter_map(|key| Some((key.clone(), assets.sound(SampleRequest::Hit(&key), beatmap_hitsounds)?)))
         .collect();

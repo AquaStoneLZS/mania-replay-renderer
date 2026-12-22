@@ -3,8 +3,24 @@
 // judge/score/skin/render) is host-agnostic; the native shell (skin.ini,
 // osu! discovery, config, Tauri commands) lives under shell/ and is
 // compiled only for non-wasm targets.
+// std's versions panic when the write fails. In the app they write to the
+// diagnostic log (shell/log.rs), and a full disk must not stop an export.
+// Defined before the modules, these replace std's in the whole crate.
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{}\n", format_args!($($arg)*)));
+    }};
+}
+#[cfg(not(target_arch = "wasm32"))]
+macro_rules! println {
+    ($($arg:tt)*) => {{
+        let _ = std::io::Write::write_fmt(&mut std::io::stdout(), format_args!("{}\n", format_args!($($arg)*)));
+    }};
+}
+
 pub mod audio;
 pub mod beatmap_resources;
+pub mod columns;
 pub mod content_cache;
 pub mod framework;
 pub mod gpu;
@@ -477,7 +493,6 @@ fn preview_load_bytes_blocking(
     // library (decision D14).
     const NOT_FOUND: &str =
         "beatmap MD5 not found (is the map in your Songs or lazer library, or imported as .osz?)";
-    let mut ss_folder: Option<String> = None; // 选曲场景组键
     let mut ss_md5: Option<String> = None; // 查榜键 = db entry md5（权威）
     let mut lazer_files = None; // the set's files when the chart is lazer's
     let entry = osu_db::find(&entries, &replay.beatmap_md5);
@@ -490,7 +505,6 @@ fn preview_load_bytes_blocking(
                 ss_md5 = Some(entry.md5.clone());
                 Path::new(osu_path).join("Songs").join(&entry.filename)
             } else {
-                ss_folder = Some(entry.folder_name.clone());
                 ss_md5 = Some(entry.md5.clone());
                 Path::new(osu_path)
                     .join("Songs")
@@ -534,6 +548,9 @@ fn preview_load_bytes_blocking(
         Ok(c) => c,
         Err(e) => return wrap_err(&format!("chart parse failed: {e}")),
     };
+    if let Err(e) = replay.column_order(chart.circle_size.round() as usize) {
+        return wrap_err(&e);
+    }
     // Audio (and later every chart sidecar) resolves through the shared
     // resource layer: the chart's own directory, or its lazer set.
     let resources = beatmap_resources::collect(&chart_text, &files);
@@ -552,16 +569,10 @@ fn preview_load_bytes_blocking(
         }
         h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()
     });
-    // A lazer chart lists its own set (it is not in osu!.db).
-    let set_entries = lazer_set_entries(&files);
-    let (ss_entries, ss_folder) = if set_entries.is_empty() {
-        (&entries[..], ss_folder.as_deref())
-    } else {
-        (&set_entries[..], Some(LAZER_SET_FOLDER))
-    };
+    let (ss_entries, ss_folder) = replay_set(&entries, &chart_md5, &files);
     let songselect = songselect_data::build(
-        ss_entries,
-        ss_folder,
+        &ss_entries,
+        ss_folder.as_deref(),
         &chart_md5,
         &chart,
         &chart_path,
@@ -639,7 +650,6 @@ fn preview_load_bytes_blocking(
         "date_text": date_text,
         // 玩家名（前端谱面信息面板的来源行）。
         "player": replay.player_name.as_str(),
-        "random": replay.is_random(),
         // 打开回放时计分模式跟随回放本身（v1 / v2 / lazer）。
         "score_mode": replay.native_score_mode(),
         // 识别到的 mod 缩写（信息栏 mod 标签）。
@@ -754,9 +764,8 @@ fn preview_load_chart_blocking(
     held: &std::collections::HashSet<String>,
 ) -> Value {
     let config = shell::config_store::load(&app);
-    let Some(osu_path) = config.osu_path.clone().or_else(shell::osu_path::auto_detect) else {
-        return wrap_err("osu! installation not found — set it in settings first");
-    };
+    // Optional, as for a replay: lazer-only users have no stable library.
+    let osu_path = config.osu_path.clone().or_else(shell::osu_path::auto_detect);
 
     let chart_text = match std::fs::read_to_string(&chart_path) {
         Ok(t) => t,
@@ -773,18 +782,33 @@ fn preview_load_chart_blocking(
     if chart.mode != 3 {
         return wrap_err("the beatmap is not an osu!mania chart");
     }
+    if let Err(e) = judge::check_keys(chart.circle_size.round() as usize) {
+        return wrap_err(&e);
+    }
+    let chart_md5 = {
+        use md5::{Digest, Md5};
+        let mut h = Md5::new();
+        if let Ok(bytes) = std::fs::read(&chart_path) {
+            h.update(&bytes);
+        }
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
     // Audio (and later every chart sidecar) resolves through the shared
-    // resource layer against the chart's own directory.
-    let files = beatmap_resources::SetFiles::Folder(
-        Path::new(&chart_path).parent().unwrap_or(Path::new(".")).to_path_buf(),
-    );
+    // resource layer: the chart's own directory, or its lazer set.
+    let files = match export::chart_files(Path::new(&chart_path), &chart_md5) {
+        Ok(files) => files,
+        Err(e) => return wrap_err(&e),
+    };
     let resources = beatmap_resources::collect(&chart_text, &files);
     let audio_path = resources
         .audio_path
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
 
-    let stack = skin_stack(&osu_path, &skin_names).with_stable_effects(Path::new(&osu_path));
+    let stack = match &osu_path {
+        Some(osu_path) => skin_stack(osu_path, &skin_names).with_stable_effects(Path::new(osu_path)),
+        None => skin::SkinStack::new(&[]),
+    };
     let (mut images, deferred, deferred_names) =
         match load_skin_payload(&stack, chart.circle_size.round().max(1.0) as usize, held) {
             Ok(v) => v,
@@ -812,71 +836,36 @@ fn preview_load_chart_blocking(
 
     inject_scene_fonts(&mut images, &font_choice(&app, &config), held);
 
-    // 选曲场景数据（auto 回退）：单图 + 按 .osu 文件 MD5 查榜。
-    let chart_md5 = {
-        use md5::{Digest, Md5};
-        let mut h = Md5::new();
-        if let Ok(bytes) = std::fs::read(&chart_path) {
-            h.update(&bytes);
-        }
-        h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()
-    };
+    // 选曲场景数据（auto）：同包难度 + 按 .osu 文件 MD5 查榜。
     let songselect = {
-        // 同包难度（拖 .osu 也要列同 Set 其余难度）：
-        // 先按 .osu 内容 MD5 反查 osu!.db 得 folder（标题/星级/难度序与
-        // 回放入口同源）；db 未命中或读取失败 → 扫 chart_path 同目录的
-        // *.osu 兜底（版式同形，星级缺失 → 行星行不画）。
+        let osu_root = osu_path.as_deref().map(Path::new);
         let db = {
             let resident = app.state::<std::sync::Mutex<DbResident>>();
-            resident
-                .lock()
-                .ok()
-                .and_then(|mut guard| cached_osu_entries(&mut guard, Path::new(&osu_path)).ok())
+            osu_root
+                .and_then(|root| cached_osu_entries(&mut *resident.lock().ok()?, root).ok())
+                .unwrap_or_default()
         };
-        let folder = db
-            .as_ref()
-            .and_then(|e| osu_db::find(e, &chart_md5))
-            .filter(|e| !e.folder_name.is_empty())
-            .map(|e| e.folder_name.clone());
-        // Autoplay has no player: the user panel shows only the name set
-        // in the app settings.
-        let profile = config.profile();
-        let scores = local_scores(&app, Path::new(&osu_path), &chart_md5);
-        let build = |entries: &[osu_db::BeatmapEntry], folder: Option<&str>| {
-            songselect_data::build(
-                entries,
-                folder,
-                &chart_md5,
-                &chart,
-                Path::new(&chart_path),
-                &files,
-                Path::new(&osu_path),
-                "",
-                &profile,
-                &scores,
-                None,
-                rate,
-            )
-        };
-        match (db, folder) {
-            (Some(db), Some(folder)) => build(&db, Some(&folder)),
-            _ => {
-                let scanned = scan_sibling_entries(Path::new(&chart_path));
-                let folder = scanned.first().map(|e| e.folder_name.clone());
-                build(&scanned, folder.as_deref())
-            }
-        }
+        let (entries, folder) = auto_set(&db, &chart_md5, Path::new(&chart_path), &files);
+        songselect_data::build(
+            &entries,
+            folder.as_deref(),
+            &chart_md5,
+            &chart,
+            Path::new(&chart_path),
+            &files,
+            osu_root.unwrap_or(Path::new(".")),
+            // Autoplay has no player: the user panel shows only the name
+            // set in the app settings.
+            "",
+            &config.profile(),
+            &osu_root.map(|root| local_scores(&app, root, &chart_md5)).unwrap_or_default(),
+            None,
+            rate,
+        )
     };
     for (name, bytes) in songselect.images {
         images.insert(name, json!(engine.encode(bytes)));
     }
-    // auto 会话日期 = 现在（UTC+8 同 replay 路径）。
-    let now_unix_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    let date_text = format_osr_date_unix(now_unix_ms);
-
     wrap_ok(json!({
         "chart": chart_text,
         "images": images,
@@ -885,7 +874,7 @@ fn preview_load_chart_blocking(
         "audio_path": audio_path,
         "preview_time_ms": resources.preview_time_ms,
         "songselect": songselect.payload,
-        "date_text": date_text,
+        "date_text": auto_date_text(),
     }))
 }
 
@@ -1133,6 +1122,7 @@ async fn lazer_play_scene(
     chart_path: String,
     stack: Option<Vec<String>>,
     osr_path: Option<String>,
+    auto_rate: f64,
     cached: Option<Vec<String>>,
 ) -> Value {
     let held = held_keys(cached);
@@ -1140,7 +1130,7 @@ async fn lazer_play_scene(
         let store = lazer_skin_store(&app).ok();
         let profile = shell::config_store::load(&app).profile();
         match lazer::play::scene_spec_with_profile(
-            Path::new(&chart_path), stack.as_deref(), store.as_deref(), osr_path.as_deref().map(Path::new), &profile,
+            Path::new(&chart_path), stack.as_deref(), store.as_deref(), osr_path.as_deref().map(Path::new), auto_rate, &profile,
         ) {
             Ok(mut spec) => {
                 ship_lazer_textures(&mut spec, &held);
@@ -1164,6 +1154,13 @@ fn ship_lazer_textures(spec: &mut lazer_play::SceneSpec, held: &std::collections
             *bytes = content_cache::ship(std::mem::take(bytes), held);
         }
     }
+}
+
+/// The date an Auto play shows: now.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn auto_date_text() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    format_osr_date_unix(now.map_or(0, |d| d.as_millis() as i64))
 }
 
 /// Format the replay's UTC timestamp using the user's local date and time.
@@ -1233,9 +1230,13 @@ fn windows_replay_date(unix_ms: i64) -> Option<String> {
 
 /// 同目录兄弟难度兜底扫描（拖 .osu 且 osu!.db 未命中时）：解析目录下每个
 /// .osu 合成 `BeatmapEntry`（元数据 + 键数/OD/HP + 内容 MD5；星级与物件
-/// 计数无来源 → None/0，渲染端自然降级：行星行不画）。
+/// 计数无来源 → None/0，渲染端自然降级：行星行不画）。目录可能不在 Songs 下，
+/// `filename` 同 [`lazer_set_entries`] 记绝对路径。
 #[cfg(not(target_arch = "wasm32"))]
 fn scan_sibling_entries(chart_path: &Path) -> Vec<osu_db::BeatmapEntry> {
+    let Ok(chart_path) = std::path::absolute(chart_path) else {
+        return Vec::new();
+    };
     let Some(dir) = chart_path.parent() else {
         return Vec::new();
     };
@@ -1252,10 +1253,7 @@ fn scan_sibling_entries(chart_path: &Path) -> Vec<osu_db::BeatmapEntry> {
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("osu"))
     });
-    chart_entries(&folder_name, charts.map(|path| {
-        let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
-        (filename, path)
-    }))
+    chart_entries(&folder_name, charts.map(|path| (path.to_string_lossy().into_owned(), path)))
 }
 
 /// 同包难度（lazer 谱面集）：取集内全部 .osu。存储库文件按哈希命名、散在
@@ -1271,6 +1269,40 @@ pub(crate) fn lazer_set_entries(files: &beatmap_resources::SetFiles) -> Vec<osu_
         .filter(|(name, _)| name.to_ascii_lowercase().ends_with(".osu"))
         .map(|(_, path)| (path.to_string_lossy().into_owned(), path.clone()));
     chart_entries(LAZER_SET_FOLDER, charts)
+}
+
+/// The song-select entries of a chart and the folder of its set: a lazer
+/// chart lists its own set (it is not in osu!.db), any other the library.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn replay_set<'a>(
+    library: &'a [osu_db::BeatmapEntry],
+    chart_md5: &str,
+    files: &beatmap_resources::SetFiles,
+) -> (std::borrow::Cow<'a, [osu_db::BeatmapEntry]>, Option<String>) {
+    let lazer = lazer_set_entries(files);
+    if !lazer.is_empty() {
+        return (lazer.into(), Some(LAZER_SET_FOLDER.to_string()));
+    }
+    let folder = osu_db::find(library, chart_md5).map(|e| e.folder_name.clone()).filter(|f| !f.is_empty());
+    (library.into(), folder)
+}
+
+/// [`replay_set`] for Auto play, whose chart may be in no library: its set
+/// is then the charts next to it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn auto_set<'a>(
+    library: &'a [osu_db::BeatmapEntry],
+    chart_md5: &str,
+    chart_path: &Path,
+    files: &beatmap_resources::SetFiles,
+) -> (std::borrow::Cow<'a, [osu_db::BeatmapEntry]>, Option<String>) {
+    let (entries, folder) = replay_set(library, chart_md5, files);
+    if folder.is_some() {
+        return (entries, folder);
+    }
+    let scanned = scan_sibling_entries(chart_path);
+    let folder = scanned.first().map(|e| e.folder_name.clone());
+    (scanned.into(), folder)
 }
 
 /// Group key of a lazer set's entries (the only set in their list).
@@ -1431,32 +1463,59 @@ fn config_save(app: AppHandle, patch: serde_json::Map<String, Value>) -> Value {
     }
 }
 
-/// The GUI's running export, if any (one at a time). `close_when_done`
-/// lets a window close wait for the cancelled job to clean up its files.
+/// An error or warning from the page, for the diagnostic log.
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Default)]
-struct ExportControl {
-    cancel: std::sync::atomic::AtomicBool,
-    close_when_done: std::sync::atomic::AtomicBool,
+#[tauri::command]
+fn log_write(level: String, message: String) -> Value {
+    shell::log::frontend(&level, &message);
+    wrap_ok(json!({}))
+}
+
+/// Text for the "copy diagnostics" button. Async: looking for osu! may scan
+/// the drives.
+#[cfg(not(target_arch = "wasm32"))]
+#[tauri::command]
+async fn diagnostics_text(app: AppHandle) -> Value {
+    let config = shell::config_store::load(&app);
+    let stable = match &config.osu_path {
+        Some(path) => shell::osu_path::resolve_osu_dir(Path::new(path)).is_ok(),
+        None => shell::osu_path::auto_detect().is_some(),
+    };
+    let lazer = lazer::install::app_dir().is_some();
+    let render_mode = config.render_mode.as_deref().unwrap_or("stable");
+    wrap_ok(json!({ "text": shell::log::diagnostics(stable, lazer, render_mode) }))
+}
+
+/// A queued export and the channel its card listens on.
+#[cfg(not(target_arch = "wasm32"))]
+struct QueuedExport {
+    job: export::job::ExportJob,
+    on_event: tauri::ipc::Channel<Value>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Default)]
-struct ExportState(std::sync::Mutex<Option<std::sync::Arc<ExportControl>>>);
+type ExportQueue = export::queue::Queue<QueuedExport>;
 
-/// Export the open replay with the preview's settings (the same job the
-/// export-replay CLI runs). Returns at once; progress and the outcome
-/// arrive on `on_event`. `chart_path` is the chart the preview matched, so
-/// imported-library maps export too. The save dialog already confirmed any
-/// overwrite, and the old file is replaced only by a finished MP4.
+/// Queue an export of the open session with the preview's settings (the
+/// same job the export-replay CLI runs); every app setting is fixed here, not
+/// when the job's turn comes. Returns at once; progress and the outcome
+/// arrive on `on_event`, starting with "preparing" when the job starts.
+/// `chart_path` is the chart the preview matched, so imported-library maps
+/// export too; without `osr_path` its Auto play is exported at `auto_rate`,
+/// dated `auto_date` like the preview.
+/// The save dialog already confirmed any overwrite, and the old file is
+/// replaced only by a finished MP4.
 #[cfg(not(target_arch = "wasm32"))]
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 fn export_start(
     app: AppHandle,
-    state: tauri::State<'_, ExportState>,
-    osr_path: String,
+    queue: tauri::State<'_, ExportQueue>,
+    job_id: u32,
+    osr_path: Option<String>,
     chart_path: Option<String>,
+    auto_rate: f32,
+    auto_date: Option<String>,
     skin_names: Vec<String>,
     out_path: String,
     render_mode: String,
@@ -1483,9 +1542,13 @@ fn export_start(
     full_power: Option<bool>,
     on_event: tauri::ipc::Channel<Value>,
 ) -> Value {
-    use std::sync::{atomic::Ordering, Arc};
-    use export::{job, Progress};
+    use export::{job, Source};
 
+    let source = match (osr_path, chart_path) {
+        (Some(osr), chart) => Source::Replay { osr: osr.into(), chart: chart.map(PathBuf::from) },
+        (None, Some(chart)) => Source::Auto { chart: chart.into(), rate: auto_rate, date_text: auto_date },
+        (None, None) => return wrap_err("nothing to export"),
+    };
     let mut video = match export::VideoSettings::new(video_height, fps, bitrate_mbps) {
         Ok(video) => video,
         Err(e) => return wrap_err(&e),
@@ -1502,14 +1565,8 @@ fn export_start(
     let config = shell::config_store::load(&app);
     // Optional: lazer-only users export with the built-in skin.
     let osu_path = config.osu_path.clone().or_else(shell::osu_path::auto_detect);
-    let control = Arc::new(ExportControl::default());
-    match state.0.lock() {
-        Ok(mut slot) if slot.is_none() => *slot = Some(control.clone()),
-        Ok(_) => return wrap_err("an export is already running"),
-        Err(_) => return wrap_err("export state lock poisoned"),
-    }
     let export = job::ExportJob {
-        replay: PathBuf::from(osr_path),
+        source,
         skin_dirs: osu_path.as_ref().map_or_else(Vec::new, |osu_path| {
             skin_names
                 .iter()
@@ -1519,7 +1576,6 @@ fn export_start(
         }),
         output: PathBuf::from(out_path),
         osu_root: osu_path.as_ref().map(PathBuf::from),
-        chart: chart_path.map(PathBuf::from),
         ffmpeg: None,
         render_mode,
         lazer_stack,
@@ -1544,59 +1600,105 @@ fn export_start(
         skip,
         font: font_choice(&app, &config),
     };
-    std::thread::spawn(move || {
-        let clock = std::time::Instant::now();
-        let mut last_sent: Option<std::time::Instant> = None;
-        let result = job::run(&export, &control.cancel, &mut |progress| {
-            let event = match progress {
-                Progress::Preparing => json!({ "kind": "preparing" }),
-                Progress::Mixing => json!({ "kind": "mixing" }),
-                Progress::Rendering { done, total } => {
-                    // ~10 updates a second is plenty for a progress bar.
-                    if done != 0 && done != total
-                        && last_sent.is_some_and(|t| t.elapsed().as_millis() < 100)
-                    {
-                        return;
-                    }
-                    last_sent = Some(std::time::Instant::now());
-                    json!({ "kind": "rendering", "done": done, "total": total })
+    let item = export::queue::Item { id: job_id, output: export.output.clone(), job: QueuedExport { job: export, on_event } };
+    match queue.push(item) {
+        Ok(true) => {
+            let handle = app.clone();
+            let worker = std::thread::Builder::new().spawn(move || export_worker(&handle));
+            if let Err(e) = worker {
+                let (jobs, closing) = queue.abandon();
+                for item in jobs {
+                    let message = format!("start the export thread: {e}");
+                    let _ = item.job.on_event.send(json!({ "kind": "error", "message": message, "cancelled": false }));
                 }
-                Progress::Finalizing => json!({ "kind": "finalizing" }),
-            };
-            let _ = on_event.send(event);
-        });
-        let _ = on_event.send(match result {
-            Ok(finished) => json!({
-                "kind": "done",
-                "path": export.output.to_string_lossy(),
-                "wall_s": clock.elapsed().as_secs_f64(),
-                "song_s": finished.song_ms / 1000.0,
-            }),
-            Err(e) => json!({
-                "kind": "error",
-                "message": e,
-                "cancelled": control.cancel.load(Ordering::Relaxed),
-            }),
-        });
-        if let Ok(mut slot) = app.state::<ExportState>().0.lock() {
-            *slot = None;
-        }
-        if control.close_when_done.load(Ordering::Relaxed) {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.destroy();
+                if closing {
+                    close_main_window(&app);
+                }
             }
         }
-    });
+        Ok(false) => {}
+        Err(e) => return wrap_err(&e),
+    }
     wrap_ok(json!({}))
+}
+
+/// Runs the queued exports one after another; ends with the queue. A window
+/// close waits for this, so the cancelled job can clean up its files.
+#[cfg(not(target_arch = "wasm32"))]
+fn export_worker(app: &AppHandle) {
+    use export::queue::Next;
+
+    let queue = app.state::<ExportQueue>();
+    loop {
+        match queue.next() {
+            Next::Job(item, cancel) => run_export(&item.job, &cancel),
+            Next::End { closing: true } => return close_main_window(app),
+            Next::End { closing: false } => return,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn close_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.destroy();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_export(export: &QueuedExport, cancel: &std::sync::atomic::AtomicBool) {
+    use export::Progress;
+
+    let QueuedExport { job, on_event } = export;
+    shell::log::export_started(job);
+    let clock = std::time::Instant::now();
+    let mut last_sent: Option<std::time::Instant> = None;
+    let mut progress = |progress| {
+        let event = match progress {
+            Progress::Preparing => json!({ "kind": "preparing" }),
+            Progress::Mixing => json!({ "kind": "mixing" }),
+            Progress::Rendering { done, total } => {
+                // ~10 updates a second is plenty for a progress bar.
+                if done != 0 && done != total
+                    && last_sent.is_some_and(|t| t.elapsed().as_millis() < 100)
+                {
+                    return;
+                }
+                last_sent = Some(std::time::Instant::now());
+                json!({ "kind": "rendering", "done": done, "total": total })
+            }
+            Progress::Finalizing => json!({ "kind": "finalizing" }),
+        };
+        let _ = on_event.send(event);
+    };
+    // A panic fails this job only: the rest of the queue still runs, and a
+    // closing window is not left waiting.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        export::job::run(job, cancel, &mut progress)
+    }))
+    .unwrap_or_else(|_| Err("export stopped by an internal error".into()));
+    shell::log::export_ended(&result, cancel.load(std::sync::atomic::Ordering::Relaxed), clock.elapsed());
+    let _ = on_event.send(match result {
+        Ok(finished) => json!({
+            "kind": "done",
+            "path": job.output.to_string_lossy(),
+            "wall_s": clock.elapsed().as_secs_f64(),
+            "song_s": finished.song_ms / 1000.0,
+        }),
+        Err(e) => json!({
+            "kind": "error",
+            "message": e,
+            "cancelled": cancel.load(std::sync::atomic::Ordering::Relaxed),
+        }),
+    });
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[tauri::command]
-fn export_cancel(state: tauri::State<'_, ExportState>) -> Value {
-    if let Ok(slot) = state.0.lock() {
-        if let Some(control) = slot.as_ref() {
-            control.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+fn export_cancel(queue: tauri::State<'_, ExportQueue>, job_id: u32) -> Value {
+    // A waiting job has no worker to report its end.
+    if let Some(item) = queue.cancel(job_id) {
+        let _ = item.job.on_event.send(json!({ "kind": "error", "message": "export cancelled", "cancelled": true }));
     }
     wrap_ok(json!({}))
 }
@@ -2043,6 +2145,45 @@ fn recent_chart(
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod auto_set_tests {
+    use super::*;
+
+    /// A chart dropped from outside every library: song select lists the
+    /// charts next to it and finds their background there.
+    #[test]
+    fn a_chart_outside_the_library_lists_and_draws_its_own_folder() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../temp/auto-set-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 40, 40, 255])).save(dir.join("bg.png")).unwrap();
+        let text = |version: &str| format!(
+            "osu file format v14\n\n[General]\nMode: 3\n\n[Metadata]\nTitle:T\nArtist:A\nCreator:C\nVersion:{version}\n\n\
+             [Difficulty]\nCircleSize:4\nOverallDifficulty:8\n\n[Events]\n0,0,\"bg.png\",0,0\n\n\
+             [TimingPoints]\n0,500,4,1,0,50,1,0\n\n[HitObjects]\n64,192,1000,1,0,0:0:0:0:\n"
+        );
+        for version in ["Easy", "Hard"] {
+            std::fs::write(dir.join(format!("{version}.osu")), text(version)).unwrap();
+        }
+        let chart_path = dir.join("Hard.osu");
+        let md5 = {
+            use md5::{Digest, Md5};
+            Md5::digest(text("Hard")).iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        let files = export::chart_files(&chart_path, &md5).unwrap();
+        let (entries, folder) = auto_set(&[], &md5, &chart_path, &files);
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|e| Path::new(&e.filename).is_file()), "absolute paths");
+        let select = songselect_data::build(
+            &entries, folder.as_deref(), &md5, &osu::Beatmap::parse(&text("Hard")).unwrap(), &chart_path, &files,
+            Path::new("."), "", &Default::default(), &[], None, 1.0,
+        );
+        assert!(select.images.iter().any(|(name, _)| name == "__ss_thumb0__.png"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod ui_sample_tests {
     /// Every UI sample name exists in the local lazer install (skipped
     /// without one), so no control is silent because of a misspelt name.
@@ -2173,23 +2314,21 @@ mod recent_command_tests {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run() {
+    let context = tauri::generate_context!();
+    // Before the builder, so that a panic during start-up is already logged.
+    shell::log::init(&context.config().identifier);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(std::sync::Mutex::new(DbResident::default()))
-        .manage(ExportState::default())
+        .manage(ExportQueue::default())
         .manage(RecentState::default())
-        // Closing mid-export cancels first; the job closes the window once
-        // its temporary files are gone.
+        // Closing mid-export cancels the queue first; its worker closes the
+        // window once the running job's temporary files are gone.
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if let Ok(slot) = window.state::<ExportState>().0.lock() {
-                    if let Some(control) = slot.as_ref() {
-                        use std::sync::atomic::Ordering;
-                        control.close_when_done.store(true, Ordering::Relaxed);
-                        control.cancel.store(true, Ordering::Relaxed);
-                        api.prevent_close();
-                    }
+                if window.state::<ExportQueue>().close() {
+                    api.prevent_close();
                 }
             }
         })
@@ -2220,6 +2359,8 @@ pub fn run() {
             lazer_play_scene,
             config_load,
             config_save,
+            log_write,
+            diagnostics_text,
             fonts_list,
             fonts_import,
             preview_load_bytes,
@@ -2232,6 +2373,6 @@ pub fn run() {
             recent_replays_list,
             recent_replay_thumb,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }

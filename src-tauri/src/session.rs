@@ -4,10 +4,8 @@ use std::collections::HashMap;
 
 use crate::gpu::scoreboard_draw as board;
 use crate::judge::{
-    decode_osr_key_events, note_data, EventInner, GameplayEvent, ManiaJudge, Processor,
+    decode_osr_key_events, note_data, EventInner, GameplayEvent, ManiaJudge, Processor, WindowMode,
 };
-#[cfg(target_arch = "wasm32")]
-use crate::judge::WindowMode;
 use crate::osr::Replay;
 use crate::osu::Beatmap;
 use crate::render::{chart_scroll_speed_px_per_ms, scroll, FrameParams, StageRenderer};
@@ -72,7 +70,7 @@ struct LazerState {
 }
 
 impl LazerState {
-    fn new(chart_text: &str, replay: Option<&Replay>) -> Self {
+    fn new(chart_text: &str, replay: Option<&Replay>, rate: f32) -> Self {
         LazerState {
             scene: None,
             chart_text: chart_text.to_string(),
@@ -81,7 +79,7 @@ impl LazerState {
             results: Vec::new(),
             hud_events: Vec::new(),
             pp_difficulty: None,
-            pp_mods: crate::lazer_play::hud::performance::Mods::from_replay(replay),
+            pp_mods: crate::lazer_play::hud::performance::Mods::from_replay(replay, f64::from(rate)),
             recorded_counts: replay.and_then(Replay::lazer_counts),
             hud_canvas: [1920.0, 1080.0],
             current: Vec::new(),
@@ -168,6 +166,8 @@ pub struct RenderSession {
     score_mode: crate::hub::ScoreMode,
     /// 回放 mod（Auto 会话为空）：计分倍率随计分体系重算时要用。
     mods: crate::mods::ReplayMods,
+    /// The played column of each chart column (`Replay::column_order`).
+    columns: Vec<usize>,
     hub_consumed: usize,
     hub_last_judgement: Option<(usize, f64)>,
     meter_mode: crate::gpu::score_meter::Mode,
@@ -322,10 +322,9 @@ impl RenderSession {
             Beatmap::parse(chart_text).map_err(|e| format!("chart: {e}"))?;
         let mods = crate::mods::ReplayMods(replay.mods);
         let mut notes = note_data(&chart).map_err(|e| format!("notes: {e}"))?;
-        if mods.mirror() {
-            notes.mirror();
-        }
         let keys = notes.keys;
+        let columns = replay.column_order(keys)?;
+        notes.reorder_columns(&columns);
 
         let loaded = crate::skin::load_stack(&probe, keys);
         let missing = skin_report(&loaded);
@@ -434,6 +433,7 @@ impl RenderSession {
             hub: hub_params.calculator(),
             score_mode: crate::hub::ScoreMode::V1,
             mods,
+            columns,
             hub_params,
             hub_consumed: 0,
             hub_last_judgement: None,
@@ -483,7 +483,7 @@ impl RenderSession {
             gpu_draw_list: Vec::new(),
             select_overlay: Vec::new(),
             gpu_tier: crate::gpu::GPU_TIER_FULL,
-            lazer: LazerState::new(chart_text, Some(&replay)),
+            lazer: LazerState::new(chart_text, Some(&replay), rate),
         };
         session.prepare_opening();
         session.fit_play_window();
@@ -495,8 +495,7 @@ impl RenderSession {
     /// `rate` replaces the .osr mods lookup. The scroll marker is
     /// replay-embedded, so the default speed applies (the same fallback a
     /// marker-less replay gets). Mirrors `new` minus the replay branch.
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn from_auto(
+    pub fn from_auto(
         chart_text: &str,
         images: HashMap<String, Vec<u8>>,
         rate: f32,
@@ -598,6 +597,7 @@ impl RenderSession {
             hub: hub_params.calculator(),
             score_mode: crate::hub::ScoreMode::V1,
             mods: crate::mods::ReplayMods::default(),
+            columns: (0..keys).collect(),
             hub_params,
             hub_consumed: 0,
             hub_last_judgement: None,
@@ -645,7 +645,7 @@ impl RenderSession {
             gpu_draw_list: Vec::new(),
             select_overlay: Vec::new(),
             gpu_tier: crate::gpu::GPU_TIER_FULL,
-            lazer: LazerState::new(chart_text, None),
+            lazer: LazerState::new(chart_text, None, rate),
         };
         session.prepare_opening();
         session.fit_play_window();
@@ -717,8 +717,6 @@ impl RenderSession {
         // Tab 提示 12 号；缺 scoreentry 字形时用系统字补齐。
         if !data.play_board.is_empty() {
             use board::{c as bc, UNIT};
-            let raster = |text: &str, px: f32| font.rasterize(text, px)
-                .and_then(|(w, h, rgba)| tiny_skia::Pixmap::from_vec(rgba, tiny_skia::IntSize::from_wh(w, h)?));
             let name_style = TextStyle::new(bc::NAME_SIZE).shadow();
             let names = data.play_board.iter().map(|s| s.player.as_str())
                 .chain(std::iter::once(self.player_name.as_str()));
@@ -729,7 +727,7 @@ impl RenderSession {
                 }
                 let mut chars: Vec<char> = name.chars().collect();
                 let mut cut = false;
-                while chars.len() > 1 && font.stable_text(&chars.iter().collect::<String>(), &name_style, 1080.0)
+                while chars.len() > 1 && font.stable_text(&chars.iter().collect::<String>(), &name_style, 1080.0, 1.0)
                     .is_some_and(|image| image.w as f32 / UNIT > bc::NAME_MAX_W)
                 {
                     chars.pop();
@@ -742,8 +740,10 @@ impl RenderSession {
             for i in 0..board::GLYPH_NAMES.len() {
                 let skinned = gpu_skin.meta(&crate::skin::ElementKind::ScoreEntryGlyph(i)).is_some_and(|m| m.decoded);
                 if !skinned {
-                    if let Some(pm) = raster(&board::glyph_char(i).to_string(), bc::FALLBACK_GLYPH_PX) {
-                        gpu_skin.add_dynamic(&board::fallback_glyph(i), pm);
+                    let glyph = board::glyph_char(i).to_string();
+                    let scale = gpu_skin.render_scale();
+                    if let Some((w, h, rgba)) = font.rasterize(&glyph, bc::FALLBACK_GLYPH_PX, scale) {
+                        gpu_skin.add_raster(&board::fallback_glyph(i), (w, h), rgba);
                     }
                 }
             }
@@ -1449,12 +1449,8 @@ impl RenderSession {
             if self.gpu_skin.meta(&crate::skin::ElementKind::Countdown(index)).is_some_and(|m| m.decoded) {
                 continue;
             }
-            if let Some((w, h, pixels)) = font.rasterize(label, 54.0) {
-                if let Some(pm) = tiny_skia::IntSize::from_wh(w, h)
-                    .and_then(|size| tiny_skia::Pixmap::from_vec(pixels, size))
-                {
-                    self.gpu_skin.add_dynamic(name, pm);
-                }
+            if let Some((w, h, pixels)) = font.rasterize(label, 54.0, self.gpu_skin.render_scale()) {
+                self.gpu_skin.add_raster(name, (w, h), pixels);
             }
         }
     }
@@ -1757,8 +1753,8 @@ impl RenderSession {
             };
             meta.decoded.then_some((meta.slot, meta.w, meta.h))
         });
-        // Key presses stay in their recorded columns (Mirror flips the
-        // notes only, as the judge does).
+        // Key presses stay in their recorded columns (Mirror and Random
+        // move the notes only, as the judge does).
         self.lazer.scene = Some(crate::lazer_play::LazerPlay::new(
             spec,
             assets,
@@ -2094,7 +2090,7 @@ impl RenderSession {
         };
         let spec = scene.spec();
         let Ok(chart) = Beatmap::parse(&self.lazer.chart_text) else { return GameplayAudio::default() };
-        let objects = chart_samples(&chart, &self.lazer.chart_text, self.mods.mirror());
+        let objects = chart_samples(&chart, &self.lazer.chart_text, &self.columns);
         let sounds: std::collections::HashMap<_, _> = spec.sounds.hit.iter().cloned().collect();
 
         // How the judge settled each object, and which presses judged.
@@ -2438,12 +2434,8 @@ fn add_text(
     text: &str,
     style: &crate::text::TextStyle,
 ) {
-    if let Some(image) = font.stable_text(text, style, 1080.0) {
-        if let Some(pm) = tiny_skia::IntSize::from_wh(image.w, image.h)
-            .and_then(|size| tiny_skia::Pixmap::from_vec(image.rgba, size))
-        {
-            gpu_skin.add_dynamic(name, pm);
-        }
+    if let Some(image) = font.stable_text(text, style, 1080.0, gpu_skin.render_scale()) {
+        gpu_skin.add_raster(name, (image.w, image.h), image.rgba);
     }
 }
 
@@ -2458,20 +2450,18 @@ fn add_scene_line(
     bold: bool,
 ) {
     const K: f32 = 1080.0 / 768.0;
-    if let Some((w, h, rgba)) = font.rasterize_line(text, size * K, bold) {
-        if let Some(mut pm) = tiny_skia::Pixmap::new(w, h) {
-            pm.data_mut().copy_from_slice(&rgba);
-            gpu_skin.add_dynamic(name, pm);
-        }
+    if let Some((w, h, rgba)) = font.rasterize_line(text, size * K, bold, gpu_skin.render_scale()) {
+        gpu_skin.add_raster(name, (w, h), rgba);
     }
 }
 
 /// 选曲场景里 stable 用客户端内置图画的部件（程序化近似，见
-/// gpu::songselect_art）：按 1080p 像素尺寸生成一次。
+/// gpu::songselect_art）：按输出像素尺寸（1080p × render scale）生成一次。
 fn add_select_art(gpu_skin: &mut crate::gpu::GpuSkin) {
     use crate::gpu::{songselect_art as art, songselect_draw::{art as name, c}};
-    const K: f32 = 1080.0 / 768.0;
-    let px = |v: f32| (v * K).round().max(1.0) as u32;
+    let scale = gpu_skin.render_scale();
+    let k = 1080.0 / 768.0 * scale;
+    let px = |v: f32| (v * k).round().max(1.0) as u32;
     let (_, _, w, h) = c::LB_HEAD;
     let (_, _, gw, gh) = c::DROP_GROUP;
     let (_, _, sw, sh) = c::DROP_SORT;
@@ -2482,20 +2472,20 @@ fn add_select_art(gpu_skin: &mut crate::gpu::GpuSkin) {
     let (_, _, iw, ih) = c::ICON;
     let (_, _, aw, ah) = c::AVATAR;
     let (_, _, arrow_d) = c::LB_ARROW;
-    let border = c::DROP_BORDER * K;
-    let radius = c::DROP_RADIUS * K;
+    let border = c::DROP_BORDER * k;
+    let radius = c::DROP_RADIUS * k;
     for (key, pm) in [
         (name::DROP_LB, art::dropdown(px(w), px(h), c::LB_HEAD_COLOUR, border, radius)),
         (name::DROP_GROUP, art::dropdown(px(gw), px(gh), c::GROUP_COLOUR, border, radius)),
         (name::DROP_SORT, art::dropdown(px(sw), px(sh), c::SORT_COLOUR, border, radius)),
         (name::CHEVRON, art::chevron(px(cw), px(ch))),
         (name::RANKED, art::ranked(px(rw), px(rh), c::RANKED_COLOUR)),
-        (name::NORECORDS, art::norecords_box(px(nw), px(nh), c::LB_EMPTY_BORDER * K)),
+        (name::NORECORDS, art::norecords_box(px(nw), px(nh), c::LB_EMPTY_BORDER * k)),
         (name::TROPHY, art::trophy(px(tw), px(th))),
         (name::PIANO, art::piano(px(iw), px(ih))),
         (name::AVATAR, art::avatar(px(aw), px(ah))),
         // Text-style shadow offset: 1 px at 1080p for an 18 pt icon.
-        (name::NEW_SCORE, art::new_score_arrow(px(arrow_d + 2.0 * c::LB_ARROW_MARGIN), c::LB_ARROW_MARGIN * K, 1.0)),
+        (name::NEW_SCORE, art::new_score_arrow(px(arrow_d + 2.0 * c::LB_ARROW_MARGIN), c::LB_ARROW_MARGIN * k, scale)),
     ] {
         if let Some(pm) = pm {
             gpu_skin.add_dynamic(key, pm);

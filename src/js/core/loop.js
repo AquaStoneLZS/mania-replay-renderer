@@ -129,10 +129,10 @@ async function loadLazerScene() {
     // The replay player's overlays (message, mods) need the replay.
     const osrPath = s.sessionKind === 'replay' ? s.osrPath : null;
     const spec = unwrap(await invoke('lazer_play_scene', {
-      chartPath, stack: s.lazerSkinStack, osrPath, cached: cachedContentKeys(),
+      chartPath, stack: s.lazerSkinStack, osrPath, autoRate: s.rate, cached: cachedContentKeys(),
     }));
     if (generation !== lazerSceneGeneration || preview !== session) return;
-    if (osrPath && spec.select?.chrome && Number.isInteger(s.lazerClockStart)) {
+    if (spec.select?.chrome && Number.isInteger(s.lazerClockStart)) {
       spec.select.chrome.toolbar.clock_start = s.lazerClockStart;
     }
     session.setLazerScene(JSON.stringify(spec));
@@ -302,9 +302,6 @@ function imageTable(images) {
 
 // `scoreMode`：新打开回放传回放本身的模式；换肤重建缺省继承当前模式。
 export function createReplayPreview(data, introActions = [], scoreMode = store.get().scoreMode || 'v1') {
-  // Random replays are refused: the shuffled columns are not reproduced,
-  // so the judgements would be wrong.
-  if (data.random) throw new Error(window.I18N.t('error.random'));
   const { names, bytes } = imageTable(data.images);
   // Reserve the deferred skin slots before loadSkinElement receives the bytes.
   const next = new wasmMod.WasmPreview(
@@ -1070,7 +1067,7 @@ function loadApplause(skinNames) {
 }
 
 async function loadOpeningCues(s) {
-  const cues = JSON.parse(preview.openingCues(s.sessionKind === 'replay'))
+  const cues = JSON.parse(preview.openingCues(true))
     .filter(({ timeMs }) => timeMs + 10000 * s.rate > s.nowMs);
   const load = (name) => loadSkinSound(name, s.skinStack);
   const numbered = cues.some(({ fallbackCount }) => fallbackCount) && await load('count3s');
@@ -1155,7 +1152,7 @@ async function startPlayback() {
     // 游玩段与结算段都放歌（结算段续播）；歌已放完则只走墙钟。
     if (s.audioReady) {
       if (sceneOf(s.nowMs, s.durationMs, s.playStartMs) === 'select') {
-        if (s.sessionKind === 'replay') startAudition(s);
+        startAudition(s);
       } else {
         startGameplaySource(s.nowMs, s.rate);
       }

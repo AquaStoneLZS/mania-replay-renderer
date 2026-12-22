@@ -1,7 +1,8 @@
-//! Native replay input and the video clock used by video export (CLI and GUI).
+//! Native play input and the video clock used by video export (CLI and GUI).
 
 pub mod encoder;
 pub mod job;
+pub mod queue;
 pub mod soundtrack;
 
 use std::{collections::HashMap, fs, path::{Path, PathBuf}};
@@ -17,7 +18,16 @@ use crate::{
     session::{RenderSession, SceneFrame},
 };
 
-pub struct LocalReplay {
+/// What an export plays.
+pub enum Source {
+    /// A replay, and its beatmap when the caller already matched it.
+    Replay { osr: PathBuf, chart: Option<PathBuf> },
+    /// The beatmap's Auto play (decision D12) at a playback rate. `date_text`:
+    /// the play date the preview shows; `None` = now.
+    Auto { chart: PathBuf, rate: f32, date_text: Option<String> },
+}
+
+pub struct LocalPlay {
     pub session: RenderSession,
     pub resources: BeatmapResources,
     pub applause: Option<PathBuf>,
@@ -30,63 +40,57 @@ pub struct LocalReplay {
 /// Load the same matched map, skin assets and scene metadata as the preview.
 /// `skin_dirs` is the skin stack top-down (may be empty); the built-in
 /// default skin is always the bottom layer.
-pub fn open_replay(
-    replay_path: &Path,
+pub fn open(
+    source: &Source,
     osu_root: Option<&Path>,
-    chart_path: Option<&Path>,
     skin_dirs: &[PathBuf],
     score_mode: &str,
     profile: &crate::songselect_data::Profile,
     font: &crate::fonts::Choice,
-) -> Result<LocalReplay, String> {
+) -> Result<LocalPlay, String> {
     if let Some(dir) = skin_dirs.iter().find(|dir| !dir.is_dir()) {
         return Err(format!("skin directory not found: {}", dir.display()));
     }
-    let osr_bytes = fs::read(replay_path).map_err(|e| format!("read replay: {e}"))?;
-    let replay = Replay::parse(&osr_bytes).map_err(|e| format!("parse replay: {e}"))?;
-    if replay.is_random() {
-        return Err("Random (RD) replays are not supported: the shuffled columns are not reproduced".to_string());
-    }
+    let replay = match source {
+        Source::Replay { osr, .. } => {
+            let bytes = fs::read(osr).map_err(|e| format!("read replay: {e}"))?;
+            let replay = Replay::parse(&bytes).map_err(|e| format!("parse replay: {e}"))?;
+            Some((bytes, replay))
+        }
+        Source::Auto { .. } => None,
+    };
     let entries = osu_root.map(|root| osu_db::or_no_stable(osu_db::read_file(root))).unwrap_or_default();
-    let entry = osu_db::find(&entries, &replay.beatmap_md5);
-    // A chart from lazer's file store resolves its sidecar files through its
-    // set; any other chart through its folder (decision D14).
-    let in_lazer_store = |path: &Path| {
-        crate::lazer::install::data_dir().is_some_and(|dir| path.starts_with(dir.join("files")))
+    let (chart_path, lazer_files) = match (source, &replay) {
+        (Source::Replay { chart: Some(chart), .. } | Source::Auto { chart, .. }, _) => (chart.clone(), None),
+        (_, Some((_, replay))) => match (osu_db::find(&entries, &replay.beatmap_md5), osu_root) {
+            (Some(entry), Some(root)) => (root.join("Songs").join(&entry.folder_name).join(&entry.filename), None),
+            _ => {
+                let found = crate::lazer::library::lookup(&replay.beatmap_md5)?
+                    .ok_or("replay beatmap not found in osu!.db or the lazer library")?;
+                (found.chart, Some(found.files))
+            }
+        },
+        (_, None) => unreachable!("only a replay looks its beatmap up"),
     };
-    let (chart_path, lazer_files) = match (chart_path, entry, osu_root) {
-        (Some(path), _, _) if in_lazer_store(path) => {
-            let found = crate::lazer::library::lookup(&replay.beatmap_md5)?
-                .ok_or("replay beatmap not found in the lazer library")?;
-            (path.to_path_buf(), Some(found.files))
-        }
-        (Some(path), _, _) => (path.to_path_buf(), None),
-        (None, Some(entry), Some(root)) => {
-            (root.join("Songs").join(&entry.folder_name).join(&entry.filename), None)
-        }
-        (None, _, _) => {
-            let found = crate::lazer::library::lookup(&replay.beatmap_md5)?
-                .ok_or("replay beatmap not found in osu!.db or the lazer library")?;
-            (found.chart, Some(found.files))
-        }
-    };
-    let files = lazer_files.unwrap_or_else(|| {
-        SetFiles::Folder(chart_path.parent().unwrap_or(Path::new(".")).to_path_buf())
-    });
     let chart_bytes = fs::read(&chart_path).map_err(|e| format!("read matched beatmap: {e}"))?;
     let chart_md5: String = Md5::digest(&chart_bytes).iter().map(|byte| format!("{byte:02x}")).collect();
-    if !chart_md5.eq_ignore_ascii_case(&replay.beatmap_md5) {
+    if replay.as_ref().is_some_and(|(_, replay)| !chart_md5.eq_ignore_ascii_case(&replay.beatmap_md5)) {
         return Err(format!(
             "beatmap contents do not match the replay: {}", chart_path.display()
         ));
     }
+    let files = match lazer_files {
+        Some(files) => files,
+        None => chart_files(&chart_path, &chart_md5)?,
+    };
     let chart_text = std::str::from_utf8(&chart_bytes)
         .map_err(|e| format!("beatmap is not UTF-8: {e}"))?
         .trim_start_matches('\u{feff}');
     let chart = Beatmap::parse(chart_text).map_err(|e| e.to_string())?;
-    if chart.mode != 3 || replay.mode != 3 {
+    if chart.mode != 3 || replay.as_ref().is_some_and(|(_, replay)| replay.mode != 3) {
         return Err("export requires an osu!mania replay and beatmap".into());
     }
+    crate::judge::check_keys(chart.circle_size.round() as usize)?;
     let resources = beatmap_resources::collect(chart_text, &files);
     let mut skins = crate::skin::SkinStack::new(skin_dirs);
     if let Some(root) = osu_root {
@@ -108,35 +112,47 @@ pub fn open_replay(
             Err(e) => eprintln!("warning: background unreadable: {e}"),
         }
     }
-    let date_text = crate::format_osr_date_unix(
-        (replay.timestamp_ticks - 621_355_968_000_000_000) / 10_000,
-    );
-    // A lazer chart lists its own set, exactly as the preview does.
-    let set_entries = crate::lazer_set_entries(&files);
-    let (ss_entries, ss_folder) = if set_entries.is_empty() {
-        (&entries[..], entry.map(|e| e.folder_name.as_str()).filter(|s| !s.is_empty()))
-    } else {
-        (&set_entries[..], Some(crate::LAZER_SET_FOLDER))
+    let date_text = match &replay {
+        Some((_, replay)) => crate::format_osr_date_unix(
+            (replay.timestamp_ticks - 621_355_968_000_000_000) / 10_000,
+        ),
+        None => match source {
+            Source::Auto { date_text: Some(text), .. } => text.clone(),
+            _ => crate::auto_date_text(),
+        },
+    };
+    // The song select lists the same set as the preview's.
+    let (ss_entries, ss_folder) = match &replay {
+        Some(_) => crate::replay_set(&entries, &chart_md5, &files),
+        None => crate::auto_set(&entries, &chart_md5, &chart_path, &files),
+    };
+    let rate = match (source, &replay) {
+        (Source::Auto { rate, .. }, _) => *rate,
+        (_, replay) => replay.as_ref().map_or(1.0, |(_, replay)| replay.rate()),
     };
     let songselect = crate::songselect_data::build(
-        ss_entries,
-        ss_folder,
-        &replay.beatmap_md5,
+        &ss_entries,
+        ss_folder.as_deref(),
+        &chart_md5,
         &chart,
         &chart_path,
         &files,
         osu_root.unwrap_or(Path::new(".")),
-        &replay.player_name,
+        // Autoplay has no player: the user panel shows only the settings' name.
+        replay.as_ref().map_or("", |(_, replay)| &replay.player_name),
         profile,
         &osu_root
             .and_then(|root| crate::scores_db::read_file(root).ok())
-            .and_then(|all| crate::scores_db::find(&all, &replay.beatmap_md5).map(<[_]>::to_vec))
+            .and_then(|all| crate::scores_db::find(&all, &chart_md5).map(<[_]>::to_vec))
             .unwrap_or_default(),
-        Some(&replay),
-        replay.rate(),
+        replay.as_ref().map(|(_, replay)| replay),
+        rate,
     );
     images.extend(songselect.images);
-    let mut session = RenderSession::from_replay(&osr_bytes, chart_text, images, &date_text)?;
+    let mut session = match &replay {
+        Some((bytes, _)) => RenderSession::from_replay(bytes, chart_text, images, &date_text)?,
+        None => RenderSession::from_auto(chart_text, images, rate, &date_text)?,
+    };
     session.set_songselect(&songselect.payload.to_string())?;
     session.set_score_mode(score_mode)?;
     if !session.missing().is_empty() {
@@ -148,7 +164,16 @@ pub fn open_replay(
     let applause = skins
         .find_file(&["applause.wav", "applause.mp3", "applause.ogg"])
         .map(|(_, path)| path);
-    Ok(LocalReplay { session, resources, applause, skins, chart_path })
+    Ok(LocalPlay { session, resources, applause, skins, chart_path })
+}
+
+/// Where a chart's sidecar files are: a chart in lazer's file store resolves
+/// them through its set, any other chart through its folder (decision D14).
+pub(crate) fn chart_files(chart_path: &Path, chart_md5: &str) -> Result<SetFiles, String> {
+    if crate::lazer::install::data_dir().is_some_and(|dir| chart_path.starts_with(dir.join("files"))) {
+        return Ok(crate::lazer::library::lookup(chart_md5)?.ok_or("beatmap not found in the lazer library")?.files);
+    }
+    Ok(SetFiles::Folder(chart_path.parent().unwrap_or(Path::new(".")).to_path_buf()))
 }
 
 #[cfg(test)]
@@ -157,8 +182,8 @@ const SELECT_MS: f64 = crate::gpu::songselect_draw::c::CONFIRM_MS as f64;
 const RESULTS_MS: f64 = results_draw::c::SEGMENT_MS as f64;
 const APPLAUSE_MS: f64 = results_draw::c::COVER_HOLD_UNTIL_MS as f64;
 
-/// Output video settings (GUI export dialog / CLI flags): 1080p renders
-/// natively, 720p is the same 1080p frames scaled down by FFmpeg.
+/// Output video settings (GUI export dialog / CLI flags): 1080p, 1440p and
+/// 2160p render natively, 720p is the 1080p frames scaled down by FFmpeg.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VideoSettings {
     pub height: u32,
@@ -175,8 +200,8 @@ impl Default for VideoSettings {
 
 impl VideoSettings {
     pub fn new(height: u32, fps: u32, bitrate_mbps: u32) -> Result<Self, String> {
-        if height != 1080 && height != 720 {
-            return Err(format!("resolution must be 1080p or 720p, got {height}p"));
+        if ![720, 1080, 1440, 2160].contains(&height) {
+            return Err(format!("resolution must be 2160p, 1440p, 1080p or 720p, got {height}p"));
         }
         if !(1..=240).contains(&fps) {
             return Err(format!("frame rate must be 1–240 fps, got {fps}"));
@@ -190,6 +215,11 @@ impl VideoSettings {
     /// Output frame size (16:9).
     pub fn size(&self) -> (u32, u32) {
         (self.height * 16 / 9, self.height)
+    }
+
+    /// The scale the frames render at ([`crate::gpu::render_scale`]).
+    pub fn render_scale(&self) -> f32 {
+        self.height.max(1080) as f32 / 1080.0
     }
 }
 

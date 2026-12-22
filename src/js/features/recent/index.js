@@ -776,9 +776,8 @@ function showToast(entry) {
     toast.setAttribute('role', 'button');
     toast.title = t('recent.toastOpen');
   }
-  // Stack above the export card when both are up (same corner).
-  const exportCard = $('export-toast');
-  const lift = exportCard && !exportCard.hidden ? exportCard.offsetHeight + 8 : 0;
+  // Stack above the export cards when both are up (same corner).
+  const lift = Math.max(0, $('export-cards').offsetHeight - 12);
   toast.style.setProperty('--recent-toast-lift', `${lift}px`);
   if (toast.hidden) playSound('UI/notification-default');
   toast.hidden = false;

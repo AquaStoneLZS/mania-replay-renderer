@@ -90,6 +90,12 @@ pub struct GpuSkin {
     /// trailing slot that failed to decode (placeholder bytes)
     /// has no uploads entry, so the derived number would reuse it.
     next_slot: u32,
+    /// [`crate::gpu::render_scale`] when built: the size dynamic textures
+    /// rasterised on the CPU are made for.
+    render_scale: f32,
+    /// Slots whose image covers only part of its upload (a virtual size
+    /// times the scale is not whole): the covered uv fraction.
+    content_uv: HashMap<u32, [f32; 2]>,
 }
 
 impl GpuSkin {
@@ -152,11 +158,8 @@ impl GpuSkin {
             let meta = self::meta_from_pixmap(kind, &name, pixmap, &mut next_slot, &mut uploads);
             textures.insert(kind.clone(), meta);
         }
-        if !textures.get(&ElementKind::WarningArrow).is_some_and(|m| m.decoded) {
-            let arrow = meta_from_pixmap_kindless(warning_arrow_pixmap(), &mut next_slot, &mut uploads);
-            textures.insert(ElementKind::WarningArrow, arrow);
-        }
-        GpuSkin {
+        let stand_in = !textures.get(&ElementKind::WarningArrow).is_some_and(|m| m.decoded);
+        let mut built = GpuSkin {
             layout: skin.layout.clone(),
             results_wide: skin.results_wide,
             results_score_overlap: skin.results_score_overlap,
@@ -165,7 +168,55 @@ impl GpuSkin {
             uploads,
             dynamic: HashMap::new(),
             next_slot,
+            render_scale: crate::gpu::render_scale(),
+            content_uv: HashMap::new(),
+        };
+        if stand_in {
+            let arrow = built.add_sized(warning_arrow_pixmap(built.render_scale), WARNING_ARROW_SIZE);
+            built.textures.insert(ElementKind::WarningArrow, arrow);
         }
+        built
+    }
+
+    pub fn render_scale(&self) -> f32 {
+        self.render_scale
+    }
+
+    /// The part of `slot`'s upload its image covers; sprites and quads'
+    /// 0..1 uv span it.
+    pub fn content_uv(&self, slot: u32) -> [f32; 2] {
+        self.content_uv.get(&slot).copied().unwrap_or([1.0; 2])
+    }
+
+    /// Register a raster made for the render scale: `pm` covers `size ×
+    /// scale` pixels (rounded up) and sprites size it as `size`.
+    pub fn add_dynamic_sized(&mut self, name: &str, pm: tiny_skia::Pixmap, size: (u32, u32)) {
+        let meta = self.add_sized(pm, size);
+        self.dynamic.insert(name.to_string(), meta);
+    }
+
+    /// [`Self::add_dynamic_sized`] from premultiplied RGBA bytes of
+    /// [`crate::text::raster_size`] pixels a side.
+    pub fn add_raster(&mut self, name: &str, size: (u32, u32), rgba: Vec<u8>) {
+        let raster = |v| crate::text::raster_size(v, self.render_scale);
+        if let Some(pm) = tiny_skia::IntSize::from_wh(raster(size.0), raster(size.1))
+            .and_then(|pixels| tiny_skia::Pixmap::from_vec(rgba, pixels))
+        {
+            self.add_dynamic_sized(name, pm, size);
+        }
+    }
+
+    fn add_sized(&mut self, pm: tiny_skia::Pixmap, (w, h): (u32, u32)) -> GpuTextureMeta {
+        let covered = [
+            w as f32 * self.render_scale / pm.width() as f32,
+            h as f32 * self.render_scale / pm.height() as f32,
+        ];
+        let mut meta = meta_from_pixmap_kindless(pm, &mut self.next_slot, &mut self.uploads);
+        (meta.w, meta.h, meta.aspect) = (w, h, h as f32 / w as f32);
+        if covered != [1.0; 2] {
+            self.content_uv.insert(meta.slot, covered);
+        }
+        meta
     }
 
     /// 注册会话级动态纹理（场景 BG / 栅格化文本）：分配下一槽位并入上传
@@ -229,11 +280,14 @@ impl GpuSkin {
     }
 }
 
+const WARNING_ARROW_SIZE: (u32, u32) = (36, 28);
+
 /// Neutral artwork for skins without a warning arrow.
-fn warning_arrow_pixmap() -> tiny_skia::Pixmap {
+fn warning_arrow_pixmap(scale: f32) -> tiny_skia::Pixmap {
     use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
-    let mut pm = Pixmap::new(36, 28).expect("warning arrow pixmap");
+    let [w, h] = [WARNING_ARROW_SIZE.0, WARNING_ARROW_SIZE.1].map(|v| crate::text::raster_size(v, scale));
+    let mut pm = Pixmap::new(w, h).expect("warning arrow pixmap");
     let mut path = PathBuilder::new();
     path.move_to(2.0, 8.0);
     path.line_to(7.0, 2.0);
@@ -244,7 +298,7 @@ fn warning_arrow_pixmap() -> tiny_skia::Pixmap {
     path.close();
     let mut paint = Paint::default();
     paint.set_color_rgba8(255, 255, 255, 220);
-    pm.fill_path(&path.finish().expect("warning arrow path"), &paint, FillRule::Winding, Transform::identity(), None);
+    pm.fill_path(&path.finish().expect("warning arrow path"), &paint, FillRule::Winding, Transform::from_scale(scale, scale), None);
     pm
 }
 

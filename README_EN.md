@@ -7,12 +7,13 @@ An offline replay renderer for osu!mania, built entirely by AI: drop in a `.osr`
 
 ## Features
 - **Replays from both clients**: reads osu!stable and osu!lazer replays and finds the beatmap by MD5 in your local stable and lazer libraries, or in imported beatmap packs.
-- **Re-judged and re-scored**: judges by stable or lazer rules (ScoreV1 / ScoreV2 / lazer), with DT, NC, HT, DC, HR, EZ, Mirror and more.
+- **Re-judged and re-scored**: judges by stable or lazer rules (ScoreV1 / ScoreV2 / lazer), with DT, NC, HT, DC, HR, EZ, Mirror, Random and more.
 - **stable render mode**: per-element skin fallback chain, multi-frame animations and lighting, SV changes, HUD, song-select intro and results screen.
 - **lazer render mode**: draws song select, loading, gameplay and results by osu!lazer's rules, using the assets of your local lazer install (experimental).
 - **Your own skins**: use skin folders or `.osk` files directly; stack several skins; missing elements are filled in by a built-in default skin, so rendering never fails on any key count.
 - **What you preview is what you export**: preview and export share the same rendering code.
-- **Hardware-encoded export**: NVENC / AMF / QSV, 1080p / 720p, up to 240 fps.
+- **Hardware-encoded export**: NVENC / AMF / QSV, 4K / 1440p / 1080p / 720p, up to 240 fps.
+- **Export queue**: keep adding exports while one runs; they finish one by one. A beatmap without a replay can be exported as an Auto play.
 - **Recent replays**: the start page lists your local stable and lazer mania replays, grouped by beatmap, with filters and search.
 
 ## Quick start
@@ -44,8 +45,8 @@ Keyboard shortcuts (all suspended while a text field has focus):
 3. **lazer render mode is unavailable**: osu!lazer must be installed. Without it the app falls back to the stable mode and tells you.
 4. **No hardware encoder**: the app falls back to the encoder built into Windows; exporting still works.
 5. **Judgement and scores**: judgement and scoring follow public documentation and have been checked against a large number of real replays. Most replays match the in-game results exactly; in roughly one ScoreV1 replay in five a few judgements land one tier off, with a small effect on score and max combo. If that matters to you, pick another replay or switch the scoring mode in the replay panel to compare. Documented residuals are in [docs/dev/pitfalls](docs/dev/pitfalls/README.md) (Chinese).
-6. **Not supported yet**: Random (RD) replays (you get a notice); Auto previews opened from a bare `.osu` cannot be exported; storyboards and background videos.
-7. **Report problems** in an issue: Windows version, GPU, osu! version (stable / lazer), render mode and steps to reproduce. Replays, beatmaps and skins are personal data — please do not commit them to the repository. Read the [contributing guide](CONTRIBUTING.md) before opening a pull request.
+6. **Not supported yet**: storyboards and background videos; Random (RD) replays without a random seed, and stable RD replays that also use Mirror (you get a notice).
+7. **Report problems** in an issue: Windows version, GPU, osu! version (stable / lazer), render mode and steps to reproduce, plus the text from “Copy diagnostics” on the Advanced settings page (check it first: file names may contain player names). Replays, beatmaps and skins are personal data — please do not commit them to the repository. Read the [contributing guide](CONTRIBUTING.md) before opening a pull request.
 
 ## Settings
 Start with the defaults and adjust to taste. Every setting is described in the [user guide (Chinese)](docs/release/使用说明.txt).
@@ -57,13 +58,13 @@ The command-line tools `export-replay` and `render-frame` are not part of the re
 export-replay "<replay.osr>" "<skin folder>" "<output.mp4>" --osu "<osu! install folder>"
 ```
 
-By default the beatmap is located by MD5 in `osu!.db`, then in your local osu!lazer; `--chart` points at a beatmap directly. Common options:
+Pass an `.osu` beatmap as the first argument to export its Auto play (`--rate` sets the speed). By default a replay's beatmap is located by MD5 in `osu!.db`, then in your local osu!lazer; `--chart` points at a beatmap directly. Common options:
 
 | Option | Effect |
 |---|---|
 | `--render-mode stable\|lazer` | Render mode, default `stable` |
 | `--score-mode v1\|v2\|lazer` | Scoring rules, default `v1` |
-| `--resolution 1080p\|720p`, `--fps`, `--bitrate` | Output format, default 1080p60, H.264 12 Mbps |
+| `--resolution 2160p\|1440p\|1080p\|720p`, `--fps`, `--bitrate` | Output format, default 1080p60, H.264 12 Mbps |
 | `--full-power` | Full-power mode: NV12 conversion on the GPU, less transfer |
 | `--score-meter`, `--score-meter-size`, `--progress-bar` | Hit-error bar and progress bar styles |
 | `--stage center`, `--stage-pan` | Stage position: centered, then panned |
@@ -74,6 +75,7 @@ Run `export-replay --help` for the full list. Progress is printed in the termina
 
 ## Privacy
 - The app runs locally and has no networking code: replays, beatmaps and skins are never uploaded, and no usage statistics are collected.
+- Logs are kept in the `logs` folder of the app's data folder (the newest 5 only) and are never uploaded either.
 - The app opens osu!stable's `osu!.db` and `Data/r` and osu!lazer's `client.realm` and resource files in read-only mode.
 - In stable mode, the app extracts skin packs to osu!stable's `Skins` folder. The app stores skins imported in lazer mode and all imported fonts in its own data folder.
 

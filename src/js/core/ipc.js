@@ -68,7 +68,9 @@ const KNOWN_ERRORS = [
   [/^not an osu! folder: (.+)$/, (m) => ['error.notOsuDir', { path: m[1] }]],
   [/^the beatmap is not an osu!mania chart$/, () => ['error.notMania']],
   [/^no usable H\.264 encoder/, () => ['error.noEncoder']],
-  [/^Random \(RD\) replays are not supported/, () => ['error.random']],
+  [/^already in the export queue: (.+)$/, (m) => ['error.outputQueued', { path: m[1] }]],
+  [/^unsupported key count: (\d+)K/, (m) => ['error.tooManyKeys', { keys: m[1] }]],
+  [/^Random \(RD\) replay cannot be restored/, () => ['error.random']],
   [/^(.*osu!\.db): .*\(os error 2\)$/, (m) => ['error.osuDbMissing', { path: m[1] }]],
 ];
 

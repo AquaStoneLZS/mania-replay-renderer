@@ -36,7 +36,7 @@ use osr_reply_loader::judge::{
     auto_key_events, decode_osr_key_events, note_data, ManiaJudge, Processor, WindowMode,
 };
 use osr_reply_loader::export;
-use osr_reply_loader::gpu::offscreen::{HEIGHT, OffscreenRenderer, WIDTH};
+use osr_reply_loader::gpu::{offscreen::OffscreenRenderer, RenderScaleGuard};
 use osr_reply_loader::osr::Replay;
 use osr_reply_loader::osu::Beatmap;
 use osr_reply_loader::render::{
@@ -238,11 +238,16 @@ fn main() -> ExitCode {
             eprintln!("GPU capture requires positive dimensions and one replay frame");
             return ExitCode::from(2);
         }
+        // 1440p and 2160p render natively, as the export does; any other
+        // size is a resize of the 1080p frame.
+        let native = matches!((width, height), (2560, 1440) | (3840, 2160));
+        let scale = if native { height as f32 / 1080.0 } else { 1.0 };
         let result = (|| {
+            let _scale = RenderScaleGuard::set(scale);
             let osu_root = osr_reply_loader::shell::osu_path::auto_detect();
-            let mut replay = export::open_replay(
-                Path::new(path), osu_root.as_deref().map(Path::new), Some(Path::new(chart_path)),
-                &skin_dirs, score_mode, &Default::default(), &font,
+            let source = export::Source::Replay { osr: path.into(), chart: Some(chart_path.into()) };
+            let mut replay = export::open(
+                &source, osu_root.as_deref().map(Path::new), &skin_dirs, score_mode, &Default::default(), &font,
             )?;
             let session = &mut replay.session;
             // Song-select beat pulse: the audition starts at PreviewTime (the
@@ -255,7 +260,9 @@ fn main() -> ExitCode {
             if render_mode == osr_reply_loader::session::RenderMode::Lazer {
                 let spec = osr_reply_loader::lazer::play::scene_spec(&replay.chart_path, lazer_stack.as_deref(), None, Some(Path::new(path)))?;
                 session.set_lazer_scene(spec)?;
-                session.set_lazer_hud_canvas(width, height);
+                if !native {
+                    session.set_lazer_hud_canvas(width, height);
+                }
             }
             if let Some(path) = intro_actions_path {
                 let bytes = std::fs::read(path).map_err(|e| format!("read selection actions: {e}"))?;
@@ -281,12 +288,13 @@ fn main() -> ExitCode {
                 SceneFrame::Play(now_ms)
             };
             session.prepare_gpu(scene);
-            let mut gpu = OffscreenRenderer::new()?;
+            let mut gpu = OffscreenRenderer::with_scale(scale)?;
             let mut pixels = Vec::new();
             gpu.submit(session.gpu_frame()?)?;
             gpu.write_oldest(&mut pixels)?;
-            let image = image::RgbaImage::from_raw(WIDTH, HEIGHT, pixels).ok_or("GPU frame size mismatch")?;
-            let image = if (width, height) == (WIDTH, HEIGHT) {
+            let (frame_w, frame_h) = gpu.size();
+            let image = image::RgbaImage::from_raw(frame_w, frame_h, pixels).ok_or("GPU frame size mismatch")?;
+            let image = if (width, height) == (frame_w, frame_h) {
                 image
             } else {
                 image::imageops::resize(&image, width, height, image::imageops::FilterType::Triangle)
@@ -380,8 +388,12 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        if mods.mirror() {
-            notes.mirror();
+        match r.column_order(notes.keys) {
+            Ok(order) => notes.reorder_columns(&order),
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::from(1);
+            }
         }
         let key_events = decode_osr_key_events(&r);
         // update() takes chart-RELATIVE time (0 = first note); now_ms is
@@ -486,9 +498,9 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    // 画面与判定同一份谱面：Mirror 回放在这里同样翻列。
-    if replay.as_ref().is_some_and(|r| osr_reply_loader::mods::ReplayMods(r.mods).mirror()) {
-        notes.mirror();
+    // 画面与判定同一份谱面：Mirror / Random 回放在这里同样换列。
+    if let Some(order) = replay.as_ref().and_then(|r| r.column_order(notes.keys).ok()) {
+        notes.reorder_columns(&order);
     }
     // State sets need the renderer's horizon, so they are collected here
     // (the replay branch above only built the judge processor).

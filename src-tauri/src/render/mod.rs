@@ -218,6 +218,9 @@ pub struct StageRenderer {
     /// version 是重建的派生物不是独立失效源——新失效维度必须进
     /// ensure_static_layer 的 key（version 只负责 GPU 重传判定）。
     static_layer_version: u32,
+    /// The GPU path's static layer is this times the canvas
+    /// ([`crate::gpu::render_scale`] when built); the CPU path draws 1:1.
+    render_scale: f32,
     /// Resident LN-body scratch, reused across holds and frames
     /// (grow-only, cleared before each use).
     scratch: Option<Pixmap>,
@@ -463,6 +466,7 @@ impl StageRenderer {
                 stage_pan_x: 0.0,
             },
             static_layer_version: 0,
+            render_scale: crate::gpu::render_scale(),
             scratch: None,
         }
     }
@@ -479,7 +483,7 @@ impl StageRenderer {
     /// texture instead of blitting. Read-only access to the same cache:
     /// [`Self::cached_static_layer`].
     pub fn static_layer_rgba(&mut self, p: &FrameParams) -> &[u8] {
-        self.ensure_static_layer(p);
+        self.ensure_static_layer(p, self.render_scale);
         self.static_layer
             .as_ref()
             .map(|l| l.data())
@@ -489,23 +493,24 @@ impl StageRenderer {
     /// 静态层统一失效判定 + 惰性重建：键 = canvas 尺寸 + BG 亮度
     /// + stage 布局/平移（[`StaticLayerKey`]）；任何重建递增版本号供 GPU
     /// 侧重传判定。
-    fn ensure_static_layer(&mut self, p: &FrameParams) {
+    fn ensure_static_layer(&mut self, p: &FrameParams, scale: f32) {
         debug_assert!(p.stage_pan_x.is_finite(), "static-layer pan key must be finite");
         let brightness = normalize_bg_brightness(f64::from(p.bg_brightness));
+        let [w, h] = [p.canvas_w, p.canvas_h].map(|v| (v as f32 * scale).round() as u32);
         let key = StaticLayerKey {
-            w: p.canvas_w,
-            h: p.canvas_h,
+            w,
+            h,
             bg_brightness: brightness,
             stage_centered: p.stage_centered,
             stage_pan_x: p.stage_pan_x,
         };
         let stale = self.static_layer.as_ref().map_or(true, |l| {
-            l.width() != p.canvas_w
-                || l.height() != p.canvas_h
+            l.width() != w
+                || l.height() != h
                 || self.static_layer_key != key
         });
         if stale {
-            self.static_layer = Some(self.build_static_layer(p, brightness));
+            self.static_layer = Some(self.build_static_layer(p, (w, h), scale, brightness));
             self.static_layer_key = key;
             self.static_layer_version = self.static_layer_version.wrapping_add(1);
         }
@@ -600,8 +605,14 @@ impl StageRenderer {
     /// The never-varying stage furniture, rastered once into its own layer:
     /// canvas background, per-column floor (opaque black base + `Colour{n}`)
     /// and separator lines, stage side pieces, judgement hint.
-    fn build_static_layer(&self, p: &FrameParams, brightness: f32) -> Pixmap {
-        let mut pm = Pixmap::new(p.canvas_w, p.canvas_h).expect("static layer allocation");
+    fn build_static_layer(
+        &self,
+        p: &FrameParams,
+        (canvas_w, canvas_h): (u32, u32),
+        render_scale: f32,
+        brightness: f32,
+    ) -> Pixmap {
+        let mut pm = Pixmap::new(canvas_w, canvas_h).expect("static layer allocation");
         // BG 底绘（hub 域 L0）：cover-fit 铺满 + 亮度 alpha（stable 玩家
         // "背景暗化"滑条语义：黑底上 alpha 合成 ≈ 亮度乘法）；无 BG 走
         // 纯色填充。轨道列底（不透明黑/Colour{n}）盖住台内——台外透出与
@@ -611,14 +622,14 @@ impl StageRenderer {
                 pm.fill(Color::from_rgba8(0, 0, 0, 255));
                 let bw = bg.width() as f32;
                 let bh = bg.height() as f32;
-                let cover = (p.canvas_w as f32 / bw).max(p.canvas_h as f32 / bh);
+                let cover = (canvas_w as f32 / bw).max(canvas_h as f32 / bh);
                 let w = bw * cover;
                 let h = bh * cover;
                 let mut paint = PixmapPaint::default();
                 paint.opacity = brightness;
                 paint.quality = FilterQuality::Bilinear;
-                let dx = ((p.canvas_w as f32 - w) / 2.0).round();
-                let dy = ((p.canvas_h as f32 - h) / 2.0).round();
+                let dx = ((canvas_w as f32 - w) / 2.0).round();
+                let dy = ((canvas_h as f32 - h) / 2.0).round();
                 pm.draw_pixmap(
                     0,
                     0,
@@ -631,10 +642,10 @@ impl StageRenderer {
             None => pm.fill(Color::from_rgba8(10, 10, 12, 255)),
         }
 
-        let scale = p.canvas_h as f32 / PLAYFIELD_H;
+        let scale = canvas_h as f32 / PLAYFIELD_H;
         // The playfield (640 units wide) is centred horizontally in the
         // canvas — stable puts the whole playfield mid-screen.
-        let origin_x = (p.canvas_w as f32 - PLAYFIELD_W * scale) / 2.0;
+        let origin_x = (canvas_w as f32 - PLAYFIELD_W * scale) / 2.0;
         let widths = self.layout.widths();
         let spacings = self.layout.spacings();
         let total_w: f32 = widths.iter().sum::<f32>()
@@ -645,8 +656,8 @@ impl StageRenderer {
         let stage_x = stage_origin_x(
             p.stage_centered,
             p.stage_pan_x,
-            p.canvas_w,
-            p.canvas_h,
+            canvas_w,
+            canvas_h,
             total_w,
             self.layout.column_start as f32,
         );
@@ -670,7 +681,7 @@ impl StageRenderer {
                     origin_x + x_units * scale,
                     0.0,
                     *w as f32 * scale,
-                    p.canvas_h as f32,
+                    canvas_h as f32,
                 )
                 .unwrap();
                 pm.fill_rect(rect, &black_floor, Transform::identity(), None);
@@ -699,7 +710,7 @@ impl StageRenderer {
                     shader: tiny_skia::Shader::SolidColor(Color::from_rgba8(lc[0], lc[1], lc[2], lc[3])),
                     ..Paint::default()
                 };
-                let px_w = (line_w * scale).max(1.0);
+                let px_w = (line_w * scale).max(render_scale);
                 let mut edges: Vec<f32> = Vec::with_capacity(self.keys + 1);
                 let mut ex = stage_x;
                 for (i, w) in widths.iter().enumerate() {
@@ -715,7 +726,7 @@ impl StageRenderer {
                         origin_x + e * scale - px_w / 2.0,
                         0.0,
                         px_w,
-                        p.canvas_h as f32,
+                        canvas_h as f32,
                     )
                     .unwrap();
                     pm.fill_rect(rect, &line, Transform::identity(), None);
@@ -740,14 +751,14 @@ impl StageRenderer {
                 let w = src.width() as f32 * scale / div * (PLAYFIELD_H / 768.0);
                 // Right edge flush with the stage's left edge — stable shows
                 // no gap between the side art and the columns.
-                draw_texture_scaled(&mut pm, t, stage_px_x - w, 0.0, w, p.canvas_h as f32);
+                draw_texture_scaled(&mut pm, t, stage_px_x - w, 0.0, w, canvas_h as f32);
             }
         }
         if let Some(t) = self.texture(&ElementKind::StageRight) {
             if let Some(src) = &t.pixmap {
                 let div = if t.is2x { 2.0 } else { 1.0 };
                 let w = src.width() as f32 * scale / div * (PLAYFIELD_H / 768.0);
-                draw_texture_scaled(&mut pm, t, stage_px_x + stage_px_w, 0.0, w, p.canvas_h as f32);
+                draw_texture_scaled(&mut pm, t, stage_px_x + stage_px_w, 0.0, w, canvas_h as f32);
             }
         }
         // Judgement line (stage hint): stage-wide, aspect preserved,
@@ -787,7 +798,7 @@ impl StageRenderer {
         // Static stage layer (background + columns + lines + side pieces +
         // hint): rebuilt only when its KEY changes (see ensure_static_layer),
         // blitted per frame.
-        self.ensure_static_layer(p);
+        self.ensure_static_layer(p, 1.0);
         if let Some(layer) = self.static_layer.as_ref() {
             // The static layer is fully opaque and canvas-sized: a plain
             // byte copy equals the identity-translate source-over blit

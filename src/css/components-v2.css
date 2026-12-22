@@ -1156,7 +1156,7 @@ input[type="range"].dock-slider:disabled {
 .export-number:focus-visible,
 .export-btn:focus-visible,
 .export-x:focus-visible,
-.export-toast:focus-visible {
+.export-toast-text:focus-visible {
   outline: 2px solid var(--osu-accent);
   outline-offset: 2px;
 }
@@ -1204,19 +1204,35 @@ input[type="range"].dock-slider:disabled {
   background: var(--osu-accent-dim);
 }
 
-.export-toast {
+.export-cards {
   position: absolute;
-  right: 12px;
-  bottom: calc(var(--dock-h, 64px) + 12px);
-  width: 300px;
-  max-width: calc(100vw - 24px);
+  right: 0;
+  bottom: var(--dock-h, 64px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   box-sizing: border-box;
+  max-width: 100vw;
+  max-height: 60vh;
+  padding: 12px;
+  overflow: hidden auto;
+  pointer-events: none; /* the gaps let clicks through to the stage */
+  z-index: 31;
+}
+.export-cards:empty {
+  display: none;
+}
+.export-toast {
+  flex: none;
+  width: 300px;
+  max-width: 100%;
+  box-sizing: border-box;
+  pointer-events: auto;
   overflow: hidden;
   background: var(--osu-bg);
   border-left: 3px solid transparent;
   border-radius: 8px;
   box-shadow: var(--shadow-pop);
-  z-index: 31;
   user-select: none;
 }
 .export-toast[hidden] {

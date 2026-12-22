@@ -132,11 +132,6 @@ impl ReplayMods {
         }
     }
 
-    /// Mirror：谱面列左右翻转（判定与画面同源，见 `NoteData::mirror`）。
-    pub fn mirror(self) -> bool {
-        self.has(MIRROR)
-    }
-
     /// 显示用缩写（界面 mod 标签）：按 [`STABLE_ENUM`] 顺序，只取单个 mod，
     /// NC 吞掉 DT、PF 吞掉 SD（stable 图标同规则）。
     pub fn acronyms(self) -> Vec<&'static str> {

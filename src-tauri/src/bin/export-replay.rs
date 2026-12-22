@@ -9,7 +9,7 @@ use std::{
 
 use osr_reply_loader::{
     export::{
-        Progress, VideoSettings,
+        Progress, Source, VideoSettings,
         job::{self, ExportJob, StageLayout},
     },
     gpu::score_meter::Mode,
@@ -19,14 +19,14 @@ use osr_reply_loader::{
     shell::osu_path,
 };
 
-const USAGE: &str = "usage: export-replay <replay.osr> <skin_dirs> <out.mp4> \
-    [--osu <directory>] [--chart <map.osu>] [--ffmpeg <path>] \
+const USAGE: &str = "usage: export-replay <replay.osr|map.osu> <skin_dirs> <out.mp4> \
+    [--osu <directory>] [--chart <map.osu>] [--rate <0.5..2>] [--ffmpeg <path>] \
     [--render-mode stable|lazer] [--score-mode v1|v2|lazer] [--keep-music-edges] [--bg-brightness <0..1>] \
     [--score-meter error|colour|off] [--score-meter-size <0.5..5>] \
     [--progress-bar pie|topright|bottomright|bottom] [--no-scoreboard] \
     [--intro-actions <json file>] [--skip follow|off|<seconds after play starts>] \
     [--stage skin|center] [--stage-pan <osu_units>] \
-    [--resolution 1080p|720p] [--fps <1..240>] [--bitrate <Mbps 1..200>] [--full-power] \
+    [--resolution 2160p|1440p|1080p|720p] [--fps <1..240>] [--bitrate <Mbps 1..200>] [--full-power] \
     [--font <family>] [--font-dir <imported fonts folder>]";
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
@@ -47,13 +47,15 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> {
-    let replay = args.next().map(PathBuf::from).ok_or(USAGE)?;
+    // A chart instead of a replay exports its Auto play.
+    let input = args.next().map(PathBuf::from).ok_or(USAGE)?;
     // Skin stack top-down, `;`-separated; empty = the built-in default only.
     let skins: Vec<PathBuf> = args.next().ok_or(USAGE)?.to_string_lossy()
         .split(';').filter(|dir| !dir.is_empty()).map(PathBuf::from).collect();
     let output = args.next().map(PathBuf::from).ok_or(USAGE)?;
     let mut osu = None;
     let mut chart = None;
+    let mut rate = None;
     let mut ffmpeg = None;
     let mut render_mode = RenderMode::Stable;
     let mut score_mode = "v1".to_string();
@@ -75,6 +77,11 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
         match arg.to_str() {
             Some("--osu") => osu = Some(PathBuf::from(args.next().ok_or("--osu needs a directory")?)),
             Some("--chart") => chart = Some(PathBuf::from(args.next().ok_or("--chart needs a path")?)),
+            Some("--rate") => {
+                rate = Some(args.next().and_then(|a| a.to_str()?.parse::<f32>().ok())
+                    .filter(|v| (0.5..=2.0).contains(v))
+                    .ok_or("--rate needs a number between 0.5 and 2")?);
+            }
             Some("--ffmpeg") => ffmpeg = Some(PathBuf::from(args.next().ok_or("--ffmpeg needs a path")?)),
             Some("--font") => font.family = Some(args.next().and_then(|a| a.into_string().ok()).ok_or("--font needs a family name")?),
             Some("--font-dir") => font.dir = Some(PathBuf::from(args.next().ok_or("--font-dir needs a directory")?)),
@@ -138,9 +145,11 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
             }
             Some("--resolution") => {
                 height = match args.next().and_then(|a| a.into_string().ok()).as_deref() {
+                    Some("2160p") => 2160,
+                    Some("1440p") => 1440,
                     Some("1080p") => 1080,
                     Some("720p") => 720,
-                    _ => return Err("--resolution needs 1080p|720p".into()),
+                    _ => return Err("--resolution needs 2160p|1440p|1080p|720p".into()),
                 };
             }
             Some("--fps") => {
@@ -159,14 +168,24 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
         .map(|centered| StageLayout { follow_skin: !centered, pan_x: stage_pan_x });
     let mut video = VideoSettings::new(height, fps, bitrate)?;
     video.full_power = full_power;
+    let source = if input.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("osu")) {
+        if chart.is_some() {
+            return Err("--chart goes with a replay".into());
+        }
+        Source::Auto { chart: input, rate: rate.unwrap_or(1.0), date_text: None }
+    } else {
+        if rate.is_some() {
+            return Err("--rate goes with a chart; a replay plays at its own rate".into());
+        }
+        Source::Replay { osr: input, chart }
+    };
     configure_cancel()?;
     let clock = Instant::now();
     let export = ExportJob {
-        replay,
+        source,
         skin_dirs: skins,
         output,
         osu_root: osu.or_else(|| osu_path::auto_detect().map(PathBuf::from)),
-        chart,
         ffmpeg,
         render_mode,
         lazer_stack: None,

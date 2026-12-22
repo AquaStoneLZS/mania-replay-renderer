@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::{
-    gpu::offscreen::{HEIGHT, OffscreenRenderer, WIDTH},
+    gpu::offscreen::OffscreenRenderer,
     gpu::pipeline::GpuFrame,
     session::RenderSession,
 };
@@ -97,19 +97,20 @@ pub fn encode(
     progress(Progress::Rendering { done: 0, total });
     let encoder = select_encoder(ffmpeg, video_settings)?;
     eprintln!("H.264 encoder: {}", encoder.name);
-    let mut gpu = OffscreenRenderer::for_export(video_settings.full_power)?;
+    let mut gpu = OffscreenRenderer::for_export(video_settings.full_power, video_settings.render_scale())?;
     eprintln!("Video pipe: {}", gpu.pixel_format());
     let mut command = ffmpeg_command(ffmpeg);
     command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-n"]);
     command.args(["-f", "rawvideo", "-pixel_format", gpu.pixel_format(), "-video_size"]);
-    command.arg(format!("{WIDTH}x{HEIGHT}"));
+    let (width, height) = gpu.size();
+    command.arg(format!("{width}x{height}"));
     command.args(["-framerate", &timeline.fps().to_string(), "-i", "pipe:0"]);
     command.args(["-f", "f32le", "-ar", &audio_sample_rate.to_string(), "-ac", "2", "-i"]);
     command.arg(audio_pcm);
     command.args(["-map", "0:v:0", "-map", "1:a:0"]);
     let (out_w, out_h) = video_settings.size();
-    if (out_w, out_h) != (WIDTH, HEIGHT) {
-        // Frames always render at 1080p; smaller outputs are scaled here.
+    if (out_w, out_h) != (width, height) {
+        // Outputs below 1080p are scaled from 1080p frames here.
         command.args(["-vf", &format!("scale={out_w}:{out_h}:flags=lanczos")]);
     }
     encoder.use_in(&mut command, video_settings);

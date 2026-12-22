@@ -345,17 +345,54 @@ impl Replay {
         self.rate_mod().map_or(1.0, |m| m.speed as f32)
     }
 
-    /// Random (RD): the legacy mask bit, or "RD" in lazer's score info.
-    /// Not supported — the shuffled columns are not reproduced, so the
-    /// judgements would be wrong.
-    pub fn is_random(&self) -> bool {
-        if self.mods & crate::mods::bits::RANDOM != 0 {
-            return true;
+    /// The column each chart column was played in (Mirror, Random). lazer's
+    /// score info replaces the legacy mask, and its mods apply in list order
+    /// (lazer source osu.Game/Beatmaps/WorkingBeatmap.cs). Fails for more
+    /// keys than a replay's mask holds, and for a Random replay whose order
+    /// cannot be known: judging either would be wrong.
+    pub fn column_order(&self, keys: usize) -> Result<Vec<usize>, String> {
+        use crate::{columns, mods::bits::{MIRROR, RANDOM}};
+        const NO_SEED: &str = "Random (RD) replay cannot be restored: it has no random seed";
+        crate::judge::check_keys(keys)?;
+        let random = self.mods & RANDOM != 0;
+        let mirror = |order: &mut Vec<usize>| order.iter_mut().for_each(|column| *column = keys - 1 - *column);
+        let mut order: Vec<usize> = (0..keys).collect();
+        let lazer_mods = self.score_info_json.as_deref()
+            .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+            .and_then(|info| info.get("mods")?.as_array().cloned());
+        if let Some(mods) = lazer_mods {
+            let mut shuffled_once = false;
+            for m in &mods {
+                match m.get("acronym").and_then(|a| a.as_str()) {
+                    Some("MR") => mirror(&mut order),
+                    Some("RD") => {
+                        let seed = m.get("settings").and_then(|s| s.get("seed")).and_then(|v| v.as_i64())
+                            .and_then(|seed| i32::try_from(seed).ok()).ok_or(NO_SEED)?;
+                        let shuffled = columns::lazer_random(seed, keys);
+                        order.iter_mut().for_each(|column| *column = shuffled[*column]);
+                        shuffled_once = true;
+                    }
+                    _ => {}
+                }
+            }
+            if random && !shuffled_once {
+                return Err(NO_SEED.into());
+            }
+            return Ok(order);
         }
-        let Some(json) = self.score_info_json.as_deref() else { return false };
-        serde_json::from_str::<serde_json::Value>(json).ok()
-            .and_then(|info| info.get("mods")?.as_array().cloned())
-            .is_some_and(|mods| mods.iter().any(|m| m.get("acronym") == Some(&"RD".into())))
+        match (random, self.mods & MIRROR != 0) {
+            (false, false) => {}
+            (false, true) => mirror(&mut order),
+            (true, false) => {
+                // Only stable writes the seed into the marker frame. A replay
+                // with score info is lazer's, and its seed was in the mods.
+                let seed = self.mania_rng_seed().filter(|_| self.score_info_json.is_none()).ok_or(NO_SEED)?;
+                order = columns::stable_random(seed, keys);
+            }
+            // No known replay has both, so which one stable applies first is unknown.
+            (true, true) => return Err("Random (RD) replay cannot be restored: it also has Mirror".into()),
+        }
+        Ok(order)
     }
 
     /// The scoring system the replay was played under, as the preview's
@@ -589,13 +626,41 @@ mod tests {
     }
 
     #[test]
-    fn random_is_detected_from_mask_or_lazer_mods() {
+    fn column_order_follows_mirror_and_random() {
         use crate::mods::bits::{MIRROR, RANDOM};
-        assert!(blank(RANDOM, None).is_random());
-        assert!(!blank(MIRROR, None).is_random());
-        assert!(blank(0, Some(r#"{"mods":[{"acronym":"RD","settings":{"seed":7}}]}"#)).is_random());
-        assert!(!blank(0, Some(r#"{"mods":[{"acronym":"MR"}]}"#)).is_random());
-        assert!(!blank(0, Some("not json")).is_random());
+        let order = |mods: u32, json: Option<&str>| blank(mods, json).column_order(4);
+        assert_eq!(order(0, None).unwrap(), [0, 1, 2, 3]);
+        assert_eq!(order(MIRROR, None).unwrap(), [3, 2, 1, 0]);
+        // Stable: the seed rides in the trailing marker frame.
+        let mut stable = blank(RANDOM, None);
+        assert!(stable.column_order(4).is_err(), "no seed frame");
+        stable.frames.push(Frame { delta_ms: -12345, x: 0.0, y: 0.0, buttons: 2799575 });
+        assert_eq!(stable.column_order(4).unwrap(), [2, 0, 1, 3]);
+        stable.mods |= MIRROR;
+        assert!(stable.column_order(4).is_err(), "unknown order of the two mods");
+        // Lazer: score info replaces the mask; mods apply in list order.
+        // Seed 7 sends columns 0..4 to 3, 0, 2, 1.
+        let rd = r#"{"acronym":"RD","settings":{"seed":7}}"#;
+        let json = |mods: &str| format!(r#"{{"mods":[{mods}]}}"#);
+        assert_eq!(order(RANDOM, Some(&json(rd))).unwrap(), [3, 0, 2, 1]);
+        assert_eq!(order(0, Some(&json(&format!(r#"{rd},{{"acronym":"MR"}}"#)))).unwrap(), [0, 3, 1, 2]);
+        assert_eq!(order(0, Some(&json(&format!(r#"{{"acronym":"MR"}},{rd}"#)))).unwrap(), [1, 2, 0, 3]);
+        assert_eq!(order(MIRROR, Some(&json(""))).unwrap(), [0, 1, 2, 3]);
+        // A stable score exported by lazer keeps RD but not its seed.
+        assert!(order(RANDOM, Some(r#"{"mods":[{"acronym":"RD"},{"acronym":"CL"}]}"#)).is_err());
+        assert_eq!(order(MIRROR, Some("not json")).unwrap(), [3, 2, 1, 0]);
+        // The mask has Random but the score info lost its mod list: lazer's
+        // marker frame is no stable seed.
+        for info in ["{}", "not json", r#"{"mods":[]}"#, r#"{"mods":null}"#] {
+            let mut lazer = blank(RANDOM, Some(info));
+            lazer.frames.push(Frame { delta_ms: -12345, x: 0.0, y: 0.0, buttons: 0 });
+            assert!(lazer.column_order(4).is_err(), "{info}");
+        }
+        // Presses are a 16-bit mask.
+        assert_eq!(blank(0, None).column_order(16).unwrap().len(), 16);
+        for keys in [17, 1_000_000, usize::MAX] {
+            assert!(blank(0, None).column_order(keys).is_err());
+        }
     }
 
     #[test]

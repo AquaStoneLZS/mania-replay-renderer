@@ -18,9 +18,10 @@ pub(crate) struct Mods {
 impl Mods {
     /// Lazer source: osu.Game/Scoring/Legacy/LegacyReplaySoloScoreInfo.cs,
     /// osu.Game/Utils/ModUtils.cs and osu.Game/Rulesets/Mods/ModRateAdjust.cs.
-    pub(crate) fn from_replay(replay: Option<&Replay>) -> Self {
+    /// `auto_rate`: the rate of an Auto play, which has no replay.
+    pub(crate) fn from_replay(replay: Option<&Replay>, auto_rate: f64) -> Self {
         let bits = ReplayMods(replay.map_or(0, |replay| replay.mods));
-        let rate = replay.and_then(Replay::rate_mod).map_or(1.0, |m| m.speed);
+        let rate = replay.map_or(auto_rate, |replay| replay.rate_mod().map_or(1.0, |m| m.speed));
         let info = replay.and_then(|replay| replay.score_info_json.as_deref())
             .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok());
         let Some(mods) = info.as_ref().and_then(|info| info["mods"].as_array()) else {

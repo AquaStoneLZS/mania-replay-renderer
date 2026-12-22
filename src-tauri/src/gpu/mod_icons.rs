@@ -53,36 +53,39 @@ fn badge_name(acronym: &str) -> String {
     format!("__mod_badge_{acronym}")
 }
 
-/// 把行里需要的缩写徽章栅格化进动态纹理表（1080p 像素尺寸）。
+/// 把行里需要的缩写徽章栅格化进动态纹理表（1080p 尺寸，按 render scale
+/// 放大栅格化）。
 pub fn add_badges(gpu_skin: &mut GpuSkin, font: &crate::text::SceneFont, slots: &[ModIconSlot]) {
     const K: f32 = 1080.0 / 768.0;
     for slot in slots {
         let ModIconSlot::Badge(name) = slot else { continue };
         let acronym = name.trim_start_matches("__mod_badge_");
-        let Some((tw, th, rgba)) = font.rasterize_line(acronym, 22.0 * K, true) else { continue };
+        let scale = gpu_skin.render_scale();
+        let raster = |v: u32| crate::text::raster_size(v, scale);
+        let Some((tw, th, rgba)) = font.rasterize_line(acronym, 22.0 * K, true, scale) else { continue };
         let (pad_x, pad_y) = ((10.0 * K).round() as u32, (6.0 * K).round() as u32);
         let (w, h) = (tw + 2 * pad_x, th + 2 * pad_y);
-        let Some(mut pm) = tiny_skia::Pixmap::new(w, h) else { continue };
-        let radius = 6.0 * K;
-        if let Some(path) = rounded_rect(w as f32, h as f32, radius) {
+        let Some(mut pm) = tiny_skia::Pixmap::new(raster(w), raster(h)) else { continue };
+        let radius = 6.0 * K * scale;
+        if let Some(path) = rounded_rect(w as f32 * scale, h as f32 * scale, radius) {
             let mut paint = tiny_skia::Paint::default();
             paint.set_color_rgba8(24, 24, 28, 220);
             paint.anti_alias = true;
             pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
         }
-        if let Some(text) = tiny_skia::IntSize::from_wh(tw, th)
+        if let Some(text) = tiny_skia::IntSize::from_wh(raster(tw), raster(th))
             .and_then(|size| tiny_skia::Pixmap::from_vec(rgba, size))
         {
             pm.draw_pixmap(
-                pad_x as i32,
-                pad_y as i32,
+                (pad_x as f32 * scale).round() as i32,
+                (pad_y as f32 * scale).round() as i32,
                 text.as_ref(),
                 &tiny_skia::PixmapPaint::default(),
                 tiny_skia::Transform::identity(),
                 None,
             );
         }
-        gpu_skin.add_dynamic(name, pm);
+        gpu_skin.add_dynamic_sized(name, pm, (w, h));
     }
 }
 

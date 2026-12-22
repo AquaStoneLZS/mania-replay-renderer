@@ -14,6 +14,7 @@
 | [JamesNK/Newtonsoft.Json](https://github.com/JamesNK/Newtonsoft.Json) 13.0.3 | lazer 读皮肤布局 json 用的库（MIT）：只核对它把字符串转成类型的行为（`Utilities/ConvertUtils.cs`，`Type.GetType(name, true)`，类型解析不了整份读取失败），不搬代码 |
 | [AuroraBertaOldham/SharpFNT](https://github.com/AuroraBertaOldham/SharpFNT/tree/v2.0.0) 2.0.0 | osu-framework 读 BMFont 用的库（MIT）。`framework::bmfont` 按 `BitmapFont.ReadBinary` 的读法解析：info 与 pages 块逐字段读、common 块须为 15 字节、重复字距对取第一个（lazer 的 Noto 字体 info 块声明长度比实际多 1 字节） |
 | [Humanizr/Humanizer](https://github.com/Humanizr/Humanizer/tree/v3.0.10) 3.0.10 | lazer 源码 `osu.Game/Utils/FormatUtils.cs` 的名次缩写使用此库（MIT）。参照 `MetricNumeralExtensions.cs` 核对正整数名次的舍入和单位，无 Rust 依赖 |
+| [dotnet/runtime](https://github.com/dotnet/runtime) | 带种子的 `System.Random`（`System.Private.CoreLib/src/System/Random.Net5CompatImpl.cs`）：还原 Random 回放的列顺序（`columns.rs`） |
 | [gendx/lzma-rs](https://github.com/gendx/lzma-rs) v0.3 | .osr 帧 blob 的 LZMA 压缩/解压（Rust 依赖） |
 | [RustCrypto/md-5](https://github.com/RustCrypto/hashes) v0.11 | .osu 文件 MD5（回放↔谱面配对；Rust 依赖） |
 | [RustCrypto/sha1](https://github.com/RustCrypto/hashes) v0.11 | 仅测试依赖（MIT OR Apache-2.0）：算 git blob SHA-1，核对读出的 lazer 资源与 osu-resources 仓库逐字节一致 |
