@@ -110,7 +110,7 @@ export async function lazerSceneReady() {
   } while (awaited !== sceneReady);
 }
 
-// lazer 渲染模式的游玩画面（PLAN D14）：会话建好、切到 lazer 或 lazer 皮肤栈
+// lazer 渲染模式的游玩画面（决策 D14）：会话建好、切到 lazer 或 lazer 皮肤栈
 // 变化时，向后端取场景（皮肤查找结果 + 本机 lazer 设置）交给预览；未设场景的
 // 会话在 lazer 模式下仍画 stable 游玩画面。
 let lazerSceneGeneration = 0;
@@ -207,7 +207,7 @@ export function applyBgBrightness() {
   scheduleSettingsRender();
 }
 
-// 渲染模式（PLAN D14，高级页下拉框）：推给当前会话，下一帧起生效。
+// 渲染模式（决策 D14，高级页下拉框）：推给当前会话，下一帧起生效。
 export function applyRenderMode() {
   const s = store.get();
   preview?.setRenderMode(s.renderMode);
@@ -559,7 +559,7 @@ function syncCanvases(s) {
   gpuCanvas.hidden = !s.open || s.pipeline !== 'gpu';
 }
 
-// --- GPU pipeline (PLAN D11) -------------------------------------------------
+// --- GPU pipeline (decision D11) -------------------------------------------------
 
 // Probe once: wgpu prefers WebGPU but its detection is the source of truth
 // at attach time — this cheap JS probe only gates the G switch (and names
@@ -1719,7 +1719,7 @@ export default {
       if (editIntro('click', x, y)) gpuCanvas.focus();
     });
     pipelineBtn.addEventListener('click', () => {
-      pipelineBtn.blur(); // keep Space = play/pause (docs/dev/frontend-redesign-spec.md §14)
+      pipelineBtn.blur(); // keep Space = play/pause (docs/dev/frontend.md §14)
       void togglePipeline();
     });
   },

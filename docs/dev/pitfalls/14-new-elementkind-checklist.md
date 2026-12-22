@@ -1,6 +1,18 @@
-# §14 新增 ElementKind 的七处同步点
+# §14 新增一种皮肤元素要同步的七处
 
-**机制**：ElementKind 新增变体时，`skin/mod.rs` 的枚举定义只是第一步——另有六处必须同步，漏一处即静默降级或行为漂移。`family_of`/`fallback_color`/`timing_for` 三处是逐变体显式臂（无 `_ =>`），**漏改这三处 = 编译期直接报错**；其余仍是运行时的，编译器帮不上。
-**同步点清单**：1 枚举定义（skin/mod.rs）；2 `family_of`（家族归属，skin/mod.rs，显式臂）；3 `fallback_color`（降级色，render/mod.rs，显式臂）；4 `timing_for`（动画节奏，skin/anim.rs，显式臂）；5 `load_with` 的 resolve 调用表（不 resolve = 元素永远不存在）；6 绘制点（CPU render 或 GPU drawlist，至少一侧）；7 分批 family 装配（家族归属决定货运时机，已含在 2）。测试辅助 `skin::all_kinds()`（cfg(test)）记得补样本，否则对拍测试覆盖不到新变体；另在 `tools/default-skin/generate.py` 给内置默认皮肤画上这张图并重跑脚本，否则 `tests/skin_stack.rs` 的内置皮肤全覆盖测试会失败。
-**漏一处的症状**：漏 5 → 元素既不进 found 也不进 missing（缺失提示漏报）；漏 6 → 解析成功但永不绘制（画面缺件无报错）；漏 all_kinds → 新变体无对拍护栏，下一次显式臂手滑不报警。
-**教训**：新增变体后先跑 `cargo test`（三处显式臂编译错会点名）+ grep `all_kinds` 补清单；对拍测试全绿再动绘制点。
+**机制**：给 `ElementKind` 加一个变体，`skin/mod.rs` 里的枚举定义只是第一步，另有六处要同步，漏一处就静默降级。其中三处是逐变体的显式匹配、没有 `_ =>` 通配，漏改会在编译期报错；其余是运行时的，编译器帮不上。
+
+**清单**：
+1. 枚举定义（`skin/mod.rs`）；
+2. `family_of`——分批归属（`skin/mod.rs`，显式匹配）；
+3. `fallback_color`——降级色（`render/mod.rs`，显式匹配）；
+4. `timing_for`——动画节奏（`skin/anim.rs`，显式匹配）；
+5. `load_with` 里的解析调用表——不解析，这个元素就永远不存在；
+6. 绘制点——CPU 渲染或 GPU 绘制列表，至少一侧；
+7. 测试辅助 `skin::all_kinds()`（`cfg(test)`）——不补样本，对拍测试就覆盖不到新变体。
+
+另外要在 `tools/default-skin/generate.py` 里给内置默认皮肤画上这张图并重跑脚本，否则 `tests/skin_stack.rs` 的内置皮肤全覆盖测试会失败。
+
+**漏了会怎样**：漏 5，元素既不进"找到"也不进"缺失"，提示漏报；漏 6，解析成功但永不绘制，画面缺件却没有报错；漏 7，新变体没有对拍护栏，下次显式匹配漏改时不会报警。
+
+**做法**：加完变体先跑 `cargo test`（三处显式匹配的编译错会点名），再 grep `all_kinds` 补清单，对拍全绿之后才动绘制点。

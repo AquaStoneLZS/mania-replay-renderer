@@ -1,4 +1,4 @@
-/* Player-style full-bleed layout (docs/dev/frontend-redesign-spec.md §3):
+/* Player-style full-bleed layout (docs/dev/frontend.md §3):
    the stage owns the window, everything else floats above it. */
 
 html,
@@ -75,7 +75,7 @@ body {
    dialog 40 — the end card dims the stage but the controls stay
    reachable, like a video player's end screen. */
 
-/* --- floating widgets (docs/dev/frontend-redesign-spec.md §3) ----------- */
+/* --- floating widgets (docs/dev/frontend.md §3) ----------- */
 
 /* Every widget is hidden until features/chrome adds .is-shown (its hot zone,
    Shift+Tab, a pin or keyboard focus). Hidden = slid out + faded + inert to

@@ -1,8 +1,8 @@
-/* Design tokens — osu!lazer colour system (docs/dev/frontend-redesign-spec.md §2).
+/* Design tokens — osu!lazer colour system (docs/dev/frontend.md §2).
    Accent shades follow the lazer pink family; hover/pressed are darker
    steps of the same hue. */
 
-/* Inter (docs/dev/frontend-redesign-spec.md §2): packaged locally so the CSP stays default-src 'self'.
+/* Inter (docs/dev/frontend.md §2): packaged locally so the CSP stays default-src 'self'.
    One VARIABLE-weight woff2 (latin subset, wght axis) covers 400/500/600.
    OFL licensed — see assets/fonts/OFL.txt. Inter ships no CJK; Chinese text
    falls through the font stack to system fonts. */
@@ -39,14 +39,14 @@
   --osu-danger: #e1333f;
   --osu-success: #66cc66;
 
-  /* 结算判定六色（docs/dev/frontend-redesign-spec.md §2）：300 金 / 200 绿 / 50 灰 / 100 蓝；
+  /* 结算判定六色（docs/dev/frontend.md §2）：300 金 / 200 绿 / 50 灰 / 100 蓝；
      300g 彩虹走 CSS 渐变，miss 复用 --osu-danger。 */
   --judge-300: #ffcf4d;
   --judge-200: #6fd66f;
   --judge-100: #55bbff;
   --judge-50: #9e948f;
 
-  /* lazer redesign (docs/dev/frontend-redesign-spec.md §2): the remaining Pink
+  /* lazer redesign (docs/dev/frontend.md §2): the remaining Pink
      scheme layers, floating-panel fill and secondary text. */
   --lz-bg3: #46393f;
   --lz-bg2: #54454c;
@@ -81,7 +81,7 @@
 
   /* motion */
   --dur-fast: 150ms;
-  --dur-fade: 200ms; /* auto-hide chrome fade (docs/dev/frontend-redesign-spec.md §15) */
+  --dur-fade: 200ms; /* auto-hide chrome fade (docs/dev/frontend.md §15) */
   --dur-slow: 300ms;
   /* lazer's everyday easing (Easing.OutQuint): fast start, soft landing.
      Enter/leave lengths for panels, dialogs, toasts and lists (motion.css). */
@@ -94,7 +94,7 @@
   --shadow-modal: 0 20px 60px rgba(0, 0, 0, 0.5);
 }
 
-/* Motion opt-out (docs/dev/frontend-redesign-spec.md §17): every transition/animation dies here. */
+/* Motion opt-out (docs/dev/frontend.md §17): every transition/animation dies here. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

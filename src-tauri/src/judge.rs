@@ -338,19 +338,19 @@ impl ManiaJudge {
         }
         // 深早按（超 50 窗）：头参照钉到 tail−1——head_off = LN 长 − 1（谱面轴；
         // 零长 LN 会给出 -1，但该形态在 note_data 已塌缩为单行，不可达）。
-        let num4 = if hr < -w50 {
+        let head_off = if hr < -w50 {
             ln_len_minus_1
         } else {
             hr.abs()
         };
-        let num6 = num4 + rd.abs();
-        let grade = if num4 <= w300g * 1.2 && num6 <= w300g * 2.4 {
+        let total_off = head_off + rd.abs();
+        let grade = if head_off <= w300g * 1.2 && total_off <= w300g * 2.4 {
             0
-        } else if num4 <= w300 * 1.1 && num6 <= w300 * 2.2 {
+        } else if head_off <= w300 * 1.1 && total_off <= w300 * 2.2 {
             1
-        } else if num4 <= w200 && num6 <= w200 * 2.0 {
+        } else if head_off <= w200 && total_off <= w200 * 2.0 {
             2
-        } else if num4 <= w100 && num6 <= w100 * 2.0 {
+        } else if head_off <= w100 && total_off <= w100 * 2.0 {
             3
         } else {
             4

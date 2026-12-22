@@ -20,7 +20,7 @@
 
 本仓库是 **mania回放渲染器**（Mania Replay Renderer，仓库与 exe 名 `mania-replay-renderer`）——osu!mania 的离线回放渲染器：拖入 `.osr` 回放、选择皮肤、点击渲染，直接产出 mp4，定位是"即开即用"的单窗口小工具。
 技术栈：Tauri 2（Rust 后端 + vanilla JS/CSS 前端，构建产物单 EXE）。
-给使用者看的说明在 [README.md](README.md)，已完成的工作在 [CHANGELOG.md](CHANGELOG.md)，已锁定的决策与未完成的计划在 [docs/dev/PLAN.md](docs/dev/PLAN.md)。
+给使用者看的说明在 [README.md](README.md)，各版本的变更说明在 GitHub Releases（下一版的草稿是 [docs/release/发布说明.md](docs/release/发布说明.md)），仓库地图与设计决策在 [docs/dev/architecture.md](docs/dev/architecture.md)，全部文档的索引在 [docs/README.md](docs/README.md)。
 
 ## 2. 项目结构
 
@@ -30,18 +30,22 @@ mania-replay-renderer/
 ├── README.md                  ← 给使用者看的项目说明
 ├── README_EN.md               ← README 的英文版，改 README 时同步
 ├── CONTRIBUTING.md            ← 贡献指南
-├── CHANGELOG.md               ← 更新记录：已完成的工作一段一条（新的在前）
 ├── LICENSE                    ← MIT
 ├── THIRD_PARTY_NOTICES.md     ← 移植来源与随包内容的许可声明（随发布包分发）
 ├── build-all.cmd              ← 构建入口（wasm-pack + cargo），用法见 §4
 ├── package-release.cmd        ← 打包发布 zip
 ├── docs/                      ← 文档，入口 docs/README.md
 │   ├── dev/                   ← 开发文档（不面向使用者）
-│   │   ├── PLAN.md            ← 已锁定的决策与未完成的计划
-│   │   ├── BACKLOG.md         ← **待办唯一入口**：一行一项、完成即删
-│   │   ├── frontend-redesign-spec.md ← 前端界面规格
-│   │   ├── lazer-mode.md       ← lazer 渲染模式的设计约定
-│   │   ├── pitfalls/          ← 坑位：一条一文件、正文≤8行、§编号稳定
+│   │   ├── architecture.md    ← 仓库布局、模块地图、设计决策（D 编号）
+│   │   ├── judging.md         ← 判定与计分：三套规则的窗口、流程与公式
+│   │   ├── rendering.md       ← stable 模式的画面渲染
+│   │   ├── skin.md            ← 皮肤的加载、取图与三层回退
+│   │   ├── lazer-mode.md      ← lazer 渲染模式的设计约定
+│   │   ├── frontend.md        ← 前端界面规格
+│   │   ├── audio.md           ← 解码、变速与导出混音
+│   │   ├── export.md          ← 导出流程与编码器
+│   │   ├── cli.md             ← 四个命令行工具
+│   │   ├── pitfalls/          ← 坑位：一条一文件、§编号稳定
 │   │   └── toolchain.md       ← 环境与工具链
 │   ├── reference/sources.md   ← 来源底账：哪些参考仓库能搬代码、哪些只能看思路
 │   └── release/               ← 随发布包的使用说明与发布说明
@@ -49,8 +53,8 @@ mania-replay-renderer/
 │                                （src/bin/ 是命令行工具，tests/ 是集成测试）
 ├── src/                       ← 前端（vanilla JS/CSS）
 ├── tools/                     ← 构建脚本、内置默认皮肤的生成脚本、依赖许可原文
-├── testdata/                  ← 测试素材区：真实回放/谱面/皮肤副本（个人数据，不入库；README 除外）
-└── temp/                      ← 临时产物与构建输出：用完即删（gitignore，README 除外）
+├── testdata/                  ← 测试素材区：真实回放/谱面/皮肤副本（个人数据，不入库）
+└── temp/                      ← 临时产物与构建输出：用完即删（不入库）
 ```
 
 ## 3. 要求限制
@@ -58,14 +62,14 @@ mania-replay-renderer/
 1. **判定与解析必须对着 MIT 来源移植：**判定窗口/打分引擎抄 prelude（YAVSRG），.osr 抄 rplpa/prelude，皮肤层搬 osu-skin-configurator；每处移植在代码注释注明来源文件路径，便于对账溯源与上游比对。
 2. **stable 行为照抄，不做"改进"：**判定窗口（含 50/miss 晚窗短 1ms、+0.5ms 取整这类怪规则）、皮肤元素级回退链、卷速还原公式都是**行为本身**——它们就是验收标准，不许"修正"成更自然的形式。理由：这些公式是社区对 stable 长期实测反推的结论，改一个符号就与真实成绩对不上。
 3. **许可红线：**只从 MIT 来源搬代码（清单见 `docs/reference/sources.md`）；GPL（danser-go/interlude）与无 license（mania-hub）只作思路参考，**禁止抄码、禁止搬素材**；realm-core（Apache-2.0）只看文件格式、不搬代码；lazer 的 osu-resources 素材（CC-BY-NC）只在运行时从使用者本机的 lazer 安装读取，**不入库、不分发**；引入新依赖前先查许可证并登记进 sources.md。
-4. **改行为必须同步文档：**代码改动同步对应 docs；里程碑验收通过 → 在 `CHANGELOG.md` 记一段（日期、做了什么），同时删掉 BACKLOG 对应项。文档和注释只写现状与原因：不写日期式的状态句、过程流水和提交哈希，也不出现个人 ID、玩家名、本机路径等私人信息。
+4. **改行为必须同步文档：**代码改动同步对应 docs；里程碑验收通过 → 在 [docs/release/发布说明.md](docs/release/发布说明.md) 的「相对上一版的变化」里记一条，发版时贴进 GitHub Release。文档和注释只写现状与原因：不写日期式的状态句、过程流水和提交哈希，也不出现个人 ID、玩家名、本机路径等私人信息。
 5. **每刀都要能断言：**把任务转成可验证的成功标准再动手；**不许对没跑过的东西说"已验证"**——手段与判据见 §6。
 6. **素材纪律：**真实回放/谱面/皮肤一律放 `testdata/`（gitignored，个人数据不入库、不外传）；临时产物放 `temp/` 用完即删。
 7. **不自行提交：**改动留在工作区，由维护者审阅后自己提交；交付时附一条建议的提交信息（简短中文）；不要 push。
 8. **外科手术式修改：**只动任务要求触碰的东西，不顺手"改进"无关代码；发现无关问题报告不擅自修；自己的改动产生的孤儿（无用 import/变量）要清理。检验标准：每行改动都能追溯到任务本身。
 9. **不猜，先说方案：**存在多种合理解读时全部列出，不默默选一个；有更简单的做法就说出来（必要时反驳）；动手前先说清方案，获认可后执行中不临时换方案。
 10. **语言规范：**对话、文档、提交信息用中文；代码标识符与注释用英文；UI 文案走 i18n 资源（zh/EN 双语，zh 为基准）。
-11. **出处标注规范：**文档、提交信息、代码注释中，stable 相关行为依据的出处只允许三种表述：**osu 官方 wiki**、**lazer 源码**（MIT）、**stable 实机录像反推**（含逐帧测量）。不引入其他出处类别或表述变体。lazer 渲染模式（PLAN D14）的行为出处只允许两种：**lazer 源码**（注明源文件路径；基准 tag `2026.1117.0-lazer`）、**lazer 实机录像对照**（基准版本下录制）。
+11. **出处标注规范：**文档、提交信息、代码注释中，stable 相关行为依据的出处只允许三种表述：**osu 官方 wiki**、**lazer 源码**（MIT）、**stable 实机录像反推**（含逐帧测量）。不引入其他出处类别或表述变体。lazer 渲染模式（D14）的行为出处只允许两种：**lazer 源码**（注明源文件路径；基准 tag `2026.1117.0-lazer`）、**lazer 实机录像对照**（基准版本下录制）。
 
 ## 4. 注意事项
 
@@ -84,7 +88,6 @@ mania-replay-renderer/
 ## 5. 对话要求
 
 - 用中文交流。
-- **维护者说「查看待办」**（或"下一步做什么"）⇒ 读 [docs/dev/BACKLOG.md](docs/dev/BACKLOG.md) 并**逐条列出**（一行一项、简短自足），不展开细节、不自行排序（由维护者挑）。
 - **先说方案再动手**：方案获认可后按方案执行，执行中不临时换方案。
 - **"出报告 / 分析 / 评估" = 只读操作**，不修改任何文件。
 - **陈述决策 ≠ 授权开工**：方向认可后，仍等明确指令再执行大动作（移动/删除/覆盖、系统配置变更、对外发布）。

@@ -1,4 +1,4 @@
-// Keyboard shortcuts (docs/dev/frontend-redesign-spec.md §14): Space
+// Keyboard shortcuts (docs/dev/frontend.md §14): Space
 // play/pause, ←/→ ±5s, Shift+←/→ ±1s, G GPU/CPU pipeline, D perf HUD,
 // Esc closes the settings panel, Ctrl+O toggles it, Shift+Tab shows/hides
 // every floating widget (only while no control has focus, so it never

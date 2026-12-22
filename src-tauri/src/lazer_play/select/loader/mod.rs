@@ -1,4 +1,4 @@
-//! lazer's PlayerLoader (PLAN D14): the screen between song select's
+//! lazer's PlayerLoader (decision D14): the screen between song select's
 //! confirmation and gameplay, and the hand-over of the global chrome
 //! (toolbar, footer, legacy back button, logo) on both sides of it.
 //!

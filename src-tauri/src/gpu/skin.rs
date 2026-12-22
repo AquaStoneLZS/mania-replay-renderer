@@ -1,4 +1,4 @@
-//! The GPU pipeline's view of a loaded skin (PLAN D11): the resolved
+//! The GPU pipeline's view of a loaded skin (decision D11): the resolved
 //! layout plus, per element, texture metadata and the premultiplied RGBA
 //! bytes for the upload. Mirrors the private `Texture` table inside
 //! [`crate::render::StageRenderer`] — formulas copied verbatim (the

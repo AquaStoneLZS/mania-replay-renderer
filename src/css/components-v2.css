@@ -568,7 +568,7 @@ input[type="range"].dock-slider:disabled {
   pointer-events: none;
 }
 
-/* --- settings drawer internals (docs/dev/frontend-redesign-spec.md §7) ----------------------------- */
+/* --- settings drawer internals (docs/dev/frontend.md §7) ----------------------------- */
 
 /* Chart info card (谱面 tab): label column + value column. */
 .info-card {
@@ -1014,7 +1014,7 @@ input[type="range"].dock-slider:disabled {
   cursor: default;
 }
 
-/* ⚙ in the dock (docs/dev/frontend-redesign-spec.md §7): open state echoes the drawer it owns. */
+/* ⚙ in the dock (docs/dev/frontend.md §7): open state echoes the drawer it owns. */
 .dock-btn.is-open {
   color: var(--osu-accent);
 }
@@ -1328,7 +1328,7 @@ input[type="range"].dock-slider:disabled {
   background: var(--osu-danger);
 }
 
-/* --- lazer redesign building blocks (docs/dev/frontend-redesign-spec.md §2) --- */
+/* --- lazer redesign building blocks (docs/dev/frontend.md §2) --- */
 
 /* Sheared panel/button: the box skews, its content counter-skews upright. */
 .lz-sheared {

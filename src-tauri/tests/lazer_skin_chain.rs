@@ -1,4 +1,4 @@
-//! lazer-mode skin chains over the user's real skins (PLAN D14): every
+//! lazer-mode skin chains over the user's real skins (decision D14): every
 //! lazer-installed skin and every stable skin folder, against the local
 //! lazer resources. Skipped without a lazer install.
 

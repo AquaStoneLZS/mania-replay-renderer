@@ -50,7 +50,7 @@ pub fn open_replay(
     let entries = osu_root.map(|root| osu_db::or_no_stable(osu_db::read_file(root))).unwrap_or_default();
     let entry = osu_db::find(&entries, &replay.beatmap_md5);
     // A chart from lazer's file store resolves its sidecar files through its
-    // set; any other chart through its folder (PLAN D14).
+    // set; any other chart through its folder (decision D14).
     let in_lazer_store = |path: &Path| {
         crate::lazer::install::data_dir().is_some_and(|dir| path.starts_with(dir.join("files")))
     };

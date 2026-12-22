@@ -1,7 +1,7 @@
-# §10 — GPU/CPU 双实现的 SV 行为必须分别程序化验证
+# §10 GPU 与 CPU 两套实现，每个行为域都要分别验证
 
-> SV 分段滚动改造的渲染验证全走 CPU（render-frame），GPU drawlist 单测又全用无 timing points 的匀速合成谱（新旧实现等价）——双重盲区让 GPU `dist_row` 批量替换**静默未命中**漏进提交。症状指纹（实机）：GPU note 全钉判定线而 **CPU 正常**、小节线正常（barline 块已命中替换、note 块没换——同文件内部分块替换的"部分命中"组合）。
+**盲区**：SV 分段滚动的渲染验证全走 CPU（`render-frame`），GPU 绘制列表的单测又全用没有变速点的匀速合成谱——新旧实现在那种谱上等价。结果是 GPU 一侧的一处批量替换漏改了，却没被发现。症状：GPU 下音符全钉在判定线上而 CPU 正常；小节线也正常（同一个文件里一部分替换命中了、一部分没有）。
 
-1. 同文件分块批量替换（python replace 无 assert）会静默漏改——替换后必须 grep 复核每一处改动点；
-2. 双实现（GPU drawlist / CPU draw）的**每个行为域**都要有各自的回归单测：匀速合成谱测不出 SV 路径（已有 `sv_teleport_red_line_places_notes_correctly`）；
-3. 勿在 src-tauri/ 内遗留 `.git` 垃圾文件——版本戳会降级为 unknown。
+1. 同一个文件分块做批量替换时会静默漏改——替换之后，每一处改动点都要 grep 复核。
+2. 双实现（GPU 绘制列表 / CPU 绘制）的每个行为域都要有自己的回归测试。匀速合成谱测不出 SV 路径（见 `sv_teleport_red_line_places_notes_correctly`）。
+3. 不要在 `src-tauri/` 里留下多余的 `.git`——版本戳会降级成 unknown。

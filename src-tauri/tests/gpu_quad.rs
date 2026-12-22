@@ -1,4 +1,4 @@
-//! lazer quads on the native GPU (PLAN D14): masking, border, circular
+//! lazer quads on the native GPU (decision D14): masking, border, circular
 //! progress, gradients and edge effects rendered offscreen, checked against
 //! values worked out from the osu-framework formulas (`gpu::quad`).
 //!

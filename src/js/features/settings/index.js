@@ -127,7 +127,7 @@ async function initProfile() {
   }
   setProfileHints();
   $('profile-avatar-btn').addEventListener('click', async (event) => {
-    event.currentTarget.blur(); // keep Space = play/pause (docs/dev/frontend-redesign-spec.md §14)
+    event.currentTarget.blur(); // keep Space = play/pause (docs/dev/frontend.md §14)
     try {
       const picked = await pickFile([{ name: 'Images', extensions: ['png', 'jpg', 'jpeg'] }]);
       if (picked) await saveProfile({ profile_avatar: picked });
@@ -195,7 +195,7 @@ async function initFonts() {
   await refreshFonts();
   fontSelect.addEventListener('change', () => chooseFont(fontSelect.value));
   $('scene-font-import').addEventListener('click', async (event) => {
-    event.currentTarget.blur(); // keep Space = play/pause (docs/dev/frontend-redesign-spec.md §14)
+    event.currentTarget.blur(); // keep Space = play/pause (docs/dev/frontend.md §14)
     try {
       const picked = await pickFiles([{ name: 'Fonts', extensions: ['ttf', 'otf', 'ttc'] }]);
       if (!picked || picked.length === 0) return;
@@ -256,7 +256,7 @@ export default {
 
     // Package import: .osz/.osk/.zip → features/import's shared flow.
     importBtn.addEventListener('click', async () => {
-      importBtn.blur(); // keep Space = play/pause (docs/dev/frontend-redesign-spec.md §14)
+      importBtn.blur(); // keep Space = play/pause (docs/dev/frontend.md §14)
       try {
         const picked = await pickFile([{ name: 'osu! packages', extensions: ['osz', 'osk', 'zip'] }]);
         if (!picked) return;
@@ -269,7 +269,7 @@ export default {
     // Manual osu! folder pick (auto-detect covers the common cases; this is
     // the escape hatch).
     dirBtn.addEventListener('click', async () => {
-      dirBtn.blur(); // keep Space = play/pause (docs/dev/frontend-redesign-spec.md §14)
+      dirBtn.blur(); // keep Space = play/pause (docs/dev/frontend.md §14)
       try {
         const picked = await pickDirectory();
         if (!picked) {

@@ -23,7 +23,7 @@
 //!   top level (explosions, hold lights) proxied out to the stage.
 //!
 //! Judgements themselves come from the session's judge (scoring follows
-//! the replay, PLAN D14 ③).
+//! the replay; see `docs/dev/lazer-mode.md` §1).
 
 use std::collections::{HashMap, HashSet};
 

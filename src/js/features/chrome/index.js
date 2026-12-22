@@ -1,4 +1,4 @@
-// Hot-zone chrome (docs/dev/frontend-redesign-spec.md §3; region-gated).
+// Hot-zone chrome (docs/dev/frontend.md §3; region-gated).
 // Three floating widgets, all hidden by default so nothing covers the
 // picture:
 //   dock          — bottom band (BOTTOM_BAND px);
@@ -123,7 +123,7 @@ export default {
   },
   onState(s) {
     // A newly opened session shows its info for a moment
-    // (docs/dev/frontend-redesign-spec.md §4) — timed from the end of the
+    // (docs/dev/frontend.md §4) — timed from the end of the
     // load (the session gate), not from `open` flipping.
     const sessionKey = s.open ? `${s.sessionKind}|${s.osrPath}|${s.chartPath}|${s.title}|${s.version}` : null;
     if (sessionKey !== lastSessionKey) {

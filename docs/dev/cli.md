@@ -1,0 +1,88 @@
+# 命令行工具
+
+> 给开发者和 AI 编码助手看：四个命令行工具的用途和参数。它们不在发布包里，用 `build-all.cmd -Tools` 编出，产物在 `temp/build-latest/`。
+
+## export-replay：导出视频
+
+```
+export-replay <回放.osr> <皮肤目录> <输出.mp4> [选项]
+```
+
+`<皮肤目录>` 是皮肤栈，自上而下用 `;` 分隔。谱面默认按 MD5 在 `osu!.db` 里定位，找不到再查本机 lazer。常用选项：
+
+| 选项 | 作用 |
+|---|---|
+| `--osu <目录>` | osu! 安装目录 |
+| `--chart <谱面.osu>` | 直接指定谱面 |
+| `--ffmpeg <路径>` | 指定 `ffmpeg.exe`，默认在程序同目录的 `tools/ffmpeg/` |
+| `--render-mode stable\|lazer` | 渲染模式，默认 `stable` |
+| `--score-mode v1\|v2\|lazer` | 计分模式，默认 `v1` |
+| `--resolution 1080p\|720p`、`--fps <1..240>`、`--bitrate <1..200>` | 输出规格，默认 1080p60、12 Mbps |
+| `--full-power` | 全力模式 |
+| `--score-meter error\|colour\|off`、`--score-meter-size <0.5..5>` | 判定条 |
+| `--progress-bar pie\|topright\|bottomright\|bottom`、`--no-scoreboard` | 进度条、游玩内排行榜 |
+| `--stage skin\|center`、`--stage-pan <osu 单位>` | 舞台位置：跟随皮肤，或居中后平移 |
+| `--bg-brightness <0..1>` | 游玩背景亮度 |
+| `--skip follow\|off\|<秒>` | 前奏跳过：跟随回放、不跳、游玩开始后第 N 秒点击 |
+| `--intro-actions <json>` | 片头动作 |
+| `--keep-music-edges` | 带上游玩段之后剩余的歌曲 |
+| `--font <字体>`、`--font-dir <目录>` | 场景字体 |
+
+进度打印在终端，Ctrl+C 取消。
+
+## render-frame：渲染单帧
+
+```
+render-frame <谱面.osu> <皮肤目录> <键数> <时刻 ms> <输出.png> [选项]
+```
+
+用和预览、导出相同的代码画一帧，常用来对照像素。主要选项：
+
+| 选项 | 作用 |
+|---|---|
+| `--replay <回放.osr>` | 先判这条回放：命中的音符消失，按住的长条身钉在判定线上 |
+| `--auto` | 用合成的 Auto 按键流代替回放；与 `--replay`、`--scroll-from-replay` 互斥 |
+| `--rate <倍率>` | `--auto` 的倍率；回放的倍率取自它的 mod |
+| `--speed <单位/ms>`、`--scroll-from-replay` | 卷速：直接给，或从回放里的卷速标记还原 |
+| `--width`、`--height` | 输出尺寸，默认 1280 × 720 |
+| `--stage skin`、`--stage-pan <osu 单位>` | 舞台位置 |
+| `--gpu` | 走 GPU 管线 |
+| `--score-mode v1\|v2\|lazer`、`--render-mode stable\|lazer` | 计分模式、渲染模式 |
+| `--bg-brightness <0..1>` | 背景亮度 |
+| `--lazer-skin <id>` | lazer 模式的皮肤栈，`lazer:<guid>` 用 `;` 分隔；不给就用 lazer 的当前皮肤 |
+| `--font <字体>`、`--font-dir <目录>` | 场景字体 |
+| `--intro-actions <json>` | 片头动作 |
+| `--bench <次数>` | 渲染多帧量性能（次数 ≥ 2） |
+
+## replay-check：对账
+
+```
+replay-check [--songs <谱面目录>] [--score-mode v1|v2|lazer] [--hub-max] <回放.osr> ...
+```
+
+对每条 `.osr`：解析，按谱面 MD5 在谱面目录（默认 `testdata/songs`）里自动找到谱面，重判一遍，再和 `.osr` 头里记录的六档计数逐项比。
+
+| 结论 | 含义 |
+|---|---|
+| `PASS` | 六档全部一致 |
+| `PASS*` | 倍率不为 1，且只有 300g / 300 两档不同 |
+| `FAIL` | 其它情况 |
+
+- `--score-mode` 换计分规则；lazer 模式下会先打印分配前的六档 `raw` 和估算调整的尾判数。
+- `--hub-max` 另外按 HUD 的口径算最大连击。
+- `--dump-grades` 打印逐事件的判定序列。
+- `--sweep-od` 把 OD 从 0 扫到 10，看哪个 OD 能复现 stable 记录的结果。
+- `--skip-check <HitPosition>` 核对前奏跳过的落点：拿回放里记录的跳转时刻和渲染器按谱面算出的落点比，要给皮肤的 `HitPosition`。
+- 退出码：0 = 全部 `PASS` / `PASS*`，1 = 有 `FAIL` 或出错，2 = 用法错误。
+
+## skin-check：皮肤报告
+
+```
+skin-check <皮肤目录|builtin|stack> <键数>
+```
+
+加载一个皮肤目录，打印解析出的布局和每个元素找到与否。`builtin` 只查内置默认皮肤；用 `;` 分隔的列表按皮肤栈查，内置默认皮肤垫底，找到的元素标明来自第几层。退出码：0 = 加载成功，1 = 加载出错，2 = 用法错误。
+
+---
+
+[返回文档索引](../README.md)

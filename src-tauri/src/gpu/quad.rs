@@ -1,4 +1,4 @@
-//! Quads for the lazer render mode (PLAN D14): osu-framework's textured
+//! Quads for the lazer render mode (decision D14): osu-framework's textured
 //! quad with its masking (rounded corners, border, edge effects), four
 //! corner colours and the circular-progress shape, drawn by their own
 //! pipeline so the stable sprite path stays untouched.

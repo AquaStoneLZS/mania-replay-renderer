@@ -1,35 +1,35 @@
-# pitfalls/ — 坑位索引
+# 坑位索引
 
-> 一坑一文件，命名 `NN-短标题.md`，正文 ≤8 行（机制/触发/复现/影响）。**§ 编号一经分配永不复用**——源码注释按 §N 引用，改编号会让注释悬空。
+> 一坑一文件，命名 `NN-短标题.md`，正文尽量控制在 8 行以内（机制、触发、处方或现状）。**§ 编号一经分配永不复用**——源码注释按 §N 引用。新坑追加到表尾，并在这里登记。
 
 | § | 文件 | 一句话 |
 |---|---|---|
-| §1 | [01-mania-keymask-in-x.md](01-mania-keymask-in-x.md) | mania 回放键掩码在 x 字段不在 z；rplpa 的通用 KeyPressed 对 mania 无效 |
-| §2 | [02-dt-window-boundary.md](02-dt-window-boundary.md) | DT/HT 下 300g/300 边界**已解决**（整数域链 + LN 和制）；`PASS*` 例外机制保留为防御 |
-| §3 | [03-early-press-assignment.md](03-early-press-assignment.md) | 密集杰克谱极早按压（≈−120ms）的指派边界与 stable 存疑 |
-| §4 | [04-troll-skin-ln-body.md](04-troll-skin-ln-body.md) | 投皮 LN body：NoteBodyStyle 默认平铺非拉伸，尾巴视觉画在超长 body 图顶部 |
-| §5 | [05-tail-flip-and-black-margin.md](05-tail-flip-and-black-margin.md) | stable LN tail 默认**竖直翻转**（v2.5+ 引擎行为，`NoteFlipWhenUpsideDownT` 可关）+ 不透明黑边距皮肤藏黑惯例 |
-| §6 | [06-pooled-scratch-overblit.md](06-pooled-scratch-overblit.md) | 池化 scratch + 巨 tile：越界 slab 随 blit 上屏；渲染性能改造必须附真实谱面双构建逐像素对账 |
-| §7 | [07-frontend-embedded-at-build.md](07-frontend-embedded-at-build.md) | 前端资产编译期嵌入 EXE：只改 src/ 不重建，拿旧 EXE 复验必然"修复没生效" |
-| §8 | [08-wgpu-silent-black.md](08-wgpu-silent-black.md) | wgpu WebGPU 静默黑屏四层叠加（configure/行对齐/WGSL if 语句/group index），全部无报错；排查第一步挂 error handler + 渲染档位二分 |
-| §9 | [09-sv-rewind-direction-misread.md](09-sv-rewind-direction-misread.md) | SV 倒流域方向误判教训：程序化像素读数必须肉眼复核；stable 时钟秒级显示勿当毫秒锚；hitobjects 文件序≠时间序 |
-| §10 | [10-gpu-cpu-dual-impl-verify.md](10-gpu-cpu-dual-impl-verify.md) | GPU/CPU 双实现的每个行为域分别程序化验证（SV 改造 GPU dist_row 静默漏改）；分块批量替换后逐处 grep 复核；勿建 src-tauri/.git 垃圾文件 |
-| §11 | [11-skin-ini-trailing-comments.md](11-skin-ini-trailing-comments.md) | skin.ini 行尾 `//` 注释未剥：逗号列表逐项归零（4K 只剩三轨）/单值落默认/布尔翻转；上游 ini-reader.js 不剥注释，stable 才剥 |
-| §12 | [12-hitposition-clamp.md](12-hitposition-clamp.md) | HitPosition 无钳位：stable 钳 [240,480]（0→线在正中），渲染器 0 直通→速度归零 note 全灭只剩顶边小节线；卷速已与 hit 解耦（480×S/13720） |
-| §13 | [13-ln-release-harmony.md](13-ln-release-harmony.md) | LN 释放判定 = 原式和制（头界/镜像折叠/miss 闸/档梯/赎回线）；对象级候选已落，残留=极少数重叠极值（gems L1=10）+ hub tick 槽列级近似 |
-| §14 | [14-new-elementkind-checklist.md](14-new-elementkind-checklist.md) | 新增 ElementKind 的七处同步点：family_of/fallback_color/timing_for 已显式臂（漏=编译错），resolve 调用表/绘制点/all_kinds 仍运行时漏 |
-| §15 | [15-inference-needs-reconciliation.md](15-inference-needs-reconciliation.md) | 静态推演推论必须过对账：tap-50 死档化被 hehehe 真值 50×21 当场证伪回滚；+100 窗只约束过期路径、早按 50 档真实存在；grep head 截断漏看测试失败的流程坑同案 |
-| §16 | [16-skin-x-screen-space.md](16-skin-x-screen-space.md) | 皮肤 X 值（ColumnStart）住在 stable 屏幕空间（窗宽归一化到 480 高；16:9 → 854），非 640 playfield；直接当 playfield 坐标用 → 轨道右偏约 107 单位（居中模式下恰好与 stable 一致，所以一直没暴露） |
-| §17 | [17-single-shot-update-infinity.md](17-single-shot-update-infinity.md) | `process_entire()` = update(∞)：到期判据若用 `now` 则对账路径退化为恒定档、与逐帧应用分档不同——到期偏移必须用计划值（预览=导出=对账同源） |
-| §18 | [18-scroll-speed-real-time.md](18-scroll-speed-real-time.md) | 卷速是真实时间量、渲染时钟是谱面毫秒：直接相乘 → DT 落速 ×1.5 / HT ×0.75（常速下天然失明）；渲染侧统一 `/ rate` |
-| §19 | [19-gpu-anisotropic-parity.md](19-gpu-anisotropic-parity.md) | 硬件各向异性取样跨显卡存在差异，按精灵计算取样范围可保持同帧一致 |
-| §20 | [20-webgl-surface-unorm.md](20-webgl-surface-unorm.md) | WebGL2 选 wgpu 返回的第一个 sRGB 表面格式会重复编码画面 |
-| §21 | [21-score-mode-follows-replay.md](21-score-mode-follows-replay.md) | 计分模式不得跨回放记住：停在 V2 时 SS 回放显示 99.96%、两个 300g 变 300；打开回放时跟随回放本身（`native_score_mode`） |
-| §22 | [22-packed-skin-page-art.md](22-packed-skin-page-art.md) | 投皮把选曲整页装饰画进 `selection-mode` / `mode-*-small` 大图：按原尺寸画、不裁剪（"取左下角子区"的裁剪推断被实机推翻）；位置用模板匹配定 |
-| §23 | [23-v2-judgement-is-per-frame.md](23-v2-judgement-is-per-frame.md) | stable V2 判定是逐帧轮询（头自动 miss 计数、松键帧判定、预选、miss 闸不缩放）：从 V1 状态机改出的旧链 421 条 V2 回放仅 22 条对上，逐帧引擎 412/420 |
-| §24 | [24-skin-lookup-exact-path.md](24-skin-lookup-exact-path.md) | 皮肤取图按相对路径精确找、不搜子目录；`[Mania]` 自定义路径找不到回退默认名（某投皮 4K 两侧大幅装饰缺失的根因） |
-| §25 | [25-stack-reload-drops-optional.md](25-stack-reload-drops-optional.md) | 皮肤栈按字节表二次解析时，候选清单只取内置层：上层赢下的可选元素（mod 图标、scoreentry 字形）整个丢掉，退成缩写徽章或回退字形 |
+| §1 | [01-mania-keymask-in-x.md](01-mania-keymask-in-x.md) | mania 回放的键掩码在 x 字段，不在 z；rplpa 的通用 `KeyPressed` 对 mania 无效 |
+| §2 | [02-dt-window-boundary.md](02-dt-window-boundary.md) | DT / HT 下 300g 与 300 的判定边界（已解决）；`PASS*` 保留为防御性的结论 |
+| §3 | [03-early-press-assignment.md](03-early-press-assignment.md) | 密集杰克谱里极早按压的指派，与 stable 存疑 |
+| §4 | [04-troll-skin-ln-body.md](04-troll-skin-ln-body.md) | 投皮的长条身：`NoteBodyStyle` 默认平铺不是拉伸，尾巴的视觉画在超高身图的顶部 |
+| §5 | [05-tail-flip-and-black-margin.md](05-tail-flip-and-black-margin.md) | stable 的长条尾默认竖直翻转；黑边距的皮肤靠纯黑的游玩区藏黑 |
+| §6 | [06-pooled-scratch-overblit.md](06-pooled-scratch-overblit.md) | 池化的暂存缓冲加上巨大的贴图格，越界的内容会跟着上屏；渲染层的性能改造要附真实谱面的逐像素对比 |
+| §7 | [07-frontend-embedded-at-build.md](07-frontend-embedded-at-build.md) | 前端资产在编译期嵌进 EXE：只改 `src/` 不重建，拿旧 EXE 复验必然"修复没生效" |
+| §8 | [08-wgpu-silent-black.md](08-wgpu-silent-black.md) | wgpu 的 WebGPU 静默黑屏：四层问题叠加，全部不报错；排查先挂 error handler、开 devtools |
+| §9 | [09-sv-rewind-direction-misread.md](09-sv-rewind-direction-misread.md) | SV 倒流域的方向误判：程序化的像素读数要肉眼复核；stable 的时钟只到秒，不能当毫秒锚 |
+| §10 | [10-gpu-cpu-dual-impl-verify.md](10-gpu-cpu-dual-impl-verify.md) | GPU 与 CPU 两套实现，每个行为域都要分别验证；批量替换后逐处复核 |
+| §11 | [11-skin-ini-trailing-comments.md](11-skin-ini-trailing-comments.md) | skin.ini 行尾的 `//` 注释不剥掉：逗号列表逐项归零、单值落回默认、布尔翻转 |
+| §12 | [12-hitposition-clamp.md](12-hitposition-clamp.md) | HitPosition 要钳在 [240, 480]，否则音符全灭；卷速与它无关 |
+| §13 | [13-ln-release-harmony.md](13-ln-release-harmony.md) | 长条的释放判定：头偏差与尾偏差求和后比档梯；残余来自极少数重叠的极值 |
+| §14 | [14-new-elementkind-checklist.md](14-new-elementkind-checklist.md) | 新增一种皮肤元素要同步的七处：三处是显式匹配（漏了编译报错），四处靠运行时 |
+| §15 | [15-inference-needs-reconciliation.md](15-inference-needs-reconciliation.md) | 推演出来的结论必须先过对账：50 档曾被做成死档，被真实回放证伪后回滚 |
+| §16 | [16-skin-x-screen-space.md](16-skin-x-screen-space.md) | 皮肤的 X 值住在 stable 的屏幕空间里（窗宽归一化到 480 高，16:9 下是 854），不是 640 的游玩区 |
+| §17 | [17-single-shot-update-infinity.md](17-single-shot-update-infinity.md) | `process_entire()` 等于 update(∞)：到期判据不能用 `now`，要用计划值 |
+| §18 | [18-scroll-speed-real-time.md](18-scroll-speed-real-time.md) | 卷速是真实时间的量、渲染时钟是谱面毫秒：渲染侧统一除以 rate |
+| §19 | [19-gpu-anisotropic-parity.md](19-gpu-anisotropic-parity.md) | 驱动的各向异性取样会让预览和导出的像素分叉；按精灵自己算取样范围 |
+| §20 | [20-webgl-surface-unorm.md](20-webgl-surface-unorm.md) | WebGL2 选到 sRGB 的表面格式会把画面再编码一次 |
+| §21 | [21-score-mode-follows-replay.md](21-score-mode-follows-replay.md) | 计分模式不能跨回放记住：打开回放时跟随回放本身 |
+| §22 | [22-packed-skin-page-art.md](22-packed-skin-page-art.md) | 投皮把整页装饰画进单个元素的大图：按原尺寸画，不裁剪、不挪位 |
+| §23 | [23-v2-judgement-is-per-frame.md](23-v2-judgement-is-per-frame.md) | stable 的 ScoreV2 是逐帧轮询，不能从 V1 的状态机改出来 |
+| §24 | [24-skin-lookup-exact-path.md](24-skin-lookup-exact-path.md) | 皮肤取图按相对路径精确找；`[Mania]` 里自定义的路径找不到就回退默认名 |
+| §25 | [25-stack-reload-drops-optional.md](25-stack-reload-drops-optional.md) | 皮肤栈按字节表二次解析时，会丢掉可选元素 |
 
-已知但尚未踩到的坑（调研结论；两条已随移植预先处理）：
-- skin.ini 的 `[Mania]` 段按 K 数重复出现，靠段内 `Keys` 值区分——普通 INI 解析器只留一段即出错（osu-skin-configurator 的 `ini_reader.rs` 已正确处理，已搬）。
-- stable 回放帧内嵌的卷轴速度按有效 BPM 归一化，DT/HT 下必须乘回 rate 才能还原玩家真实设置（mania-hub 踩坑结论；卷速还原已按此实现）。
+---
+
+[返回文档索引](../../README.md)

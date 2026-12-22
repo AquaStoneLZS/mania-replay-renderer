@@ -1,7 +1,7 @@
 # Mania Replay Renderer
 **English | [中文](README.md)**
 
-An offline replay renderer for osu!mania: drop in a `.osr` replay, pick a skin and export an MP4 — no screen recording needed. It reads replays from both osu!stable and osu!lazer, and can draw the video either with stable's rules or with lazer's. Windows only; the UI is available in Chinese and English.
+An offline replay renderer for osu!mania, built entirely by AI: drop in a `.osr` replay, pick a skin and export an MP4 — no screen recording needed. It reads replays from both osu!stable and osu!lazer, and can draw the video either with stable's rules or with lazer's. Windows only; the UI is available in Chinese and English.
 
 > Unofficial community tool, not affiliated with ppy Pty Ltd (the developers of osu!).
 
@@ -99,6 +99,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) (Chinese).
 - [osu! skinning wiki](https://osu.ppy.sh/wiki/en/Skinning/skin.ini): the `[Mania]` section and skin element fallback rules.
 - [danser-go](https://github.com/Wieku/danser-go) and [interlude](https://github.com/YAVSRG/YAVSRG) (GPL; architecture and rendering reference only, no code used).
 - [mania-hub](https://github.com/aleju03/mania-hub) (no license; public ideas only): the scroll-speed formula.
+- [osumania_map_analyser](https://github.com/LeoBlackMT/osumania_map_analyser) (MIT): reference for the documentation structure and README layout; no code used.
 
 ## License
 This project is released under the [MIT license](LICENSE). Copyright notices of ported sources and the licenses of the bundled font and FFmpeg are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

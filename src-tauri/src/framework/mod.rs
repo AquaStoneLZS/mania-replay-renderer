@@ -1,4 +1,4 @@
-//! A subset of osu-framework (MIT) for the lazer render mode (PLAN D14):
+//! A subset of osu-framework (MIT) for the lazer render mode (decision D14):
 //! the drawing behaviour lazer's screens are built on. Compiled for both
 //! the native export and the WASM preview.
 

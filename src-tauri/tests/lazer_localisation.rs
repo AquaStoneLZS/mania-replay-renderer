@@ -1,4 +1,4 @@
-//! lazer UI strings from the local install's satellite assemblies (PLAN
+//! lazer UI strings from the local install's satellite assemblies (decision
 //! D14). Skipped when lazer is not installed. The expected texts are the
 //! installed resources' own entries, printed for review.
 

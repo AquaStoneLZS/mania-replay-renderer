@@ -1,4 +1,4 @@
-//! lazer's song select carousel contents (PLAN D14): the beatmap
+//! lazer's song select carousel contents (decision D14): the beatmap
 //! library read from `client.realm`, then matched, sorted and grouped the
 //! way the carousel's three filters do.
 //!

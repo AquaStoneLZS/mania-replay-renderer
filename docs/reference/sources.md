@@ -71,9 +71,10 @@
 - [ECMA-335](https://ecma-international.org/publications-and-standards/standards/ecma-335/)（Ecma 国际标准）：.NET 程序集的 PE/CLI 元数据格式，用来在 `osu.Game.Resources.dll` 里定位嵌入资源（ManifestResource 表）
 - [Pillow](https://github.com/python-pillow/Pillow)（MIT-CMU/HPND）：仅开发期工具 `tools/default-skin/generate.py` 用它绘制内置默认皮肤，不随程序分发；文字用 Pillow 自带的 Aileron Regular 字体（CC0 1.0，作者 Sora Sagano），渲染进 PNG。内置默认皮肤全部图像由该脚本从零绘制，没有取用任何其它皮肤的像素
 - [rsms/inter](https://github.com/rsms/inter)（SIL OFL 1.1，许可文本随附 `src/assets/fonts/OFL.txt`）：Inter 字体，UI 界面字体；本地打包可变字重 latin 子集 woff2（`@font-face` 在 `src/css/tokens.css`，CSP 未放宽）
-- [UPX 5.3.0 许可证原文](https://github.com/upx/upx/blob/v5.3.0/LICENSE)：GPL-2.0-or-later，另有压缩程序分发例外；使用官方未修改的版本与解压桩、只用该桩解压程序且保留其版权声明时，压缩后的 EXE 可按自身许可分发。UPX 只作本地打包工具，不搬代码、不随包分发 UPX 本体。
+- [UPX 5.3.1 许可证原文](https://github.com/upx/upx/blob/v5.3.1/LICENSE)：GPL-2.0-or-later，另有压缩程序分发例外；使用官方未修改的版本与解压桩、只用该桩解压程序且保留其版权声明时，压缩后的 EXE 可按自身许可分发。UPX 只作本地打包工具，不搬代码、不随包分发 UPX 本体。
 - [FFmpeg](https://github.com/FFmpeg/FFmpeg/tree/e22a4510c982b048945052bd6a503475014b7ba0)：随包调用自编 Windows x64 精简版（LGPL-3.0-or-later），未启用 GPL、nonfree 或 libx264。作为独立进程负责 H.264/AAC、MP4 封装与音效解码；发布包附许可和[对应源码与构建说明](ffmpeg-source.txt)。
 - [nv-codec-headers 13.0.19.2.0](https://github.com/FFmpeg/nv-codec-headers/tree/ced4f8eba3ba5dd431932cba17928f0dffdaeb2b)（MIT 式许可，声明随各头文件）：只供 FFmpeg 构建 NVENC，不在本项目里移植，不随包附驱动。
 - [AMF 1.5.3](https://github.com/GPUOpen-LibrariesAndSDKs/AMF/tree/57ee0cfb0e1a08d9041f77435653794c1b012be0)（MIT，许可证另含标准相关声明）：只在 FFmpeg 构建时使用头文件，不随包附驱动。
 - [Intel libvpl 2.17.0](https://github.com/intel/libvpl/tree/412c5cffe3022d5ebb8a955c3b30afe7bd2e3929)（MIT）：QSV 分发器静态链接进 FFmpeg，许可随包附带；不链接进渲染器。
 - [BtbN FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/7f2a6b1050d302144de8366afa37a75e46f326aa)（构建脚本 MIT）：用原 Windows x64 LGPL 版作瘦身前后的对照，并核对硬编依赖的版本。原包 FFprobe 仅开发期使用，不随新版分发。
+- [LeoBlackMT/osumania_map_analyser](https://github.com/LeoBlackMT/osumania_map_analyser)（MIT）：只参考文档的组织方式与 README 骨架，不涉及代码与素材。

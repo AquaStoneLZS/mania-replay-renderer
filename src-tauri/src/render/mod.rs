@@ -1,7 +1,7 @@
 //! Single-frame stage renderer.
 //!
 //! Renders one deterministic frame of mania gameplay with tiny-skia (pure
-//! CPU 2D raster; PLAN D3: the SAME code renders preview frames and export
+//! CPU 2D raster; decision D3: the SAME code renders preview frames and export
 //! frames). Inputs: a [`crate::skin::LoadedSkin`], the chart's
 //! [`crate::judge::NoteData`], and per-frame state (time, scroll speed,
 //! pressed keys, hit/held sets from the judgement processor).
@@ -11,7 +11,7 @@
 //! either placed at the skin's ColumnStart (follow-skin, the UI default)
 //! or centred plus a manual pan offset ([`stage_origin_x`]).
 //!
-//! Fallback layer 2 (PLAN D8) lives here: elements missing from the skin
+//! Fallback layer 2 (decision D8) lives here: elements missing from the skin
 //! or failing to decode render as flat colour blocks, so any key count
 //! always renders.
 
@@ -133,7 +133,7 @@ pub struct FrameParams {
     /// `Processor::light_fx_elapsed`): drives the lightingL and stage-light
     /// fades. Empty vecs (test shorthand) disable the fades.
     pub light_fx: LightFx,
-    /// hub HUD 快照（仅 GPU 管线绘制；PLAN D11：hub 只铺 GPU）。None =
+    /// hub HUD 快照（仅 GPU 管线绘制；决策 D11：hub 只铺 GPU）。None =
     /// hub 关闭（CPU 管线/测试 shorthand）——HUD 精灵整体缺席。
     pub hub: Option<crate::hub::HubSnapshot>,
     /// BG 显示亮度 0..1（stable 玩家"背景暗化"滑条；1.0 = 全亮）。

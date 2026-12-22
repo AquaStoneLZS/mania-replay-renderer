@@ -1,4 +1,4 @@
-//! osu!lazer render mode support (PLAN D14).
+//! osu!lazer render mode support (decision D14).
 //!
 //! lazer's textures, samples and fonts (osu-resources, CC-BY-NC; Torus and
 //! Venera need a commercial licence) are read at run time from the user's

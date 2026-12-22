@@ -1,4 +1,4 @@
-//! Draw-list generation for the GPU pipeline (PLAN D11).
+//! Draw-list generation for the GPU pipeline (decision D11).
 //!
 //! The geometry here is a LINE-BY-LINE COPY of `render::StageRenderer::draw`
 //! and its draw helpers (the mirrored helper is noted per block). This file

@@ -1,4 +1,4 @@
-//! What the native side resolves for lazer's song select (PLAN D14):
+//! What the native side resolves for lazer's song select (decision D14):
 //! the carousel's panels around the selection, with their text, colours
 //! and backgrounds already looked up.
 

@@ -474,7 +474,7 @@ fn preview_load_bytes_blocking(
     };
     // Chart resolution: osu!.db first, then the imported library's MD5 index
     // (按 .osu 内容 MD5 入索引，.osr 自动配对), then the lazer
-    // library (PLAN D14).
+    // library (decision D14).
     const NOT_FOUND: &str =
         "beatmap MD5 not found (is the map in your Songs or lazer library, or imported as .osz?)";
     let mut ss_folder: Option<String> = None; // 选曲场景组键

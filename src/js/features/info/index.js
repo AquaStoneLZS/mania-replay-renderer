@@ -1,4 +1,4 @@
-// Beatmap info panel (docs/dev/frontend-redesign-spec.md §4): the read-only
+// Beatmap info panel (docs/dev/frontend.md §4): the read-only
 // top-left wedge — source line, title, artist, keys / difficulty / BPM and
 // the mod tags (§1.4). Also owns the scroll-speed field of the replay panel
 // and the #status message toast (store.status, see showStatus).

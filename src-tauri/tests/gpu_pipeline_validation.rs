@@ -1,4 +1,4 @@
-//! Native validation of the preview WGSL + render pipeline (PLAN D11).
+//! Native validation of the preview WGSL + render pipeline (decision D11).
 //!
 //! The web backend defers shader/pipeline validation to async browser
 //! errors, which release builds never surface (the canvas just stays

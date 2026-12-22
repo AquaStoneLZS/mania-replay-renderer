@@ -1,6 +1,6 @@
 // Entry: build the context, pull up every module through the registry, then
 // bootstrap the shell. Adding a feature = add its folder + one line here.
-// Module contract (docs/dev/frontend-redesign-spec.md §19):
+// Module contract (docs/dev/frontend.md §19):
 //   { id, init(ctx), onState(state), onFrame?(frame), destroy? }
 
 import store, { DEFAULT_BG_BRIGHTNESS, DEFAULT_UI_VOLUME, RENDER_MODES, normalizeBgBrightness } from './core/store.js';

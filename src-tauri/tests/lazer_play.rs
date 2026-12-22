@@ -1,4 +1,4 @@
-//! The lazer gameplay scene against the user's own lazer install (PLAN
+//! The lazer gameplay scene against the user's own lazer install (decision
 //! D14): settings read from `game.ini` and `client.realm`, and the stage
 //! the built-in skins resolve to. Skipped without a lazer install.
 

@@ -1,0 +1,136 @@
+# 架构
+
+> 给开发者和 AI 编码助手看：仓库怎么分、一次播放从打开到成片经过哪些模块、前后端怎么接、哪些设计选择已经定死。各部分的细节在 [judging.md](judging.md)（判定与计分）、[rendering.md](rendering.md)（stable 画面）、[skin.md](skin.md)（皮肤）、[lazer-mode.md](lazer-mode.md)（lazer 渲染模式）、[frontend.md](frontend.md)（前端界面）。
+
+## 1. 项目一览
+
+- **形态**：Tauri 单窗口小工具（Rust 后端 + vanilla JS/CSS 前端 + 单 EXE），仅支持 Windows。
+- **核心体验**：`.osr` 拖入 → 谱面自动定位（按 MD5 查本机 stable / lazer 谱面库）→ 选皮肤 → 预览即所得 → 一键导出 mp4。
+- **约束**：本地运行、不上传；判定保真；预览与导出用同一条渲染代码。
+- **分工**：AI 助手承担代码主力；维护者负责产品决策、实机验收和测试素材。
+
+## 2. 仓库布局
+
+```
+mania-replay-renderer/
+├── src/                      前端（vanilla JS/CSS）：画布、悬浮窗、设置面板
+│   ├── js/core/              宿主代码：状态、渲染循环、快捷键、时间轴、音效
+│   ├── js/features/          功能模块：拖放、时间轴、皮肤页、导出、最近回放……
+│   ├── css/                  tokens → 布局 → 部件 → 最近回放 → 动效
+│   └── index.html
+├── src-tauri/                Rust 后端
+│   ├── src/                  库与主程序（模块划分见 §5）
+│   │   ├── bin/              命令行工具：export-replay、render-frame、replay-check、skin-check
+│   │   └── assets/           内置默认皮肤（由 tools/default-skin/generate.py 生成）
+│   ├── icons/                程序图标：icon.svg 是源文件，icon.ico 随包
+│   ├── capabilities/         Tauri 权限声明
+│   └── tests/                集成测试
+├── tools/                    构建与打包脚本、许可原文生成、内置默认皮肤生成、FFmpeg 构建脚本
+├── docs/                     文档，入口 [docs/README.md](../README.md)
+├── testdata/                 测试素材（不入库）
+└── temp/                     临时产物与构建输出（不入库）
+```
+
+构建入口是根目录的 `build-all.cmd`，打包发布包用 `package-release.cmd`；环境与工具链见 [toolchain.md](toolchain.md)。
+
+## 3. 两个宿主，一套核心
+
+渲染核心（皮肤、判定、绘制）是一份 Rust 库，编成两份来用：
+
+| | 预览 | 导出 |
+|---|---|---|
+| 跑在哪 | WebView 里的 WASM 模块（`wasm.rs`） | 原生后端（`export/`）；命令行 `export-replay` 走同一套 |
+| 数据怎么进 | 前端把回放、谱面、皮肤的字节一次性喂进来 | 原生端直接读文件 |
+| 每一帧 | 前端每个动画帧调一次 `frame`，画面直接画到画布 | 离屏逐帧渲染，管道交给 ffmpeg |
+| 画到哪 | WebGPU 画布，WebGL2 兜底 | 原生离屏表面 |
+
+GPU 管线（`gpu/`）两边共用。tiny-skia 的 CPU 渲染器（`render/`）保留为预览的兜底和对照参照。
+
+## 4. 一次播放的路径
+
+1. **打开**：拖入 `.osr` 或从最近回放列表选一条。后端解析回放（`osr`），按谱面 MD5 先查 stable 的 `osu!.db`（`osu_db`），找不到时再到本机 lazer 的谱面库（`lazer`）和导入的谱面包里找。
+2. **装配**：会话（`session`）把谱面、皮肤栈、倍率和按键流装成一次播放，两个宿主共用这份状态。
+3. **判定**：按键流过判定器（`judge`），得到逐物件的判定事件；HUD 上的分数、连击、血量由 `hub` 从事件流算出。
+4. **绘制**：预览走 WASM 模块，导出走原生离屏渲染，画出来的是同一帧。
+5. **成片**：时间轴分三段——选曲片头、游玩、结算；导出时画面交给 ffmpeg 编码，音轨由 `audio` 混好。
+
+没有回放时走 Auto 模式（D12）：按 lazer 的 `ManiaAutoGenerator` 生成虚拟按键流，喂给同一个判定器，判定与渲染核心零改动。入口是拖入 `.osu` 或「Auto 谱面」按钮；卷速用默认值。
+
+## 5. 模块地图
+
+后端模块都在 `src-tauri/src/` 下：
+
+| 模块 | 做什么 |
+|---|---|
+| `osr` `osu` | `.osr` 回放与 `.osu` 谱面的解析（mania 子集） |
+| `osu_db` `scores_db` | 读 stable 的 `osu!.db`（MD5 → 谱面路径）和 `scores.db`（本地成绩，只读） |
+| `mods` | 回放的 mod 位掩码 → 判定、计分、画面各自要用的开关 |
+| `judge` `score` `hub` | 判定、准确率、HUD 的分数 / 连击 / 血量，见 [judging.md](judging.md) |
+| `beatmap_resources` | 把谱面文本对应到旁挂文件（音频、背景图） |
+| `session` | 两个宿主共用的场景准备与回放状态 |
+| `skin` `ini_reader` | 皮肤加载与 skin.ini 解析，见 [skin.md](skin.md) |
+| `render` `gpu` | CPU 单帧渲染器；预览与导出共用的 wgpu 管线，见 [rendering.md](rendering.md) |
+| `intro` `songselect_data` `text` `fonts` | stable 的选曲片头、选曲页数据、场景文字与字体 |
+| `framework` | osu-framework 的一个子集（缓动、文本、变换、位图字），lazer 画面的绘制基础；原生和 WASM 都编 |
+| `lazer` | 读本机 lazer：安装位置、`client.realm`、资源 DLL、皮肤 |
+| `lazer_play` | lazer 渲染模式的场景：选曲、加载、游玩、结算，见 [lazer-mode.md](lazer-mode.md) |
+| `audio` | 歌曲按需解码、变速不变调（WSOLA）、lazer 的低通 / 高通滤波 |
+| `export` | 导出：输入与视频时钟、编码器探测、一次导出任务、音轨 |
+| `shell` | 应用外壳：配置、osu 路径、皮肤扫描、导入 |
+| `recent` | 启动页的最近回放列表（读 stable 的 `Data/r` 与 lazer 的 `client.realm`，只读） |
+| `content_cache` | 原生端与预览之间的内容寻址缓存：按文件字节的 MD5 复用已解码的图片和字体 |
+| `wasm` | WASM 预览宿主 |
+| `bin/` | `export-replay` 导出、`render-frame` 渲染单帧、`replay-check` 对账、`skin-check` 检查皮肤 |
+
+前端的模块划分（`core/` 与 `features/`）见 [frontend.md](frontend.md) §19。
+
+## 6. 前后端怎么接
+
+前端只通过 Tauri IPC 调后端，命令按用途分组（注册表在 `lib.rs`）：
+
+| 组 | 命令 |
+|---|---|
+| 环境 | `osu_detect_path` `osu_resolve_path` `lazer_installed` `osu_global_offset` |
+| 库与资源 | `skins_list` `skin_ini_read` `skin_sound_read` `songs_list` `song_diffs` `scores_list` `fonts_list` `fonts_import` `lazer_skins_list` `lazer_skin_import_folder` `lazer_sample_read` `lazer_ui_samples` `import_package` |
+| 预览会话 | `preview_load_bytes` `preview_load_chart` `scene_fonts` `lazer_play_scene` |
+| 导出 | `export_start` `export_cancel`（进度经 Tauri channel 流式推送） |
+| 最近回放 | `recent_replays_list` `recent_replays_poll` `recent_replay_thumb` |
+| 配置 | `config_load` `config_save` |
+
+预览的数据面不走 IPC：字节经 `preview_load_bytes` 交给 WASM 模块后，之后每帧直接调 `WasmPreview` 的 `frame`。它对外的方法分四类——建会话（`new` / `new_auto`）、换设置（计分模式、渲染模式、判定条、卷速、舞台位置、背景亮度……）、编辑片头动作（`edit_intro` / `restore_intro`）、出帧（`frame_prepare` 及 GPU 绘制一组）。
+
+## 7. 设计决策
+
+编号稳定不变，代码注释按 `D 编号` 引用（如 `decision D3`）。每条一句话，细节在链接的文档里。
+
+| # | 决策 | 要点 | 详见 |
+|---|---|---|---|
+| D1 | 技术栈 = Tauri 2 + Rust + vanilla JS | 骨架取自 osu-skin-configurator（MIT） | — |
+| D2 | 判定 = 移植 YAVSRG prelude（MIT，F#→Rust） | stable 判定窗口的完整实现，含边角案例 | [judging.md](judging.md) |
+| D3 | 渲染器只写一遍 | 预览 = 渲染第 N 帧，导出 = 渲染全部帧，共用同一条渲染代码 | §3、[rendering.md](rendering.md) |
+| D4 | 出片 = ffmpeg 外部进程管道 | 随包精简版（h264 + aac） | — |
+| D5 | HT / DT 是必须功能 | 判定窗只看 OD，时间轴 ÷ rate；音乐变速不变调；卷速还原公式含 rate 项 | [rendering.md](rendering.md) |
+| D6 | 画幅 16:9 | 舞台位置跟随皮肤的 `ColumnStart`（默认）或手动居中后平移 | [rendering.md](rendering.md) |
+| D7 | 不做 storyboard / 背景视频 | 支持谱面背景图 | [rendering.md](rendering.md) |
+| D8 | 皮肤兼容 = 三层回退 | 元素级回退链、内置默认皮肤、缺元素提示 | [skin.md](skin.md) |
+| D9 | 音频 = 离线混音 | 导出在采样级混合歌曲与音效；DT/HT 的保调变速由项目内的 Rust WSOLA 实现，预览与导出共用 | — |
+| D10 | 许可 | 代码全链 MIT，GPL 来源只作教材；第三方皮肤素材不捆绑 | [sources.md](../reference/sources.md) |
+| D11 | 预览与导出的渲染层用 wgpu（GPU） | tiny-skia 保留为参照与兜底；导出复用同一 GPU 核心 | §3 |
+| D12 | Auto 模式 = 合成按键流喂判定器 | 没有回放的谱面也能预览 | §4 |
+| D13 | SV 分段滚动模型 | 分段「时间→距离」表贯穿全部 y 计算 | [rendering.md](rendering.md) |
+| D14 | lazer 渲染模式 | 选曲片头、游玩、HUD、结算按 lazer 绘制，皮肤按 lazer 规则导入、解析与回退 | [lazer-mode.md](lazer-mode.md) |
+| D15 | 前端 lazer 风格界面 | 画布全屏，界面部件是按需唤出的悬浮窗 | [frontend.md](frontend.md) |
+| D16 | 启动页的最近回放列表 | 列出本机 stable 与 lazer 的 mania 本地回放 | [frontend.md](frontend.md) §9 |
+| D17 | 界面动效、界面音效与回放搜索 | 动效与音效仿 lazer；界面音效读本机 lazer 安装 | [frontend.md](frontend.md) §9、§15、§16 |
+
+## 8. 已知限制
+
+设计上不做的，或目前不支持的：
+
+- storyboard 与背景视频（D7）。
+- Random（RD）回放：回放记录的是打乱后的列，渲染器没有还原列置换，打开时会提示。
+- Auto 谱面只能预览，不能导出。
+
+---
+
+[返回文档索引](../README.md)

@@ -18,7 +18,7 @@ pub enum SceneFrame {
     Results(f32),
 }
 
-/// Render mode (PLAN D14): which game's screens the scenes imitate.
+/// Render mode (decision D14): which game's screens the scenes imitate.
 /// Independent of the replay's origin; scoring still follows the replay.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RenderMode {
@@ -224,7 +224,7 @@ pub struct RenderSession {
     /// JS reads it through framePtr/frameLen as a direct memory view.
     #[cfg(target_arch = "wasm32")]
     pub(crate) out: Vec<u8>,
-    /// GPU path (PLAN D11): the skin's texture table for the draw-list
+    /// GPU path (decision D11): the skin's texture table for the draw-list
     /// builder (metadata + upload bytes).
     gpu_skin: crate::gpu::GpuSkin,
     /// GPU path: the current frame's sprite list (built by
@@ -235,7 +235,7 @@ pub struct RenderSession {
     /// 1 +white receptors / 2 +tap+receptor textures / 3 full). The JS
     /// host cycles it with G; the draw-list build filters by it.
     gpu_tier: u32,
-    /// The lazer gameplay scene (PLAN D14).
+    /// The lazer gameplay scene (decision D14).
     lazer: LazerState,
 }
 

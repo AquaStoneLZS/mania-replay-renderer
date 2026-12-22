@@ -1,5 +1,5 @@
 //! lazer `client.realm` reader against the user's local lazer library
-//! (PLAN D14). Skipped when lazer has no data folder.
+//! (decision D14). Skipped when lazer has no data folder.
 
 use std::path::{Path, PathBuf};
 

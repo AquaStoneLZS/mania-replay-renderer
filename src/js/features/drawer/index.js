@@ -1,4 +1,4 @@
-// Settings panel (docs/dev/frontend-redesign-spec.md §7): slides in from the
+// Settings panel (docs/dev/frontend.md §7): slides in from the
 // left with an icon rail of four sections — 谱面 (object counts + local
 // offset) / 播放 (the set-once playback settings) / 皮肤 (the skin stack and
 // list, owned by features/skins) / 高级 (debug stats + general settings) —
@@ -10,7 +10,7 @@
 // controls (Auto, score mode, score meter, background dim) live in the
 // replay panel but are still wired here by id.
 //
-// There is no rate control (docs/dev/frontend-redesign-spec.md §1): a replay
+// There is no rate control (docs/dev/frontend.md §1): a replay
 // plays at the rate its mods imply, an Auto session at 1.0x or at the rate of
 // the replay it was switched from.
 //
@@ -244,7 +244,7 @@ function onStageFollowChange() {
   ctx.store.set({ stageFollowSkin: stageFollowSwitch.checked });
   applyStageLayout();
   scheduleStageSave(0);
-  stageFollowSwitch.blur(); // keep Space = play/pause (docs/dev/frontend-redesign-spec.md §14)
+  stageFollowSwitch.blur(); // keep Space = play/pause (docs/dev/frontend.md §14)
 }
 
 // 计分模式：'v1' | 'v2' | 'lazer'——wasm 侧重建判定层 + hub
@@ -265,7 +265,7 @@ function onStagePanInput() {
 }
 
 function onStagePanPointerUp() {
-  stagePanSlider.blur(); // keep Space = play/pause (docs/dev/frontend-redesign-spec.md §14)
+  stagePanSlider.blur(); // keep Space = play/pause (docs/dev/frontend.md §14)
   scheduleStageSave(0); // 松手立即落盘（取消在途的拖动静默定时器）
 }
 
@@ -385,13 +385,13 @@ export default {
 
     toggleBtn.addEventListener('click', () => {
       toggle();
-      toggleBtn.blur(); // keep Space = play/pause (docs/dev/frontend-redesign-spec.md §14)
+      toggleBtn.blur(); // keep Space = play/pause (docs/dev/frontend.md §14)
     });
     tabs.addEventListener('click', (e) => {
       const tab = e.target.closest('.drawer-tab');
       if (tab) switchTab(tab.dataset.tab);
     });
-    // 点空白丝滑收回（docs/dev/frontend-redesign-spec.md §7）：panel 与 ⚙ 之外的任何按下。
+    // 点空白丝滑收回（docs/dev/frontend.md §7）：panel 与 ⚙ 之外的任何按下。
     document.addEventListener('mousedown', (e) => {
       // The dispatch path, not e.target.contains: a skin row re-renders on
       // its own mousedown, so the target is already detached here.
@@ -426,7 +426,7 @@ export default {
       const b = e.target.closest('[data-mode]');
       if (!b) return;
       onScoreModeChange(b.dataset.mode);
-      b.blur(); // keep Space = play/pause (docs/dev/frontend-redesign-spec.md §14)
+      b.blur(); // keep Space = play/pause (docs/dev/frontend.md §14)
     });
     scoreMeter.addEventListener('change', () => {
       ctx.store.set({ scoreMeter: scoreMeter.value });

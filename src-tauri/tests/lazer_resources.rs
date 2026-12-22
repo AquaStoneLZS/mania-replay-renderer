@@ -1,5 +1,5 @@
 //! lazer resources DLL reader against the user's local lazer install
-//! (PLAN D14). Skipped when lazer is not installed.
+//! (decision D14). Skipped when lazer is not installed.
 //!
 //! Expected hashes are git blob SHA-1s from ppy/osu-resources tag
 //! `2026.1112.1`, the resources package lazer `2026.1117.0-lazer` ships

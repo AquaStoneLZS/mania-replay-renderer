@@ -1,4 +1,4 @@
-//! lazer-mode skins (PLAN D14): which skins exist, how one skin reads
+//! lazer-mode skins (decision D14): which skins exist, how one skin reads
 //! its files and settings, and the chain lazer looks everything up
 //! through.
 

@@ -1,5 +1,5 @@
 //! The storyboard timing lazer's gameplay depends on, decoded without
-//! drawing anything (PLAN D7: storyboards are not rendered): the earliest
+//! drawing anything (decision D7: storyboards are not rendered): the earliest
 //! event (play may start before zero for it), the latest (results wait
 //! for it, behind the outro skip button), whether the storyboard must stay
 //! present when fully dimmed, and whether it replaces the background

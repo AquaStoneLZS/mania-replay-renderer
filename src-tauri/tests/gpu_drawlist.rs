@@ -1,4 +1,4 @@
-//! GPU draw-list generation acceptance (PLAN D11).
+//! GPU draw-list generation acceptance (decision D11).
 //!
 //! The draw list is a line-by-line copy of `StageRenderer::draw`; these
 //! tests pin the copied semantics that matter visually: cap bottom-anchoring,

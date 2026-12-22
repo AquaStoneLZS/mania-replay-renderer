@@ -9,13 +9,11 @@ node_modules/
 # 日志与本地缓存
 *.log
 
-# 测试素材区（真实回放/谱面/皮肤 = 用户数据，不入库；只放行 README）
-testdata/*
-!testdata/README.md
+# 测试素材区（真实回放/谱面/皮肤 = 用户数据，不入库）
+/testdata/
 
-# 工作区临时区（临时产物用完即删；只放行 README）
-temp/*
-!temp/README.md
+# 工作区临时区（临时产物与构建输出，用完即删）
+/temp/
 
 # 编辑器/工具产物
 .zcode/

@@ -1,7 +1,7 @@
 # mania回放渲染器（Mania Replay Renderer）
 **[English](README_EN.md) | 中文**
 
-本仓库是一个给 osu!mania 用的离线回放渲染器：拖入 `.osr` 回放、选好皮肤，直接导出 MP4，不用打开游戏录屏。支持 osu!stable 与 osu!lazer 的回放，画面可以按 stable 的规则画，也可以按 lazer 的规则画。仅支持 Windows，界面有中文和英文。
+本仓库是一个纯 AI 打造的 osu!mania 离线回放渲染器：拖入 `.osr` 回放、选好皮肤，直接导出 MP4，不用打开游戏录屏。支持 osu!stable 与 osu!lazer 的回放，画面可以按 stable 的规则画，也可以按 lazer 的规则画。仅支持 Windows，界面有中文和英文。
 
 > 非官方的社区工具，与 ppy Pty Ltd（osu! 的开发者）无关。
 
@@ -99,6 +99,7 @@ export-replay "<回放.osr>" "<皮肤目录>" "<输出.mp4>" --osu "<osu! 安装
 - [osu! skinning wiki](https://osu.ppy.sh/wiki/en/Skinning/skin.ini)：skin.ini `[Mania]` 段的规格与皮肤元素的回退规则。
 - [danser-go](https://github.com/Wieku/danser-go)、[interlude](https://github.com/YAVSRG/YAVSRG)（GPL，只作架构与渲染的教材，未使用其代码）。
 - [mania-hub](https://github.com/aleju03/mania-hub)（无 license，只参考公开思路）：卷速还原公式。
+- [osumania_map_analyser](https://github.com/LeoBlackMT/osumania_map_analyser)（MIT）：文档结构与 README 骨架的参考，未使用其代码。
 
 ## 许可
 本项目按 [MIT 许可](LICENSE) 发布，移植来源的版权声明和随包分发的字体、FFmpeg 的许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

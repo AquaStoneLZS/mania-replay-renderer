@@ -1,4 +1,4 @@
-//! Scroll speed recovery — PLAN D5.
+//! Scroll speed recovery — decision D5.
 //!
 //! osu!stable embeds a scroll marker in every mania replay frame's **y**
 //! field (constant during play; the same slot that carries cursor noise in

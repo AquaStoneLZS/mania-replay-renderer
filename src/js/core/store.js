@@ -3,7 +3,7 @@
 // ordering-sensitive sequences keep their step (e.g. pipeline='gpu' must
 // swap the canvases BEFORE the next renderNow call runs).
 //
-// Shape follows docs/dev/frontend-redesign-spec.md §19 (session / now / playing /
+// Shape follows docs/dev/frontend.md §19 (session / now / playing /
 // rate / mods / skin / volume / loop).
 
 export const DEFAULT_BG_BRIGHTNESS = 0;
@@ -45,7 +45,7 @@ const initialState = {
   // interface sounds (core/sfx, lazer's UI samples; Advanced settings)
   uiSounds: true,
   uiVolume: DEFAULT_UI_VOLUME,
-  // settings drawer (docs/dev/frontend-redesign-spec.md §7, the single
+  // settings drawer (docs/dev/frontend.md §7, the single
   // settings entry) — features/chrome pins the auto-hide chrome while it is
   // open
   drawerOpen: false,

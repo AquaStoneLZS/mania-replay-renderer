@@ -1,4 +1,4 @@
-//! Resolves lazer's song select on the native side (PLAN D14): the
+//! Resolves lazer's song select on the native side (decision D14): the
 //! carousel window around the replay's beatmap, each panel's text, star
 //! ratings, local rank and background.
 

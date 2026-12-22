@@ -1,4 +1,4 @@
-// Lazer-style slider fill (docs/dev/frontend-redesign-spec.md §2): the track
+// Lazer-style slider fill (docs/dev/frontend.md §2): the track
 // paints its travelled part in the accent colour through the --fill custom
 // property (components-v2.css). Dragging fires 'input'; programmatic value
 // changes happen inside other modules' onState, so every state change

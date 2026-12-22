@@ -1,4 +1,4 @@
-//! lazer-mode import against lazer's own imports (PLAN D14): every
+//! lazer-mode import against lazer's own imports (decision D14): every
 //! stable skin folder is imported here the way lazer imports stable skins;
 //! where lazer's realm holds a skin of the same name, the file names and the
 //! rewritten skin.ini must match lazer's stored copy byte for byte, unless

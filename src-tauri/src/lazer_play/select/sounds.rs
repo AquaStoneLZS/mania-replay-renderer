@@ -1,4 +1,4 @@
-//! lazer's UI samples around the replay (PLAN D14): song select's
+//! lazer's UI samples around the replay (decision D14): song select's
 //! activation, confirmation and leaderboard swishes, and the results
 //! screen's flair.
 //!

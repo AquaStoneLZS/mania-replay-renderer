@@ -18,7 +18,7 @@
          here via object-fit; exactly one is visible at a time. -->
     <section id="stage" class="stage">
       <canvas id="preview-canvas" class="stage-canvas" width="1920" height="1080" hidden></canvas>
-      <!-- GPU canvas (PLAN D11): the CPU canvas owns a 2d context that cannot be
+      <!-- GPU canvas (decision D11): the CPU canvas owns a 2d context that cannot be
            replaced — the GPU pipeline draws to this twin canvas in the same
            layout slot. -->
       <canvas id="preview-canvas-gpu" class="stage-canvas" width="1920" height="1080" tabindex="-1" hidden></canvas>
@@ -99,7 +99,7 @@
       </div>
     </section>
 
-    <!-- Beatmap info (docs/dev/frontend-redesign-spec.md §4): top-left sheared
+    <!-- Beatmap info (docs/dev/frontend.md §4): top-left sheared
          panel, read-only; revealed by its hot zone (features/chrome). -->
     <section id="info-wedge" class="info-wedge" aria-labelledby="info-title">
       <div class="info-wedge-card">
