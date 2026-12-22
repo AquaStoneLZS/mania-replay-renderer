@@ -133,6 +133,7 @@ pub fn open_replay(
             .and_then(|all| crate::scores_db::find(&all, &replay.beatmap_md5).map(<[_]>::to_vec))
             .unwrap_or_default(),
         Some(&replay),
+        replay.rate(),
     );
     images.extend(songselect.images);
     let mut session = RenderSession::from_replay(&osr_bytes, chart_text, images, &date_text)?;

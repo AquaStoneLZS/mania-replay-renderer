@@ -10,7 +10,6 @@ use super::{BeatmapMeta, Query, RecentReplay, Source};
 use crate::mods::bits::{FADE_IN, FLASHLIGHT, HIDDEN, SCORE_V2};
 use crate::osr::Replay;
 use crate::osu_db::BeatmapEntry;
-use crate::scores_db::ScoreEntry;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -33,24 +32,17 @@ pub struct HeaderCache {
 /// How recent an unreadable file's modification time must be for a retry.
 const WRITING_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// .NET ticks at the FILETIME epoch (1601-01-01): name number + this =
-/// header `timestamp_ticks`.
-const FILETIME_TO_TICKS: i64 = 504_911_232_000_000_000;
-
 /// One cached file: size, modification time, header.
 pub type CachedHeader = (u64, Option<SystemTime>, Option<RecentReplay>);
 
 /// The newest `limit` mania replays in `<osu_dir>/Data/r` (only those
 /// matching `query`, when given), newest first, plus whether older ones
 /// remain. Metadata from `osu_entries` (osu!.db); files on charts osu!.db
-/// lists under another mode are skipped unopened. A search takes a file's
-/// player name from `scores` (scores.db, matched by beatmap MD5 and
-/// timestamp) so non-matching files stay unopened; only files it does not
-/// list are opened to check (the cache keeps them).
+/// lists under another mode are skipped unopened. A search matches chart
+/// metadata only, so it opens just the files whose osu!.db entry matches.
 pub fn scan(
     osu_dir: &Path,
     osu_entries: &[BeatmapEntry],
-    scores: &[(String, Vec<ScoreEntry>)],
     limit: usize,
     query: Option<&Query>,
     cache: &mut HeaderCache,
@@ -76,30 +68,16 @@ pub fn scan(
     let db: HashMap<String, &BeatmapEntry> =
         osu_entries.iter().map(|e| (e.md5.to_ascii_lowercase(), e)).collect();
 
-    // (beatmap MD5, name FileTime) -> (mode, player), for a search only:
-    // stable writes the stored replay and its scores.db record from the
-    // same score, so the record stands for the file. A key with more than
-    // one record (`None`) settles nothing: the file is opened.
-    let mut players: HashMap<(String, u64), Option<(u8, &str)>> = HashMap::new();
-    if query.is_some() {
-        for s in scores.iter().flat_map(|(_, list)| list) {
-            let Some(time) = s.timestamp_ticks.checked_sub(FILETIME_TO_TICKS).and_then(|t| u64::try_from(t).ok()) else {
-                continue;
-            };
-            players
-                .entry((s.beatmap_md5.to_ascii_lowercase(), time))
-                .and_modify(|v| *v = None)
-                .or_insert(Some((s.mode, s.player_name.as_str())));
-        }
-    }
-
     cache.retry_soon = false;
     let mut list = Vec::new();
-    for (time, name, len, modified) in &candidates {
+    for (_, name, len, modified) in &candidates {
         let md5 = parse_name(name).map(|(md5, _)| md5.to_ascii_lowercase()).unwrap_or_default();
         let entry = db.get(&md5).copied();
         // A convert (osu!.db says another mode) cannot be opened here.
         if entry.is_some_and(|e| e.mode != 3) {
+            continue;
+        }
+        if query.is_some_and(|q| !entry.is_some_and(|e| q.matches_beatmap(&meta(e)))) {
             continue;
         }
         let path = dir.join(name);
@@ -116,14 +94,6 @@ pub fn scan(
                 return Ok((list, true));
             }
             continue;
-        }
-        if let (Some(q), None) = (query, cached) {
-            // Settle a search from scores.db when it lists the file.
-            if let Some(&Some((mode, player))) = players.get(&(md5.clone(), *time)) {
-                if mode != 3 || !q.matches_fields(player, entry.map(meta).as_ref()) {
-                    continue;
-                }
-            }
         }
         let header = match cached {
             Some(header) => header.clone(),
@@ -142,9 +112,6 @@ pub fn scan(
         };
         let Some(mut replay) = header else { continue };
         replay.beatmap = entry.map(meta);
-        if query.is_some_and(|q| !q.matches(&replay)) {
-            continue;
-        }
         if list.len() == limit {
             return Ok((list, true));
         }
@@ -254,6 +221,10 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
+    /// .NET ticks at the FILETIME epoch (1601-01-01): name number + this =
+    /// header `timestamp_ticks`.
+    const FILETIME_TO_TICKS: i64 = 504_911_232_000_000_000;
+
     /// Real replays: the committed fixtures plus whatever sits in the
     /// (gitignored) testdata folder.
     fn real_replays() -> Vec<PathBuf> {
@@ -360,7 +331,7 @@ mod tests {
         let want: Vec<String> = names.iter().map(|n| format!("stable:{}", n.1)).collect();
 
         let mut cache = HeaderCache::default();
-        let (all, more) = scan(&dir, &[], &[], 10, None, &mut cache).unwrap();
+        let (all, more) = scan(&dir, &[], 10, None, &mut cache).unwrap();
         assert_eq!((ids(&all), more), (want.clone(), false));
         assert_eq!(cache.entries.len(), 4);
         assert_eq!(cache.entries[&r.join(&junk)].2, None);
@@ -374,18 +345,18 @@ mod tests {
         assert!(first.beatmap.is_none());
 
         // Limit: has_more while an older mania candidate remains.
-        let (two, more) = scan(&dir, &[], &[], 2, None, &mut cache).unwrap();
+        let (two, more) = scan(&dir, &[], 2, None, &mut cache).unwrap();
         assert_eq!((ids(&two), more), (want[..2].to_vec(), true));
-        let (zero, more) = scan(&dir, &[], &[], 0, None, &mut cache).unwrap();
+        let (zero, more) = scan(&dir, &[], 0, None, &mut cache).unwrap();
         assert!(zero.is_empty() && more);
 
         // An exhausted list whose remainder is known non-mania: no more.
         let old_junk = format!("{}-1.osr", "e".repeat(32));
         std::fs::write(r.join(&old_junk), &not_mania).unwrap();
-        let (_, more) = scan(&dir, &[], &[], 3, None, &mut cache).unwrap();
+        let (_, more) = scan(&dir, &[], 3, None, &mut cache).unwrap();
         assert!(more, "unexamined old file counts as more");
-        let _ = scan(&dir, &[], &[], 10, None, &mut cache).unwrap();
-        let (three, more) = scan(&dir, &[], &[], 3, None, &mut cache).unwrap();
+        let _ = scan(&dir, &[], 10, None, &mut cache).unwrap();
+        let (three, more) = scan(&dir, &[], 3, None, &mut cache).unwrap();
         assert_eq!((three.len(), more), (3, false));
 
         // Cache reuse: a rescan does not reopen a file whose size and
@@ -396,26 +367,26 @@ mod tests {
             std::fs::write(&path, vec![0u8; meta.len() as usize]).unwrap();
             std::fs::File::options().write(true).open(&path).unwrap().set_modified(meta.modified().unwrap()).unwrap();
         }
-        let (again, _) = scan(&dir, &[], &[], 10, None, &mut cache).unwrap();
+        let (again, _) = scan(&dir, &[], 10, None, &mut cache).unwrap();
         assert_eq!(again, all);
 
         // A changed file is read again; an unreadable one is skipped and
         // not cached, so it comes back once it parses.
         let newest = r.join(&names[0].1);
         std::fs::write(&newest, b"garbage").unwrap();
-        let (changed, _) = scan(&dir, &[], &[], 10, None, &mut cache).unwrap();
+        let (changed, _) = scan(&dir, &[], 10, None, &mut cache).unwrap();
         assert_eq!(ids(&changed), want[1..].to_vec());
         assert!(!cache.entries.contains_key(&newest));
         assert!(cache.retry_soon, "a just-written unreadable file asks for a retry");
         let (newest_src, _) = mania.iter().find(|(_, h)| h.timestamp_ticks == names[0].0).unwrap();
         std::fs::copy(newest_src, &newest).unwrap();
-        let (restored, _) = scan(&dir, &[], &[], 10, None, &mut cache).unwrap();
+        let (restored, _) = scan(&dir, &[], 10, None, &mut cache).unwrap();
         assert_eq!(ids(&restored), want.clone());
         assert!(!cache.retry_soon);
 
         // A deleted file leaves the cache.
         std::fs::remove_file(r.join(&old_junk)).unwrap();
-        let _ = scan(&dir, &[], &[], 10, None, &mut cache).unwrap();
+        let _ = scan(&dir, &[], 10, None, &mut cache).unwrap();
         assert!(!cache.entries.contains_key(&r.join(&old_junk)));
 
         // Restore the originals for the osu!.db checks below.
@@ -448,75 +419,42 @@ mod tests {
             total_time: 0,
             bpm: 0.0,
             stars: Some(4.5),
+            stars_dt: None,
+            stars_ht: None,
             modified: 0,
             last_played: 0,
             status: 0,
         };
         let md5_of = |i: usize| all[i].beatmap_md5.clone();
         let db = [entry(&md5_of(0), 3), entry(&md5_of(1), 0)];
-        let (with_db, _) = scan(&dir, &db, &[], 10, None, &mut cache).unwrap();
+        let (with_db, _) = scan(&dir, &db, 10, None, &mut cache).unwrap();
         let expect_ids: Vec<String> = all.iter().filter(|x| x.beatmap_md5 != md5_of(1)).map(|x| x.id.clone()).collect();
         assert_eq!(ids(&with_db), expect_ids);
         let m = with_db[0].beatmap.as_ref().unwrap();
         assert_eq!((m.title.as_str(), m.keys, m.stars), ("T", 7, Some(4.5)));
 
-        // Search: only the replays whose metadata or player matches.
+        // Search: only the replays whose chart metadata matches.
         let mut named = entry(&md5_of(0), 3);
         named.title_unicode = "Zyxwv Song".into();
         let db = [named, entry(&md5_of(1), 0)];
         let query = Query::parse("zyxwv").unwrap();
-        let (found, more) = scan(&dir, &db, &[], 10, Some(&query), &mut cache).unwrap();
+        let (found, more) = scan(&dir, &db, 10, Some(&query), &mut cache).unwrap();
         let expect: Vec<String> = all.iter().filter(|x| x.beatmap_md5 == md5_of(0)).map(|x| x.id.clone()).collect();
         assert_eq!((ids(&found), more), (expect.clone(), false));
-        let (first, more) = scan(&dir, &db, &[], 1, Some(&query), &mut cache).unwrap();
+        let (first, more) = scan(&dir, &db, 1, Some(&query), &mut cache).unwrap();
         assert_eq!((ids(&first), more), (expect[..1].to_vec(), expect.len() > 1));
+        // Files that cannot match stay unopened: another mode's, and those
+        // on a chart osu!.db does not list.
+        let mut fresh = HeaderCache::default();
+        scan(&dir, &db, 10, Some(&query), &mut fresh).unwrap();
+        assert_eq!(fresh.entries.len(), expect.len());
+        // The player name is not searched.
         let player = Query::parse(&all[0].player).unwrap();
-        let (by_player, _) = scan(&dir, &db, &[], 10, Some(&player), &mut cache).unwrap();
-        assert!(by_player.iter().any(|x| x.id == all[0].id));
+        let mut fresh = HeaderCache::default();
+        assert_eq!(scan(&dir, &db, 10, Some(&player), &mut fresh).unwrap(), (Vec::new(), false));
+        assert!(fresh.entries.is_empty());
         let none = Query::parse("no-such-map-qqq").unwrap();
-        assert_eq!(scan(&dir, &db, &[], 10, Some(&none), &mut cache).unwrap(), (Vec::new(), false));
-
-        // scores.db settles a search without opening the file: it names
-        // another player for the newest replay, so a fresh cache searching
-        // that replay's real player skips it unread; a non-mania record
-        // skips it too.
-        let ticks = |x: &RecentReplay| parse_name(x.id.strip_prefix("stable:").unwrap()).unwrap().1 as i64 + FILETIME_TO_TICKS;
-        let record = |mode: u8, player: &str| ScoreEntry {
-            mode,
-            beatmap_md5: all[0].beatmap_md5.clone(),
-            player_name: player.into(),
-            count_300: 0,
-            count_100: 0,
-            count_50: 0,
-            count_geki: 0,
-            count_katu: 0,
-            count_miss: 0,
-            score: 0,
-            max_combo: 0,
-            perfect: false,
-            mods: 0,
-            timestamp_ticks: ticks(&all[0]),
-            online_id: 0,
-            replay_md5: String::new(),
-        };
-        for scores in [vec![(String::new(), vec![record(3, "Nobody")])], vec![(String::new(), vec![record(0, &all[0].player)])]] {
-            let mut fresh = HeaderCache::default();
-            let (hits, _) = scan(&dir, &db, &scores, 10, Some(&player), &mut fresh).unwrap();
-            assert!(hits.iter().all(|x| x.id != all[0].id));
-            assert!(!fresh.entries.contains_key(&all[0].replay_path));
-        }
-        let scores = vec![(String::new(), vec![record(3, &all[0].player)])];
-        let (hits, _) = scan(&dir, &db, &scores, 10, Some(&player), &mut HeaderCache::default()).unwrap();
-        assert!(hits.iter().any(|x| x.id == all[0].id));
-        // Two records under one key settle nothing: the header decides, in
-        // either order.
-        for pair in [[record(3, "Nobody"), record(3, &all[0].player)], [record(3, &all[0].player), record(3, "Nobody")]] {
-            let scores = vec![(String::new(), pair.to_vec())];
-            let mut fresh = HeaderCache::default();
-            let (hits, _) = scan(&dir, &db, &scores, 10, Some(&player), &mut fresh).unwrap();
-            assert!(hits.iter().any(|x| x.id == all[0].id));
-            assert!(fresh.entries.contains_key(&all[0].replay_path));
-        }
+        assert_eq!(scan(&dir, &db, 10, Some(&none), &mut cache).unwrap(), (Vec::new(), false));
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -532,13 +470,12 @@ mod tests {
         };
         let root = Path::new(&root);
         let entries = crate::osu_db::or_no_stable(crate::osu_db::read_file(root));
-        let scores = crate::scores_db::read_file(root).unwrap_or_default();
         let mut cache = HeaderCache::default();
         let t = Instant::now();
-        let (list, more) = scan(root, &entries, &[], 200, None, &mut cache).unwrap();
+        let (list, more) = scan(root, &entries, 200, None, &mut cache).unwrap();
         let cold = t.elapsed();
         let t = Instant::now();
-        let (again, _) = scan(root, &entries, &[], 200, None, &mut cache).unwrap();
+        let (again, _) = scan(root, &entries, 200, None, &mut cache).unwrap();
         let warm = t.elapsed();
         assert_eq!(again, list);
         // The FILETIME in each name equals the header ticks.
@@ -560,50 +497,36 @@ mod tests {
             eprintln!("newest: {} {} {:.4} {} {:?} {:?}", x.player, x.score, x.accuracy, x.rank, x.mods, x.beatmap.as_ref().map(|m| &m.title));
         }
 
-        // Worst-case search: no match, so every file scores.db does not
-        // settle is opened (cold), then the same from the cache; and the
-        // oldest listed title and the newest replay's player must be found.
+        // A search opens only files whose chart matches: none for nonsense.
         let none = Query::parse("no-such-map-qqq").unwrap();
         let mut cache = HeaderCache::default();
         let t = Instant::now();
-        let (found, more) = scan(root, &entries, &scores, 200, Some(&none), &mut cache).unwrap();
-        let cold = t.elapsed();
+        let (found, more) = scan(root, &entries, 200, Some(&none), &mut cache).unwrap();
+        eprintln!("search (no match): took={:?}", t.elapsed());
         assert_eq!((found.len(), more), (0, false));
-        let t = Instant::now();
-        let _ = scan(root, &entries, &scores, 200, Some(&none), &mut cache).unwrap();
-        let warm = t.elapsed();
-        eprintln!("search (no match): opened={} cold={cold:?} warm={warm:?}", cache.entries.len());
+        assert!(cache.entries.is_empty());
         if let Some(title) = list.last().and_then(|x| x.beatmap.as_ref()).map(|m| m.title.clone()) {
             let q = Query::parse(&title).unwrap();
-            let (hits, _) = scan(root, &entries, &scores, 200, Some(&q), &mut cache).unwrap();
+            let (hits, _) = scan(root, &entries, 200, Some(&q), &mut cache).unwrap();
             assert!(hits.iter().any(|x| Some(x) == list.last()), "{title}");
         }
-        // A replay far past the first page (the oldest one opened above):
+        // A replay far past the first page (the oldest one with metadata):
         // found by its title with a large limit.
-        let first_page: HashSet<&str> = list.iter().map(|x| x.id.as_str()).collect();
-        let oldest = cache
-            .entries
-            .values()
-            .filter_map(|v| v.2.as_ref())
-            .filter(|r| !first_page.contains(r.id.as_str()))
-            .min_by_key(|r| r.played_at_ms)
-            .cloned();
-        let old_title = oldest.as_ref().and_then(|r| {
-            let md5 = r.beatmap_md5.to_ascii_lowercase();
-            entries.iter().find(|e| e.md5.to_ascii_lowercase() == md5 && e.mode == 3).map(|e| e.title.clone())
-        });
-        if let (Some(old), Some(title)) = (oldest, old_title) {
-            let q = Query::parse(&title).unwrap();
-            let (hits, _) = scan(root, &entries, &scores, 100_000, Some(&q), &mut cache).unwrap();
+        let (everything, _) = scan(root, &entries, 100_000, None, &mut cache).unwrap();
+        if let Some(old) = everything.iter().skip(200).rev().find(|r| r.beatmap.is_some()) {
+            let title = &old.beatmap.as_ref().unwrap().title;
+            let q = Query::parse(title).unwrap();
+            let (hits, _) = scan(root, &entries, 100_000, Some(&q), &mut cache).unwrap();
             assert!(hits.iter().any(|x| x.id == old.id), "{title}");
             eprintln!("old replay found by title: {title} ({} hits)", hits.len());
         }
+        // The player name is not searched: every hit matches on chart text.
         if let Some(newest) = list.first() {
             let q = Query::parse(&newest.player).unwrap();
             let t = Instant::now();
-            let (hits, _) = scan(root, &entries, &scores, 200, Some(&q), &mut HeaderCache::default()).unwrap();
-            eprintln!("search by player (cold): hits={} took={:?}", hits.len(), t.elapsed());
-            assert_eq!(hits.first(), Some(newest));
+            let (hits, _) = scan(root, &entries, 200, Some(&q), &mut HeaderCache::default()).unwrap();
+            eprintln!("search by player name (cold): hits={} took={:?}", hits.len(), t.elapsed());
+            assert!(hits.iter().all(|x| q.matches(x)));
         }
     }
 }

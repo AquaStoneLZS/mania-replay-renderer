@@ -119,6 +119,7 @@
 
 .recent-search {
   display: flex;
+  flex-shrink: 0; /* the long list below would otherwise squash it */
   align-items: center;
   gap: 10px;
   margin: 0 22px 12px;

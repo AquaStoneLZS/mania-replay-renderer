@@ -213,7 +213,7 @@ async function openAutoSession(chartPath, keepPosition, rate = store.get().autoR
     const skinStack = ctx.skins.currentStack();
     stepLoading(0.1, 'load.stage.read');
     const data = unwrap(await invoke('preview_load_chart', {
-      chartPath, skinNames: skinStack, cached: cachedContentKeys(),
+      chartPath, skinNames: skinStack, rate, cached: cachedContentKeys(),
     }));
     stepLoading(0.6, 'load.stage.session');
     const next = createAutoPreview(data, rate);

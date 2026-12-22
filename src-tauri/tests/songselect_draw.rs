@@ -262,3 +262,24 @@ fn new_score_arrow_marks_only_rows_with_an_age() {
     assert_eq!(px(mid, mid).alpha(), 255, "arrow shaft at the centre");
     assert_eq!(px(0, 0).alpha(), 0, "corner stays clear");
 }
+
+#[test]
+fn info_lines_take_the_mod_colours() {
+    // stable behaviour: DT/HT recolour the length/BPM line, HR/EZ the OD/HP
+    // line; the other lines stay white.
+    let mut skin = empty_skin();
+    let slots: Vec<u32> = (0..5)
+        .map(|i| skin.add_dynamic(&format!("__ss_info{i}"), tiny_skia::Pixmap::new(4, 4).unwrap()).slot)
+        .collect();
+    let colours = |data: &SsData| -> Vec<[u8; 3]> {
+        let list = build(&skin, data, SETTLED);
+        slots.iter().map(|slot| {
+            let tint = list.iter().find(|sp| sp.tex == *slot).expect("info line drawn").tint;
+            [0, 1, 2].map(|i| (tint[i] / tint[3] * 255.0).round() as u8)
+        }).collect()
+    };
+    const WHITE: [u8; 3] = [255; 3];
+    assert_eq!(colours(&data()), [WHITE; 5]);
+    let modded = SsData { rate_colour: Some(c::INFO_RAISED), difficulty_colour: Some(c::INFO_LOWERED), ..data() };
+    assert_eq!(colours(&modded), [WHITE, WHITE, c::INFO_RAISED, WHITE, c::INFO_LOWERED]);
+}

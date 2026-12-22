@@ -574,6 +574,7 @@ fn preview_load_bytes_blocking(
             .map(|osu_path| local_scores(&app, Path::new(osu_path), &chart_md5))
             .unwrap_or_default(),
         Some(&replay),
+        replay.rate(),
     );
     let date_text = format_osr_date_unix(
         (replay.timestamp_ticks - 621_355_968_000_000_000) / 10_000,
@@ -737,10 +738,11 @@ async fn preview_load_chart(
     app: AppHandle,
     chart_path: String,
     skin_names: Vec<String>,
+    rate: f32,
     cached: Option<Vec<String>>,
 ) -> Value {
     let held = held_keys(cached);
-    run_blocking(move || preview_load_chart_blocking(app, chart_path, skin_names, &held)).await
+    run_blocking(move || preview_load_chart_blocking(app, chart_path, skin_names, rate, &held)).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -748,6 +750,7 @@ fn preview_load_chart_blocking(
     app: AppHandle,
     chart_path: String,
     skin_names: Vec<String>,
+    rate: f32,
     held: &std::collections::HashSet<String>,
 ) -> Value {
     let config = shell::config_store::load(&app);
@@ -852,6 +855,7 @@ fn preview_load_chart_blocking(
                 &profile,
                 &scores,
                 None,
+                rate,
             )
         };
         match (db, folder) {
@@ -1332,6 +1336,8 @@ fn chart_entries(
             total_time: 0,
             bpm,
             stars: None,
+            stars_dt: None,
+            stars_ht: None,
             modified: 0,
             last_played: 0,
             status: 0,
@@ -1843,15 +1849,12 @@ fn recent_list(app: &AppHandle, limit: usize, query: Option<&recent::Query>) -> 
             stable_status.found = true;
             if dir.join("Data").join("r").is_dir() {
                 // No readable osu!.db still lists the replays, without
-                // metadata; scores.db (a search's player names) is optional.
-                let (entries, scores) = match app.state::<std::sync::Mutex<DbResident>>().lock() {
-                    Ok(mut guard) => (
-                        osu_db::or_no_stable(cached_osu_entries(&mut guard, dir)),
-                        query.and_then(|_| cached_scores(&mut guard, dir).ok()).unwrap_or_default(),
-                    ),
+                // metadata (which a search needs).
+                let entries = match app.state::<std::sync::Mutex<DbResident>>().lock() {
+                    Ok(mut guard) => osu_db::or_no_stable(cached_osu_entries(&mut guard, dir)),
                     Err(_) => Default::default(),
                 };
-                recent::stable::scan(dir, &entries, &scores, limit, query, &mut header_cache).unwrap_or_else(|e| {
+                recent::stable::scan(dir, &entries, limit, query, &mut header_cache).unwrap_or_else(|e| {
                     stable_status.error = Some(e);
                     (Vec::new(), false)
                 })

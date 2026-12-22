@@ -83,8 +83,8 @@ pub struct SourceStatus {
 }
 
 /// A start-screen search: whitespace-separated terms, each of which must
-/// occur (case-insensitive) in one of the replay's title, artist (both
-/// scripts), difficulty name, mapper or player name.
+/// occur (case-insensitive) in the chart's title, artist (both scripts),
+/// difficulty name or mapper. A replay without chart metadata never matches.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Query {
     terms: Vec<String>,
@@ -98,19 +98,13 @@ impl Query {
     }
 
     pub fn matches(&self, replay: &RecentReplay) -> bool {
-        self.matches_fields(&replay.player, replay.beatmap.as_ref())
+        replay.beatmap.as_ref().is_some_and(|m| self.matches_beatmap(m))
     }
 
-    /// [`Query::matches`] on the searched fields alone.
-    pub fn matches_fields(&self, player: &str, beatmap: Option<&BeatmapMeta>) -> bool {
-        let mut fields = vec![player.to_lowercase()];
-        if let Some(m) = beatmap {
-            for text in [&m.title, &m.title_unicode, &m.artist, &m.artist_unicode, &m.version, &m.creator] {
-                if !text.is_empty() {
-                    fields.push(text.to_lowercase());
-                }
-            }
-        }
+    /// [`Query::matches`] on the chart metadata alone.
+    pub fn matches_beatmap(&self, m: &BeatmapMeta) -> bool {
+        let fields = [&m.title, &m.title_unicode, &m.artist, &m.artist_unicode, &m.version, &m.creator]
+            .map(|text| text.to_lowercase());
         self.terms.iter().all(|term| fields.iter().any(|field| field.contains(term.as_str())))
     }
 }
@@ -150,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn query_matches_every_term_in_any_field() {
+    fn query_matches_every_term_in_any_chart_field() {
         let meta = BeatmapMeta {
             artist: "DJ Mars".into(),
             title: "Lemon Tree".into(),
@@ -167,11 +161,14 @@ mod tests {
         assert!(hit("lemon"));
         assert!(hit("MARS challenge"));
         assert!(hit("レモン"));
-        assert!(hit("play mapper"));
+        assert!(hit("mapper"));
         assert!(!hit("lemon orange"));
-        // No metadata: only the player name can match.
+        // The player name is not searched.
+        assert!(!hit("player"));
+        assert!(!hit("lemon player"));
+        // No metadata: nothing matches, the player name included.
         let bare = replay("Someone", None);
-        assert!(Query::parse("some").unwrap().matches(&bare));
+        assert!(!Query::parse("some").unwrap().matches(&bare));
         assert!(!Query::parse("lemon").unwrap().matches(&bare));
     }
 

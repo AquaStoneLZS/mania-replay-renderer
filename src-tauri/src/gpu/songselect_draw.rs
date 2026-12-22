@@ -27,6 +27,11 @@ pub mod c {
     pub const INFO_STYLES: [TextStyle; 5] = [
         TextStyle::new(18.0), TextStyle::new(12.0), TextStyle::new(12.0).bold(), TextStyle::new(12.0), TextStyle::new(8.0),
     ];
+    /// Line 3 (length/BPM) under DT/HT and line 5 (OD/HP) under HR/EZ:
+    /// pink when the mod raises the values, light blue when it lowers them
+    /// (stable 实机行为).
+    pub const INFO_RAISED: [u8; 3] = [246, 154, 161];
+    pub const INFO_LOWERED: [u8; 3] = [173, 216, 230];
     /// ranked 状态图标（实机：标题左侧浅蓝双箭头；内置图，程序化近似）。
     pub const RANKED_ICON: (f32, f32, f32, f32) = (10.2, 8.5, 18.8, 18.8);
     pub const RANKED_COLOUR: [u8; 3] = [130, 220, 255];
@@ -326,6 +331,12 @@ pub struct SsData {
     /// 填入；None = 行底不闪。
     #[serde(skip)]
     pub pulse: Option<Pulse>,
+    /// Colours of info lines 3 and 5 when the mods change their values
+    /// (filled by the session); None = white.
+    #[serde(skip)]
+    pub rate_colour: Option<[u8; 3]>,
+    #[serde(skip)]
+    pub difficulty_colour: Option<[u8; 3]>,
 }
 
 /// 场景时间单位下的拍长与 t = 0 时的拍内相位（0..1）。
@@ -773,7 +784,13 @@ pub(crate) fn build_interactive_draw_list(
     }
     for i in 0..5 {
         let (x, y) = c::INFO_POS[i];
-        push_text(out, gpu_skin, &format!("__ss_info{i}"), x, y, Origin::TopLeft, k, a, [1.0; 3]);
+        let colour = match i {
+            2 => data.rate_colour,
+            4 => data.difficulty_colour,
+            _ => None,
+        };
+        let rgb = colour.map_or([1.0; 3], |c| c.map(|v| f32::from(v) / 255.0));
+        push_text(out, gpu_skin, &format!("__ss_info{i}"), x, y, Origin::TopLeft, k, a, rgb);
     }
     for (rect_from_right, name, text) in [
         (c::DROP_GROUP, art::DROP_GROUP, "__ss_group"),

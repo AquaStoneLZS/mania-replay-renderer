@@ -131,6 +131,18 @@ fn set_key(e: &BeatmapEntry) -> &str {
     if e.folder_name.is_empty() { &e.filename } else { &e.folder_name }
 }
 
+/// osu!.db star rating at the session's playback rate (stable 实机行为: the
+/// info line, the rows' stars and their order follow the mods). osu!.db only
+/// knows the stock DT and HT speeds, so a lazer replay's custom speed has none.
+fn stars_at(e: &BeatmapEntry, rate: f32) -> Option<f32> {
+    match rate {
+        1.0 => e.stars,
+        1.5 => e.stars_dt,
+        0.75 => e.stars_ht,
+        _ => None,
+    }
+}
+
 /// Song-select payload plus the extra images (thumbnails, avatar) the
 /// session decodes into dynamic textures. Image keys are `<name>.png`; the
 /// payload refers to them without the extension.
@@ -152,6 +164,7 @@ pub fn build(
     profile: &Profile,
     scores: &[crate::scores_db::ScoreEntry],
     current: Option<&crate::osr::Replay>,
+    rate: f32,
 ) -> SongSelect {
     let settings = read_settings(osu_root);
     // Rows of this chart's own set resolve through a lazer set's file list.
@@ -181,7 +194,7 @@ pub fn build(
     match selected {
         Some(index) => {
             let mut group = groups[index].clone();
-            let by_stars = |e: &BeatmapEntry| e.stars.unwrap_or(f32::MAX);
+            let by_stars = |e: &BeatmapEntry| stars_at(e, rate).unwrap_or(f32::MAX);
             group.sort_by(|a, b| by_stars(a).total_cmp(&by_stars(b)));
             if let Some(at) = group.iter().position(|e| e.md5.eq_ignore_ascii_case(this_md5)) {
                 if at >= MAX_ROWS {
@@ -195,7 +208,7 @@ pub fn build(
                 diffs.push(json!({
                     "version": e.version,
                     "keys": e.cs.round().max(1.0) as i64,
-                    "stars": e.stars,
+                    "stars": stars_at(e, rate),
                     "selected": e.md5.eq_ignore_ascii_case(this_md5),
                     "played": e.last_played > 0,
                     "thumb": thumbs.add(&chart_of(e), stored),
@@ -236,7 +249,7 @@ pub fn build(
                 diffs.push(json!({
                     "version": e.version,
                     "keys": e.cs.round().max(1.0) as i64,
-                    "stars": e.stars,
+                    "stars": stars_at(e, rate),
                     "selected": selected,
                     "played": e.last_played > 0,
                     "thumb": thumbs.add(&path, stored),
@@ -517,10 +530,18 @@ mod tests {
             total_time: 0,
             bpm: 180.0,
             stars: Some(stars),
+            stars_dt: Some(stars * 1.4),
+            stars_ht: Some(stars * 0.8),
             modified,
             last_played: 0,
             status: 4,
         }
+    }
+
+    #[test]
+    fn stars_follow_the_rate() {
+        let e = entry("T", "f", "V", 1, 5.0);
+        assert_eq!([1.0, 1.5, 0.75, 1.2].map(|rate| stars_at(&e, rate)), [Some(5.0), Some(7.0), Some(4.0), None]);
     }
 
     #[test]

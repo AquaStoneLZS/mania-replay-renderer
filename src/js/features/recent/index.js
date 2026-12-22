@@ -11,7 +11,7 @@
 // - The dock button reopens the start screen as an overlay over the open
 //   session (playback pauses); Esc / × / picking a replay hides it.
 // - Thumbnails load lazily (IntersectionObserver) and are cached per beatmap.
-// - Search (title / artist / difficulty / mapper / player) asks the backend
+// - Search (title / artist / difficulty / mapper) asks the backend
 //   with a query, so every stored replay is searched, not only the loaded
 //   page; the unfiltered list keeps polling underneath, so NEW detection
 //   and the toast work the same while searching. Typing anywhere on the

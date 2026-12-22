@@ -49,6 +49,10 @@ pub struct BeatmapEntry {
     pub bpm: f32,
     /// Nomod star rating from the mania stars group (None when absent).
     pub stars: Option<f32>,
+    /// The same group's DT and HT star ratings. HR/EZ do not change mania
+    /// stars: their entries in the db repeat these values.
+    pub stars_dt: Option<f32>,
+    pub stars_ht: Option<f32>,
     /// "Last modification time" (Windows ticks). Song select's "Date Added"
     /// sort orders beatmaps by this field, ascending (stable 实机录像反推).
     pub modified: i64,
@@ -62,10 +66,11 @@ pub struct BeatmapEntry {
 /// One star-rating group: `int count`, then `count` protobuf-style tagged
 /// pairs — tag 0x08 + int32 mods + tag 0x0c + float32 stars (tag 0x0d +
 /// double64 stars before version 20250107).
-/// Returns the nomod (`mods == 0`) star rating when present.
-fn read_stars(data: &[u8], pos: &mut usize, double_stars: bool) -> Result<Option<f32>, crate::osr::ParseError> {
+/// Returns the nomod, DT and HT star ratings when present.
+fn read_stars(data: &[u8], pos: &mut usize, double_stars: bool) -> Result<[Option<f32>; 3], crate::osr::ParseError> {
+    use crate::mods::bits::{DOUBLE_TIME, HALF_TIME};
     let count = read_i32(data, pos)?.max(0) as usize;
-    let mut nomod = None;
+    let mut found = [None; 3];
     for _ in 0..count {
         let _tag_mods = read_u8(data, pos)?;
         let mods = read_i32(data, pos)?;
@@ -75,11 +80,11 @@ fn read_stars(data: &[u8], pos: &mut usize, double_stars: bool) -> Result<Option
         } else {
             read_f32(data, pos)?
         };
-        if mods == 0 {
-            nomod = Some(stars);
+        if let Some(i) = [0, DOUBLE_TIME, HALF_TIME].iter().position(|&m| m == mods as u32) {
+            found[i] = Some(stars);
         }
     }
-    Ok(nomod)
+    Ok(found)
 }
 
 /// Parse an `osu!.db` file into its beatmap entries (order preserved).
@@ -120,7 +125,7 @@ pub fn read(data: &[u8]) -> Result<Vec<BeatmapEntry>, crate::osr::ParseError> {
         read_stars(data, &mut pos, double_stars)?; // osu!standard
         read_stars(data, &mut pos, double_stars)?; // taiko
         read_stars(data, &mut pos, double_stars)?; // catch
-        let stars = read_stars(data, &mut pos, double_stars)?; // mania
+        let [stars, stars_dt, stars_ht] = read_stars(data, &mut pos, double_stars)?; // mania
         let drain_time = read_i32(data, &mut pos)?; // seconds
         let total_time = read_i32(data, &mut pos)?; // milliseconds
         let _preview_time = read_i32(data, &mut pos)?;
@@ -192,6 +197,8 @@ pub fn read(data: &[u8]) -> Result<Vec<BeatmapEntry>, crate::osr::ParseError> {
             total_time,
             bpm,
             stars,
+            stars_dt,
+            stars_ht,
             modified,
             last_played,
             status,
@@ -267,6 +274,11 @@ mod tests {
             );
             if let Some(stars) = e.stars {
                 assert!(stars > 0.0 && stars < 40.0, "stars out of range: {stars}");
+                // Placeholder charts (a few notes) rate about 0 at any speed.
+                if stars > 1.0 {
+                    let (dt, ht) = (e.stars_dt.expect("DT stars"), e.stars_ht.expect("HT stars"));
+                    assert!(dt > stars && stars > ht, "DT > nomod > HT: {}", e.version);
+                }
             }
         }
         let sample = mania.first().unwrap();

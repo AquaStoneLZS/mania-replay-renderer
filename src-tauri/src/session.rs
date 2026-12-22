@@ -372,7 +372,7 @@ impl RenderSession {
         let mut gpu_skin = crate::gpu::GpuSkin::build(&loaded, &probe);
         let (census_taps, census_holds) = note_census(&notes);
         // Song-select metadata ends at the last object, before the playfield tail.
-        let bpm_text = bpm_display_text(&chart, last_hit_ms, bpm);
+        let bpm_text = bpm_display_text(&chart, last_hit_ms, bpm, rate);
         let ss_font = setup_scene_assets(
             &mut gpu_skin,
             &images,
@@ -387,7 +387,7 @@ impl RenderSession {
             keys,
             census_taps,
             census_holds,
-            last_hit_ms,
+            last_hit_ms / rate,
             &bpm_text,
         );
         let mod_icons = crate::gpu::mod_icons::slots(mods, |bit| {
@@ -542,7 +542,7 @@ impl RenderSession {
         );
         let mut gpu_skin = crate::gpu::GpuSkin::build(&loaded, &probe);
         let (census_taps, census_holds) = note_census(&notes);
-        let bpm_text = bpm_display_text(&chart, last_hit_ms, bpm);
+        let bpm_text = bpm_display_text(&chart, last_hit_ms, bpm, rate);
         let ss_font = setup_scene_assets(
             &mut gpu_skin,
             &images,
@@ -557,7 +557,7 @@ impl RenderSession {
             keys,
             census_taps,
             census_holds,
-            last_hit_ms,
+            last_hit_ms / rate,
             &bpm_text,
         );
         let resources = crate::beatmap_resources::collect(
@@ -675,7 +675,18 @@ impl RenderSession {
         // 偏离 stable：游玩内榜排除正在播放的回放
         // (song-select rows keep it).
         let play_board = board::without_current(&data.scores);
-        self.ss_data = Some(crate::gpu::songselect_draw::SsData { pulse: self.ss_pulse, play_board, ..data });
+        use crate::gpu::songselect_draw::c;
+        use crate::mods::bits::{EASY, HARD_ROCK};
+        let colour = |raised: bool, lowered: bool| {
+            if raised { Some(c::INFO_RAISED) } else { lowered.then_some(c::INFO_LOWERED) }
+        };
+        self.ss_data = Some(crate::gpu::songselect_draw::SsData {
+            pulse: self.ss_pulse,
+            play_board,
+            rate_colour: colour(self.rate > 1.0, self.rate < 1.0),
+            difficulty_colour: colour(self.mods.has(HARD_ROCK), self.mods.has(EASY)),
+            ..data
+        });
         // Rebuild rank history against the new local scores on the next frame.
         self.processor = None;
         self.last_now_rel = f32::NEG_INFINITY;
@@ -737,35 +748,14 @@ impl RenderSession {
                 }
             }
         }
-        use crate::gpu::songselect_draw::c;
         // 成绩范围下拉头："本地排行" 14 号带投影；空态框是客户端内置图，
         // 这里只是近似（英文文本）。
         add_text(gpu_skin, font, "__ss_lb_title", "本地排行", &TextStyle::new(14.0).shadow());
         add_scene_line(gpu_skin, font, "__ss_lb_empty", "No records set!", c::LB_EMPTY_TEXT.2, false);
-        // 信息第 5 行：Keys/OD/HP（构造期值）+ Star Rating（选中难度的
-        // payload stars；无 → 占位破折号），8 号。
+        // Info line 5, size 8.
         if let Some((keys, od, hp)) = self.ss_ctx {
-            let star_text = data
-                .diffs
-                .iter()
-                .find(|d| d.selected)
-                .and_then(|d| d.stars)
-                .map_or("—".to_string(), |v| format!("{v:.2}"));
-            // stable 版式：OD/HP 整数无小数尾（9.0 → 9），★ 跟随星级。
-            let num = |v: f32| -> String {
-                if (v - v.round()).abs() < 0.05 {
-                    format!("{:.0}", v)
-                } else {
-                    format!("{v:.1}")
-                }
-            };
-            // 星值缺失（AUTO 兜底路径无 osu!.db 星级）时留破折号、不接 ★。
-            let star_suffix = if star_text == "—" { "" } else { "★" };
-            let text = format!(
-                "Keys:{keys} OD:{} HP:{} Star Rating: {star_text}{star_suffix}",
-                num(od),
-                num(hp)
-            );
+            let stars = data.diffs.iter().find(|d| d.selected).and_then(|d| d.stars);
+            let text = info_stats_text(keys, self.mods.hp_drain(od), self.mods.hp_drain(hp), self.rate, stars);
             add_text(gpu_skin, font, "__ss_info4", &text, &c::INFO_STYLES[4]);
         }
         // 分组/排序下拉头（读玩家 osu! 设置）：13 号带投影。
@@ -2513,18 +2503,32 @@ fn add_select_art(gpu_skin: &mut crate::gpu::GpuSkin) {
     }
 }
 
+/// Song-select info line 5 (stable 实机行为): `0.##` numbers, a small
+/// triangle after OD and HP under DT/HT, stars cut (not rounded) to two
+/// decimals. Unknown stars (chart not in osu!.db, or a lazer custom speed)
+/// show a dash without the ★.
+fn info_stats_text(keys: usize, od: f64, hp: f64, rate: f32, stars: Option<f64>) -> String {
+    let num = |v: f64| format!("{}", (v * 100.0).round_ties_even() / 100.0);
+    let arrow = if rate > 1.0 { "▴" } else if rate < 1.0 { "▾" } else { "" };
+    let stars = stars.map_or("—".to_string(), |v| format!("{}★", (v * 100.0).floor() / 100.0));
+    format!("Keys:{keys} OD:{}{arrow} HP:{}{arrow} Star Rating: {stars}", num(od), num(hp))
+}
+
 /// 选曲信息栏 BPM 段（stable 版式）："min-max (主)"，单 BPM 时只显示主值。
+/// Rounded first, then scaled by the rate (stable 实机行为): the range test
+/// uses the unscaled values, so 102–103 under HT reads "77-77 (77)".
 /// 取整用显式 `f32::round`（half away from zero）——`{:.0}` 的平局取偶会
 /// 把 170.5 打成 "170"，stable 显示 171。
-fn bpm_display_text(chart: &crate::osu::Beatmap, end_ms: f32, fallback: f32) -> String {
+fn bpm_display_text(chart: &crate::osu::Beatmap, end_ms: f32, fallback: f32, rate: f32) -> String {
+    let at_rate = |bpm: f32| (bpm.round() * rate).round();
     match crate::osu::bpm_summary(chart, f64::from(end_ms)) {
         // 区间判据用**取整后**的值：170.5 与 171.0 显示上同为 171，不该
         // 拼成 "171-171 (171)"。
         Some((min, max, main)) if min.round() != max.round() => {
-            format!("{}-{} ({})", min.round(), max.round(), main.round())
+            format!("{}-{} ({})", at_rate(min), at_rate(max), at_rate(main))
         }
-        Some((_, _, main)) => format!("{}", main.round()),
-        None => format!("{}", fallback.round()),
+        Some((_, _, main)) => format!("{}", at_rate(main)),
+        None => format!("{}", at_rate(fallback)),
     }
 }
 
@@ -2585,6 +2589,44 @@ mod render_mode_tests {
         assert_eq!(stable_scroll_setting(Some(32.5), 20.0), 33.0);
         assert_eq!(stable_scroll_setting(Some(32.0), 20.0), 32.0);
         assert_eq!(stable_scroll_setting(None, 22.7), 22.7);
+    }
+}
+
+#[cfg(test)]
+mod info_text_tests {
+    use super::{bpm_display_text, info_stats_text};
+    use crate::mods::{bits, ReplayMods};
+
+    #[test]
+    fn stats_line_follows_the_mods() {
+        // OD 8, HP 8, 8.47 stars under DT: the stable client's own line.
+        assert_eq!(info_stats_text(4, 8.0, 8.0, 1.5, Some(8.478)), "Keys:4 OD:8▴ HP:8▴ Star Rating: 8.47★");
+        assert_eq!(info_stats_text(7, 8.0, 7.5, 0.75, Some(4.5)), "Keys:7 OD:8▾ HP:7.5▾ Star Rating: 4.5★");
+        assert_eq!(info_stats_text(4, 8.0, 8.0, 1.0, None), "Keys:4 OD:8 HP:8 Star Rating: —");
+        let line = |bit: u32| {
+            let mods = ReplayMods(bit);
+            info_stats_text(4, mods.hp_drain(8.2), mods.hp_drain(6.5), 1.0, Some(5.0))
+        };
+        assert_eq!(line(0), "Keys:4 OD:8.2 HP:6.5 Star Rating: 5★");
+        assert_eq!(line(bits::HARD_ROCK), "Keys:4 OD:10 HP:9.1 Star Rating: 5★");
+        assert_eq!(line(bits::EASY), "Keys:4 OD:4.1 HP:3.25 Star Rating: 5★");
+    }
+
+    #[test]
+    fn bpm_follows_the_rate() {
+        let chart = |bpms: &[f64]| {
+            let mut text = String::from("osu file format v14\n\n[General]\nMode: 3\n\n[TimingPoints]\n");
+            for (i, bpm) in bpms.iter().enumerate() {
+                text.push_str(&format!("{},{},4,2,0,100,1,0\n", i * 10_000, 60_000.0 / bpm));
+            }
+            crate::osu::Beatmap::parse(&(text + "\n[HitObjects]\n")).unwrap()
+        };
+        let one = chart(&[238.0]);
+        assert_eq!([1.0, 1.5, 0.75].map(|rate| bpm_display_text(&one, 60_000.0, 238.0, rate)), ["238", "357", "179"]);
+        // Rounded before the rate applies: 170.6 → 171 → 256.5 → 257.
+        assert_eq!(bpm_display_text(&chart(&[170.6]), 60_000.0, 170.6, 1.5), "257");
+        assert_eq!(bpm_display_text(&chart(&[100.0, 200.0]), 60_000.0, 100.0, 1.5), "150-300 (300)");
+        assert_eq!(bpm_display_text(&chart(&[102.0, 103.0]), 60_000.0, 102.0, 0.75), "77-77 (77)");
     }
 }
 

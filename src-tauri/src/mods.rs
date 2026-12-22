@@ -165,6 +165,7 @@ impl ReplayMods {
     }
 
     /// 掉血难度：HR ×1.4（封顶 10）、EZ ×0.5（osu 官方 wiki：Game modifier）。
+    /// The OD on the song-select info line follows the same formula.
     pub fn hp_drain(self, base: f32) -> f64 {
         let hp = f64::from(base);
         if self.has(HARD_ROCK) {

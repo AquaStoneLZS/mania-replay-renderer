@@ -254,6 +254,35 @@ pub const GDI_ADVANCE: f32 = 1.0304;
 /// coverage^0.7 matches GDI+'s total ink on the same strings (fitted).
 pub const GDI_COVERAGE_GAMMA: f32 = 0.7;
 
+/// The small triangles ▴ ▾ of the song-select info line, which neither
+/// Segoe UI nor YaHei carries: stable's text falls back to another system
+/// font for them. Outline (em units) and 0.5 em advance fitted to a stable
+/// screenshot.
+fn small_triangle(ch: char, em: f32) -> Option<(fontdue::Metrics, Vec<u8>)> {
+    const SAMPLES: usize = 8;
+    let up = match ch {
+        '▴' => true,
+        '▾' => false,
+        _ => return None,
+    };
+    let sink = if up { 0.0 } else { 0.047 };
+    let [left, bottom, right, top] = [0.0625, 0.219 - sink, 0.4415, 0.574 - sink].map(|v| v * em);
+    let (xmin, ymin) = (left.floor() as i32, bottom.floor() as i32);
+    let (width, height) = ((right.ceil() as i32 - xmin) as usize, (top.ceil() as i32 - ymin) as usize);
+    let mut coverage = vec![0u8; width * height];
+    for (i, out) in coverage.iter_mut().enumerate() {
+        let hits = (0..SAMPLES * SAMPLES).filter(|s| {
+            let x = xmin as f32 + (i % width) as f32 + ((s % SAMPLES) as f32 + 0.5) / SAMPLES as f32;
+            let y = (ymin + height as i32) as f32 - (i / width) as f32 - ((s / SAMPLES) as f32 + 0.5) / SAMPLES as f32;
+            let rise = (y - bottom) / (top - bottom);
+            let half = (right - left) / 2.0 * if up { 1.0 - rise } else { rise };
+            (0.0..=1.0).contains(&rise) && (x - (left + right) / 2.0).abs() <= half
+        }).count();
+        *out = (hits * 255 / (SAMPLES * SAMPLES)) as u8;
+    }
+    Some((fontdue::Metrics { xmin, ymin, width, height, advance_width: 0.5 * em, ..Default::default() }, coverage))
+}
+
 /// How stable lays out one text element (its pText settings).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextStyle {
@@ -363,12 +392,17 @@ impl SceneFont {
             }
             (&face.font, ch)
         };
+        let drawn = |ch: char| {
+            let missing = !face.has(ch) && !self.cjk.as_ref().is_some_and(|c| c.has(ch));
+            missing.then(|| small_triangle(ch, em)).flatten()
+        };
         let smear_px = if smear { (em / 24.0).round().max(1.0) } else { 0.0 };
         let advance = |line: &str| -> f32 {
             line.trim_end_matches(' ').chars()
                 .map(|ch| {
-                    let (font, ch) = glyph(ch);
-                    font.metrics(ch, em).advance_width * GDI_ADVANCE + smear_px
+                    let (font, alt) = glyph(ch);
+                    let metrics = drawn(ch).map_or_else(|| font.metrics(alt, em), |(metrics, _)| metrics);
+                    metrics.advance_width * GDI_ADVANCE + smear_px
                 })
                 .sum()
         };
@@ -401,8 +435,8 @@ impl SceneFont {
             let mut pen = if style.far { box_w - pad - advance(line) } else { pad };
             let baseline = ascent + spacing * i as f32;
             for ch in line.chars() {
-                let (font, ch) = glyph(ch);
-                let (metrics, bitmap) = font.rasterize(ch, em);
+                let (font, alt) = glyph(ch);
+                let (metrics, bitmap) = drawn(ch).unwrap_or_else(|| font.rasterize(alt, em));
                 let x = pen.round() + metrics.xmin as f32;
                 let y = baseline - metrics.ymin as f32 - metrics.height as f32;
                 pen += metrics.advance_width * GDI_ADVANCE + smear_px;
@@ -457,6 +491,20 @@ impl SceneFont {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_triangles_point_up_and_down() {
+        let em = 20.0;
+        let rows = |ch: char| -> Vec<u32> {
+            let (m, bitmap) = small_triangle(ch, em).unwrap();
+            assert_eq!((m.width, m.height, m.advance_width), (8, 8, 10.0));
+            bitmap.chunks(m.width).map(|row| row.iter().map(|&c| u32::from(c)).sum()).collect()
+        };
+        let (up, down) = (rows('▴'), rows('▾'));
+        assert!(up[1] < up[4] && up[4] < up[6], "widens downwards: {up:?}");
+        assert!(down[1] > down[4] && down[4] > down[6], "narrows downwards: {down:?}");
+        assert!(small_triangle('8', em).is_none());
+    }
 
     #[test]
     fn stable_box_follows_gdi_layout() {
