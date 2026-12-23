@@ -150,8 +150,8 @@
       <!-- 计分模式：换规则重判——wasm 侧重建判定层+hub，
            判定图/combo/血条/结算全链跟随。 -->
       <div class="panel-row">
-        <span data-i18n="scoremode.title">计分模式</span>
-        <div class="score-mode-group" id="score-mode-group" role="radiogroup" aria-label="计分模式">
+        <span id="score-mode-label" data-i18n="scoremode.title">计分模式</span>
+        <div class="score-mode-group" id="score-mode-group" role="radiogroup" aria-labelledby="score-mode-label">
           <button type="button" class="score-mode-btn" data-mode="v1">V1</button>
           <button type="button" class="score-mode-btn" data-mode="v2">V2</button>
           <button type="button" class="score-mode-btn" data-mode="lazer">V3</button>
@@ -366,10 +366,11 @@
             <h3 class="lz-section-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="14" y2="6"/><line x1="18" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="8" y2="12"/><line x1="12" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="16" y2="18"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg><span data-i18n="drawer.tab.advanced">高级</span></h3>
             <pre id="debug-stats" class="debug-stats"></pre>
             <div class="settings-block">
-              <button id="pipeline-btn" class="qs-btn" title="渲染管线"></button>
-              <button id="osu-dir-btn" class="qs-btn" data-i18n="osuDir.button" title="osu! 根目录">目录</button>
-              <button id="import-btn" class="qs-btn" data-i18n="import.button" title="导入 .osz/.osk/.zip">导入包</button>
+              <button id="pipeline-btn" class="qs-btn"></button>
+              <button id="osu-dir-btn" class="qs-btn" data-i18n="osuDir.button">目录</button>
+              <button id="import-btn" class="qs-btn" data-i18n="import.button" title=".osz / .osk / .zip">导入包</button>
               <select id="lang-select" class="qs-select" title="语言"></select>
+              <button id="guide-btn" class="qs-btn" data-i18n="guide.again">重新看新手引导</button>
             </div>
             <!-- 渲染模式（features/settings）：画面按哪个游戏的界面来画。 -->
             <div class="settings-block">
@@ -519,6 +520,28 @@
         <div id="recent-toast-title" class="recent-toast-title"></div>
         <div id="recent-toast-detail" class="recent-toast-detail"></div>
       </div>
+    </div>
+
+    <!-- First-run guide (features/guide): the scrim has holes over the
+         controls of the current step, the card says what they do. -->
+    <div id="guide" class="guide" hidden>
+      <div id="guide-scrim" class="guide-scrim"></div>
+      <div id="guide-rings"></div>
+      <section id="guide-card" class="guide-card" role="dialog" aria-labelledby="guide-title" aria-describedby="guide-rows">
+        <span id="guide-arrow" class="guide-arrow" aria-hidden="true"></span>
+        <div class="guide-head">
+          <span id="guide-title" class="guide-title" aria-live="polite"></span>
+          <button id="guide-skip" type="button" class="icon-btn guide-skip">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        </div>
+        <dl id="guide-rows" class="guide-rows"></dl>
+        <div class="guide-actions">
+          <span id="guide-count" class="guide-count"></span>
+          <button id="guide-prev" type="button" class="qs-btn guide-prev" data-i18n="guide.prev">上一步</button>
+          <button id="guide-next" type="button" class="qs-btn guide-next"></button>
+        </div>
+      </section>
     </div>
   </main>
 

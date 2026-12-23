@@ -71,8 +71,8 @@ body {
 }
 
 /* z-ladder: canvas 0 < drop hint 4 < stage hud 5 < results 20 < message toast 25
-   < floating controls 30 < export card 31 < settings panel 32 < export
-   dialog 40 — the end card dims the stage but the controls stay
+   < floating controls 30 < export card 31 < settings panel 32 < first-run
+   guide 34 < export dialog 40 — the end card dims the stage but the controls stay
    reachable, like a video player's end screen. */
 
 /* --- floating widgets (docs/dev/frontend.md §3) ----------- */

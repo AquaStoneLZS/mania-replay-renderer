@@ -19,12 +19,13 @@ import drawer from './features/drawer/index.js';
 import chrome from './features/chrome/index.js';
 import exporter from './features/export/index.js';
 import recent from './features/recent/index.js';
+import guide from './features/guide/index.js';
 import rangeFill from './core/range-fill.js';
 import sfx from './core/sfx.js';
 
 const ctx = { store };
 
-const registry = [loop, keys, drop, importer, player, timeline, info, skins, settings, drawer, chrome, exporter, recent, sfx, rangeFill];
+const registry = [loop, keys, drop, importer, player, timeline, info, skins, settings, drawer, chrome, exporter, recent, guide, sfx, rangeFill];
 
 for (const mod of registry) mod.init(ctx);
 for (const mod of registry) {
@@ -47,6 +48,7 @@ async function bootstrap() {
   // 取整防手改配置的浮点值与 step=1 滑块每帧回写。
   try {
     const cfg = unwrap(await invoke('config_load'));
+    ctx.guide.restore(cfg);
     const lazerInstalled = unwrap(await invoke('lazer_installed')).installed !== false;
     lazerFellBack = cfg.render_mode === 'lazer' && !lazerInstalled;
     store.set({

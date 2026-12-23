@@ -85,6 +85,10 @@ pub struct Config {
     /// 界面音效音量 0..=1：None = 0.25。
     #[serde(default)]
     pub ui_volume: Option<f32>,
+    /// 新手引导（features/guide）：None = 从没安排过，Some(false) = 等第一次
+    /// 打开回放，Some(true) = 已看完或跳过。
+    #[serde(default)]
+    pub guide_done: Option<bool>,
 }
 
 impl Config {
@@ -130,6 +134,7 @@ impl Default for Config {
             profile_avatar: None,
             ui_sounds: None,
             ui_volume: None,
+            guide_done: None,
         }
     }
 }
@@ -228,6 +233,24 @@ mod tests {
         assert!(read(&path).unwrap().render_mode.is_none());
         write_patch(&path, json!({ "render_mode": "stable" }).as_object().unwrap().clone()).unwrap();
         assert_eq!(read(&path).unwrap().render_mode.as_deref(), Some("stable"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn guide_state_survives_other_patches_and_is_unset_in_old_configs() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../temp")
+            .join(format!("config-guide-test-{}", std::process::id()));
+        let path = dir.join("config.json");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&path, br#"{"skin_stack":[]}"#).unwrap();
+        assert!(read(&path).unwrap().guide_done.is_none());
+        let save = |patch: Value| write_patch(&path, patch.as_object().unwrap().clone()).unwrap();
+        save(json!({ "guide_done": false }));
+        save(json!({ "skin_stack": ["My Skin"] }));
+        assert_eq!(read(&path).unwrap().guide_done, Some(false));
+        save(json!({ "guide_done": true }));
+        assert_eq!(read(&path).unwrap().guide_done, Some(true));
         fs::remove_dir_all(dir).unwrap();
     }
 

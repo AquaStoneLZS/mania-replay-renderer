@@ -10,6 +10,8 @@
 // Shift+Tab (core/keys) shows all three until pressed again.
 // Pins: the settings panel open or the timeline being dragged keep the dock
 // up; while the settings panel is open the wedge stays away (same corner).
+// ctx.chrome.hold(names) keeps widgets up for the first-run guide
+// (features/guide).
 // The settings panel itself shows only while open.
 // prefers-reduced-motion: transitions are disabled globally (tokens.css).
 
@@ -31,6 +33,7 @@ let inWindow = true;
 let cursor = { x: -1, y: -1 };
 let showAll = false;
 let pinned = false;
+let held = []; // widgets the first-run guide keeps up
 let introUntil = 0;
 let introPending = false; // a session opened; start the window once it has loaded
 let lastSessionKey = null;
@@ -55,11 +58,11 @@ function evaluate() {
   // Keyboard focus only: a mouse-used slider keeps focus but must not pin.
   const focus = (key) => !!widgets[key].querySelector(':focus-visible');
   const want = {
-    dock: showAll || s.drawerOpen || s.scrubbing || hovered.dock || focus('dock')
+    dock: showAll || held.includes('dock') || s.drawerOpen || s.scrubbing || hovered.dock || focus('dock')
       || (fresh && cursor.y > window.innerHeight - BOTTOM_BAND),
-    wedge: !!s.open && !s.drawerOpen && (showAll || hovered.wedge || focus('wedge')
+    wedge: !!s.open && !s.drawerOpen && (showAll || held.includes('wedge') || hovered.wedge || focus('wedge')
       || Date.now() < introUntil || (fresh && inWedgeZone())),
-    panel: showAll || pinned || hovered.panel || focus('panel')
+    panel: showAll || held.includes('panel') || pinned || hovered.panel || focus('panel')
       || (fresh && cursor.x > window.innerWidth - RIGHT_BAND),
   };
   for (const key of Object.keys(want)) {
@@ -114,6 +117,10 @@ export default {
     ctx.chrome = {
       toggleAll() {
         showAll = !showAll;
+        evaluate();
+      },
+      hold(names) {
+        held = names;
         evaluate();
       },
     };

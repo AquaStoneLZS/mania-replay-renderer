@@ -1445,3 +1445,171 @@ input[type="range"].dock-slider:disabled {
 .mod-tag[data-type="fun"] { --mod-c: var(--mod-fun); }
 .mod-tag[data-type="system"] { --mod-c: var(--mod-system); }
 .mod-tag--more { --mod-c: var(--lz-bg2); color: var(--osu-text); }
+
+/* --- first-run guide (features/guide) --- */
+
+/* Above every other widget, below the export dialog (top layer). Only the
+   scrim and the card take clicks; the scrim's holes (clip-path, set by the
+   module) let them through to the controls. */
+.guide {
+  position: absolute;
+  inset: 0;
+  z-index: 34;
+  pointer-events: none;
+  user-select: none;
+}
+
+.guide[hidden] {
+  display: none;
+}
+
+/* The export cards (31) must not lie over the panel a step lights up. */
+.app-v2:has(> .guide:not([hidden])) > .replay-panel {
+  z-index: 32;
+}
+
+.guide-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--osu-scrim);
+  pointer-events: auto;
+}
+
+.guide-ring {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid var(--osu-accent);
+  border-radius: 8px;
+}
+
+/* A step that only shows its controls: the rings cover the holes. */
+.guide.is-locked .guide-ring {
+  pointer-events: auto;
+}
+
+.guide-card {
+  position: absolute;
+  box-sizing: border-box;
+  width: 350px;
+  padding: 14px 16px 16px;
+  border-radius: 8px;
+  background: var(--osu-accent-pressed);
+  color: var(--osu-text);
+  box-shadow: var(--shadow-pop);
+  pointer-events: auto;
+}
+
+/* The tip that points at the lit controls: a square turned 45 degrees,
+   half of it past the card's edge. */
+.guide-arrow {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  background: inherit;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.guide-card[data-side=""] .guide-arrow {
+  display: none;
+}
+
+.guide-card[data-side="above"] .guide-arrow {
+  top: 100%;
+}
+
+.guide-card[data-side="left"] .guide-arrow {
+  left: 100%;
+}
+
+.guide-card[data-side="right"] .guide-arrow {
+  left: 0;
+}
+
+.guide-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.guide-title {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 26px;
+}
+
+.guide-skip {
+  flex-shrink: 0;
+  margin-right: -6px;
+  color: inherit;
+}
+
+.guide-skip:hover {
+  background: var(--osu-accent-dim);
+}
+
+.guide-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 8px 0 14px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.guide-rows dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.guide-rows dt svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.guide-rows dd {
+  margin: 0;
+}
+
+.guide-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.guide-count {
+  margin-right: auto;
+  font-size: 12px;
+}
+
+.guide-actions .qs-btn {
+  height: 30px;
+}
+
+.guide-actions .guide-prev {
+  background: transparent;
+}
+
+.guide-prev[hidden] {
+  display: none;
+}
+
+.guide-actions .guide-prev:hover {
+  background: var(--osu-accent-dim);
+}
+
+.guide-actions .guide-next {
+  background: var(--osu-text);
+  color: var(--osu-bg);
+}
+
+.guide-actions .guide-next:hover {
+  background: var(--lz-light1);
+}
+
+.guide-card :focus-visible {
+  outline-color: var(--osu-text);
+}

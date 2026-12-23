@@ -8,7 +8,8 @@
   const I18N = {
     locale: "zh-CN",
     t(key, vars) {
-      const table = window.LOCALES[this.locale] || window.LOCALES["zh-CN"] || {};
+      // Not `this`: callers also use it detached (`const t = I18N.t`).
+      const table = window.LOCALES[I18N.locale] || window.LOCALES["zh-CN"] || {};
       let text = table[key] ?? window.LOCALES["zh-CN"]?.[key] ?? key;
       if (vars) {
         for (const [k, v] of Object.entries(vars)) {

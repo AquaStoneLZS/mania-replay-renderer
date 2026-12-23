@@ -86,8 +86,9 @@ Inter，本地打包的 woff2（OFL），可变字重 400–600。标题与重�
 - 设置面板打开、或正在拖动时间轴时，播放栏常驻。
 - 回放面板的图钉可以钉住它（不持久化）。
 - 设置面板打开时谱面信息不弹出（两者在同一角）。
+- 新手引导进行时，当前步骤要讲的部件常驻（`ctx.chrome.hold`，§20）。
 
-**z 层级**（由低到高）：画布 0 → 空状态 4 → 舞台 HUD 5 → 结算 20 → 消息提示 25 → 悬浮控件 30 → 导出卡片 31 → 设置面板 32 → 导出对话框 40。
+**z 层级**（由低到高）：画布 0 → 空状态 4 → 舞台 HUD 5 → 结算 20 → 消息提示 25 → 悬浮控件 30 → 导出卡片 31 → 设置面板 32 → 新手引导 34 → 导出对话框 40。
 
 ## 4. 谱面信息与消息提示
 
@@ -176,6 +177,7 @@ Inter，本地打包的 woff2（OFL），可变字重 400–600。标题与重�
 | 项 | 说明 |
 |---|---|
 | 环境 | osu! 目录、语言、导入包（.osz / .osk / .zip） |
+| 重新看新手引导 | 按钮，见 §20 |
 | 渲染模式 | stable / lazer；没装 lazer 时其选项禁用 |
 | 渲染管线 | 按钮，与 G 键是同一个开关 |
 | 调试信息 | 管线 / FPS / 耗时 / 档位 / 延迟 / 构建 / 会话类型，2 Hz 轮询 |
@@ -195,7 +197,7 @@ Inter，本地打包的 woff2（OFL），可变字重 400–600。标题与重�
 
 ### 保存
 
-设置项按字段合并保存进 `config.json`（键如 `stage_follow_skin`、`score_meter`、`bg_brightness`、`ui_sounds`、`render_mode`、`scene_font`、`profile_*`、`export_*`），保存失败以消息提示显示。播放音量与静音存 localStorage。
+设置项按字段合并保存进 `config.json`（键如 `stage_follow_skin`、`score_meter`、`bg_brightness`、`ui_sounds`、`render_mode`、`scene_font`、`profile_*`、`export_*`、`guide_done`），保存失败以消息提示显示。播放音量与静音存 localStorage。
 
 ## 8. 皮肤栈
 
@@ -281,6 +283,7 @@ Inter，本地打包的 woff2（OFL），可变字重 400–600。标题与重�
 | `Esc` | 逐层关闭：最近回放叠层（先清空搜索）→ 设置面板 |
 | `Shift+Tab` | 全部悬浮窗显示 / 隐藏（焦点在控件上时让给反向 Tab） |
 | `Ctrl+F` / 直接打字 | 聚焦回放搜索框（启动页可见时） |
+| `Enter` / `Esc` / `Tab` | 新手引导显示时：下一步 / 关闭引导 / 焦点只在卡片的按钮间移动（其余快捷键照常） |
 
 ### 拖放路由（`features/drop`，Tauri webview 事件）
 
@@ -356,11 +359,32 @@ dock 按钮、滑块、开关等点击后自行 blur，保证 Space 始终是播
 | 目录 | 内容 |
 |---|---|
 | `core/` | 宿主代码：`store.js`（单一状态源，同步订阅）、`ipc.js`（Tauri invoke 的唯一出口 + 错误本地化）、`loop.js`（wasm 宿主、帧渲染、音画伺服时钟、CPU / GPU 管线、transport 契约 toggle / seek / nudge / scrub* / editIntro）、`keys.js`、`segments.js`（三段时间轴常量与剪切换算，必须与 wasm 相等）、`session-gate.js`（会话重建互斥闸）、`loading.js`、`log.js`（页面错误、`console.error` / `warn` 和错误提示写进诊断日志）、`sfx.js`、`range-fill.js`、`dom.js`（`el()` 轻量工厂）、`tempo-worklet.js`（歌曲变速的 AudioWorklet） |
-| `features/` | 功能模块：`drop`（拖放与打开流程）、`import`、`player`（dock 的传输控件）、`timeline`、`info`、`skins`、`settings`、`drawer`、`chrome`（悬浮窗唤出）、`export`、`recent` |
+| `features/` | 功能模块：`drop`（拖放与打开流程）、`import`、`player`（dock 的传输控件）、`timeline`、`info`、`skins`、`settings`、`drawer`、`chrome`（悬浮窗唤出）、`export`、`recent`、`guide`（新手引导） |
 | `main.js` | 用注册表统一拉起各模块 |
 
-- 模块契约：`{ id, init(ctx), onState(state) }`。跨模块的服务挂在 `ctx` 上（`transport` / `audio` / `gpu` / `perf` / `flow` / `sessions` / `skins` / `drawer` / `chrome` / `settings` / `exporter`）。
+- 模块契约：`{ id, init(ctx), onState(state) }`。跨模块的服务挂在 `ctx` 上（`transport` / `audio` / `gpu` / `perf` / `flow` / `sessions` / `skins` / `drawer` / `chrome` / `settings` / `exporter` / `guide`）。
 - store 的订阅是同步广播：顺序敏感的写法（比如先切画布再渲染）依赖这一点，新增模块不要假设它是异步的。
+
+## 20. 新手引导（`features/guide`）
+
+第一次打开回放（或 Auto 会话）并加载完后开始：压暗整个窗口，只留当前要讲的控件，旁边的卡片说明每个按钮的用途，卡片上的箭头指向控件。共 8 步：
+
+| 步 | 照亮 | 内容 |
+|---|---|---|
+| 1 | 播放栏、回放面板、谱面信息 | 面板平时收起，移到哪里会出现，Shift+Tab |
+| 2 | 时间轴 | 三段各是什么，拖动跳转 |
+| 3 | 后退到循环的一组按钮 | 逐个按钮 |
+| 4 | 打开文件、回放列表、设置 | 逐个按钮 |
+| 5 | 回放面板：图钉、流速、背景暗化 | 逐项 |
+| 6 | 回放面板：皮肤、计分模式、判定条、进度条 | 逐项 |
+| 7 | 设置 → 皮肤（自动打开） | 启用、应用 |
+| 8 | 导出按钮 | 导出、进度与排队、去哪里重看 |
+
+- **什么时候自动开始**：config `guide_done` 为 `false` 时。启动时若它没有值、配置里也没存过任何别的设置，算新用户，写入 `false`；从旧版本升级的用户配置里已有设置，不自动开始。看完、关闭或点了导出后写 `true`；中途退出程序则下次打开回放时重新开始。
+- **重看**：设置 → 高级 →「重新看新手引导」。没有会话时提示并等下一次打开。
+- **操作**：下一步（Enter）、上一步、×（Esc）。照亮的控件可以直接用；第 1、4 步只展示不能点，因为那里的按钮会离开当前画面。
+- **跟随状态**：加载会话、应用皮肤时暂时隐藏，完成后回到同一步。第 7 步里关闭设置等于下一步；第 6 步点皮肤按钮直接到第 7 步；打开导出设置则引导结束。
+- **加一个新按钮时**：在 `STEPS` 对应步骤的 `rows` 加一行（名称键、说明键、取图标的元素），图标从真实按钮复制，名称尽量复用控件自己的文案键。
 
 ---
 

@@ -200,6 +200,24 @@
   }
 }
 
+/* --- first-run guide: fades in; the card glides from step to step -------------- */
+
+.guide {
+  transition: opacity var(--dur-in) var(--ease-out);
+}
+
+.guide-card {
+  transition:
+    left var(--dur-in) var(--ease-out),
+    top var(--dur-in) var(--ease-out);
+}
+
+@starting-style {
+  .guide {
+    opacity: 0;
+  }
+}
+
 /* --- toasts and the load card: slide / fade in, out quicker ------------------- */
 
 .recent-toast,
