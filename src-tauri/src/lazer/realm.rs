@@ -32,6 +32,10 @@ const COL_TIMESTAMP: i64 = 8;
 const COL_FLOAT: i64 = 9;
 const COL_DOUBLE: i64 = 10;
 const COL_LINK: i64 = 12;
+/// How realm-core 13 and older typed a list of links. Upgrading such a file
+/// to format 24 rewrites the column keys but leaves this value in the type
+/// array (realm-core `Spec::migrate_column_keys`, pitfalls §26).
+const COL_LEGACY_LINK_LIST: i64 = 13;
 const COL_UUID: i64 = 17;
 const ATTR_NULLABLE: i64 = 16;
 const ATTR_LIST: i64 = 32;
@@ -223,12 +227,14 @@ impl Realm {
         let keys = self.node_at(&spec, 5)?;
         // Named (public) columns come first; backlink columns follow unnamed.
         let columns = names.into_iter().enumerate()
-            .map(|(i, name)| Ok(Column {
-                name,
-                kind: types.get(i)? & 0xFFFF,
-                attrs: attrs.get(i)?,
-                leaf: (keys.get(i)? & 0xFFFF) as usize,
-            }))
+            .map(|(i, name)| {
+                let attrs = attrs.get(i)?;
+                let kind = match types.get(i)? & 0xFFFF {
+                    COL_LEGACY_LINK_LIST if attrs & ATTR_COLLECTION == ATTR_LIST => COL_LINK,
+                    kind => kind,
+                };
+                Ok(Column { name, kind, attrs, leaf: (keys.get(i)? & 0xFFFF) as usize })
+            })
             .collect::<Result<Vec<_>, String>>()?;
         let link_targets = match top.get(7)? {
             0 => Vec::new(),
@@ -636,5 +642,236 @@ mod tests {
         let node = Node { flags: 0b0000_1100, width: 8, size: 2, payload: &doubles };
         assert_eq!(node.real_bits(0, 8, 0x7ff8_0000_0000_00aa).unwrap(), Some(1.5_f64.to_bits()));
         assert_eq!(node.real_bits(1, 8, 0x7ff8_0000_0000_00aa).unwrap(), None);
+    }
+
+    fn push_ints(data: &mut Vec<u8>, flags: u8, values: &[i64]) -> i64 {
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        push_node(data, flags | 0b111, values.len(), &bytes) as i64
+    }
+
+    /// An `ArrayStringShort` of 32-byte slots.
+    fn push_names(data: &mut Vec<u8>, names: &[&str]) -> i64 {
+        let mut bytes = Vec::new();
+        for name in names {
+            let mut slot = [0; 32];
+            slot[..name.len()].copy_from_slice(name.as_bytes());
+            slot[31] = 31 - name.len() as u8;
+            bytes.extend_from_slice(&slot);
+        }
+        push_node(data, 0b1110, names.len(), &bytes) as i64
+    }
+
+    /// A table top holding `rows` rows. Columns, in leaf order: name, type
+    /// array entry, attributes, link target table key, leaf ref.
+    fn push_table(data: &mut Vec<u8>, key: i64, rows: i64, columns: &[(&str, i64, i64, i64, i64)]) -> i64 {
+        let types = push_ints(data, 0, &columns.iter().map(|c| c.1).collect::<Vec<_>>());
+        let names = push_names(data, &columns.iter().map(|c| c.0).collect::<Vec<_>>());
+        let attrs = push_ints(data, 0, &columns.iter().map(|c| c.2).collect::<Vec<_>>());
+        // The key's type bits never say 13: the upgrade rewrites them.
+        let keys = columns.iter().enumerate()
+            .map(|(leaf, c)| leaf as i64 | (if c.1 == 13 { COL_LINK } else { c.1 }) << 16 | c.2 << 22)
+            .collect::<Vec<_>>();
+        let keys = push_ints(data, 0, &keys);
+        let spec = push_ints(data, 0x40, &[types, names, attrs, 0, 0, keys]);
+        let leaves: Vec<_> = std::iter::once(rows << 1 | 1).chain(columns.iter().map(|c| c.4)).collect();
+        let cluster = push_ints(data, 0x40, &leaves);
+        let targets = push_ints(data, 0, &columns.iter().map(|c| c.3).collect::<Vec<_>>());
+        push_ints(data, 0x40, &[spec, 0, cluster, key << 1 | 1, 0, 0, 0, targets])
+    }
+
+    /// A whole file: three `Score` rows whose `Files` column has the given
+    /// type array entry and attributes, and the `File` table it links to.
+    fn score_file(files_type: i64, files_attrs: i64) -> Vec<u8> {
+        let mut data = vec![0; 24];
+        // `Files`: one leaf, no list, an inner node over two leaves.
+        let leaf = push_ints(&mut data, 0, &[2, 0, 1]);
+        let (left, right) = (push_ints(&mut data, 0, &[1]), push_ints(&mut data, 0, &[2, 0]));
+        let inner = push_ints(&mut data, 0xC0, &[0, left, right, 3 << 1 | 1]);
+        let files = push_ints(&mut data, 0x40, &[leaf, 0, inner]);
+        let first = push_ints(&mut data, 0, &[3, 0, 1]);
+        let total = push_ints(&mut data, 0, &[-5, 0, 900]);
+        let words = medium_leaf(&mut data, &["x", "y"]) as i64;
+        let words = push_ints(&mut data, 0x40, &[words, 0, 0]);
+        let ids = push_ints(&mut data, 0, &[100, 101, 102]);
+        let score = push_table(&mut data, 7, 3, &[
+            ("Total", COL_INT, 0, 0, total),
+            ("Files", files_type, files_attrs, 9, files),
+            ("First", COL_LINK, ATTR_NULLABLE, 9, first),
+            ("Words", COL_STRING, ATTR_LIST, 0, words),
+        ]);
+        let file = push_table(&mut data, 9, 3, &[("ID", COL_INT, 0, 0, ids)]);
+        let names = push_names(&mut data, &["class_Score", "class_File"]);
+        let tables = push_ints(&mut data, 0x40, &[score, file]);
+        let top = push_ints(&mut data, 0x40, &[names, tables]);
+        data[..8].copy_from_slice(&top.to_le_bytes());
+        data[16..22].copy_from_slice(b"T-DB\x18\x18");
+        data
+    }
+
+    fn file_ids(realm: &Realm) -> Result<Vec<Vec<i64>>, String> {
+        realm.table("Score")?.rows()
+            .map(|row| row.links("Files")?.iter().map(|file| Ok(file.int("ID")?.unwrap())).collect())
+            .collect()
+    }
+
+    #[test]
+    fn link_lists_read_the_same_in_both_type_encodings() {
+        for (files_type, files_attrs) in [(12, ATTR_LIST), (13, ATTR_LIST), (13, ATTR_LIST | ATTR_NULLABLE)] {
+            let realm = Realm::parse(score_file(files_type, files_attrs)).unwrap();
+            let lists = vec![vec![102, 100, 101], vec![], vec![101, 102, 100]];
+            assert_eq!(file_ids(&realm), Ok(lists), "type {files_type}");
+            let rows: Vec<_> = realm.table("Score").unwrap().rows().collect();
+            assert_eq!(rows[0].link("Files").err().unwrap(), "realm: class_Score.Files is a collection");
+            // The other columns, a plain link among them, read as ever.
+            let first: Vec<_> = rows.iter().map(|r| r.link("First").unwrap().map(|f| f.int("ID").unwrap().unwrap())).collect();
+            assert_eq!(first, [Some(102), None, Some(100)]);
+            assert_eq!(rows[0].links("First").err().unwrap(), "realm: class_Score.First is not a link list");
+            assert_eq!(rows.iter().map(|r| r.int("Total").unwrap()).collect::<Vec<_>>(), [Some(-5), Some(0), Some(900)]);
+            assert_eq!(rows[0].strings("Words").unwrap(), [Some("x"), Some("y")]);
+        }
+    }
+
+    #[test]
+    fn only_a_list_may_carry_the_legacy_link_list_type() {
+        const DICTIONARY: i64 = 64;
+        const SET: i64 = 128;
+        let errors = |files_type, files_attrs| {
+            let realm = Realm::parse(score_file(files_type, files_attrs)).unwrap();
+            let row = realm.table("Score").unwrap().rows().next().unwrap();
+            (row.links("Files").err(), row.link("Files").err())
+        };
+        for attrs in [0, ATTR_NULLABLE, DICTIONARY, SET, ATTR_LIST | DICTIONARY, ATTR_LIST | SET] {
+            let error = Some("realm: class_Score.Files has type 13, not 12".to_string());
+            assert_eq!(errors(13, attrs), (error.clone(), error), "attributes {attrs}");
+        }
+        for attrs in [DICTIONARY, SET] {
+            let not_a_list = Some("realm: class_Score.Files is not a link list".to_string());
+            let collection = Some("realm: class_Score.Files is a collection".to_string());
+            assert_eq!(errors(12, attrs), (not_a_list, collection), "attributes {attrs}");
+        }
+        for kind in [COL_INT, COL_BOOL, COL_STRING, COL_TIMESTAMP, COL_FLOAT, COL_DOUBLE, 14, COL_UUID] {
+            let error = Some(format!("realm: class_Score.Files has type {kind}, not 12"));
+            assert_eq!(errors(kind, ATTR_LIST), (error.clone(), error));
+        }
+    }
+
+    /// Every link list lazer's lookups read.
+    const LINK_LISTS: [(&str, &str); 4] = [("BeatmapSet", "Beatmaps"), ("BeatmapSet", "Files"), ("Score", "Files"), ("Skin", "Files")];
+
+    /// Where a file image keeps a column's (one-byte) type array entry.
+    fn type_entry(realm: &Realm, class: &str, column: &str) -> usize {
+        let slot = usize::from(realm.data[23] & 1) * 8;
+        let top = u64::from_le_bytes(realm.data[slot..slot + 8].try_into().unwrap());
+        assert_ne!(top, u64::MAX, "streaming-form file");
+        let tables = realm.node_at(&realm.node(top as usize).unwrap(), 1).unwrap();
+        let table = realm.node_at(&tables, realm.by_name[&format!("class_{class}")]).unwrap();
+        let spec = realm.node_at(&table, 0).unwrap();
+        let names = realm.short_strings(realm.node_at(&spec, 1).unwrap()).unwrap();
+        let index = names.iter().position(|name| name == column).unwrap();
+        let types = realm.node_at(&spec, 0).unwrap();
+        assert_eq!((types.wtype(), types.width), (0, 8));
+        let key = realm.node_at(&spec, 5).unwrap().get(index).unwrap();
+        assert_eq!((key >> 16 & 0x3F, key >> 22 & ATTR_COLLECTION), (COL_LINK, ATTR_LIST), "column key of {class}.{column}");
+        spec.get(0).unwrap() as usize + 8 + index
+    }
+
+    /// One reading of the library: sample counts and the whole content as text.
+    type Reading = Result<(Vec<(&'static str, usize)>, String), String>;
+
+    /// What the app reads through link lists: the lists themselves, the
+    /// recent replays, every beatmap's chart and files, the song-select
+    /// library and the skins.
+    fn readings(realm: &Realm, dir: &Path) -> Vec<(&'static str, Reading)> {
+        use crate::{beatmap_resources::SetFiles, lazer::{carousel, library, skin::info}, recent};
+        let lists = || {
+            let mut counts = Vec::new();
+            let mut content = Vec::new();
+            for (class, column) in LINK_LISTS {
+                let rows = realm.table(class)?.rows()
+                    .map(|row| Ok(row.links(column)?.iter().map(|obj| obj.row).collect()))
+                    .collect::<Result<Vec<Vec<usize>>, String>>()?;
+                counts.push((class, rows.iter().map(Vec::len).sum()));
+                content.push(rows);
+            }
+            Ok((counts, format!("{content:?}")))
+        };
+        let recent = || {
+            let list = recent::lazer::scan(realm, dir)?;
+            Ok((vec![("replays", list.len())], format!("{list:?}")))
+        };
+        let charts = || {
+            let (mut on_disk, mut files, mut content) = (0, 0, Vec::new());
+            for beatmap in realm.table("Beatmap")?.rows() {
+                let Some(md5) = beatmap.string("MD5Hash")? else { continue };
+                let Some(found) = library::find_beatmap(realm, dir, md5)? else { continue };
+                on_disk += usize::from(found.chart.is_file());
+                if let SetFiles::Stored(list) = &found.files {
+                    files += list.len();
+                }
+                content.push((md5, found.chart, found.files));
+            }
+            Ok((vec![("charts", content.len()), ("on disk", on_disk), ("files", files)], format!("{content:?}")))
+        };
+        let select = || {
+            let library = carousel::Library::read(realm)?;
+            let files = library.sets.iter().map(|set| set.files.len()).sum();
+            Ok((vec![("sets", library.sets.len()), ("beatmaps", library.beatmaps.len()), ("files", files)], format!("{library:?}")))
+        };
+        let skins = || {
+            let (skins, current) = (info::usable(realm, dir)?, info::current(realm, dir)?);
+            let user = skins.iter().filter(|skin| !skin.protected).count();
+            let files = skins.iter().map(|skin| skin.files.len()).sum();
+            Ok((vec![("skins", skins.len()), ("user skins", user), ("files", files)], format!("{skins:?} {current:?}")))
+        };
+        vec![("link lists", lists()), ("recent replays", recent()), ("beatmap files", charts()), ("song select", select()), ("skins", skins())]
+    }
+
+    /// The local lazer library reads the same whichever way its link lists
+    /// are typed. The types are written into copies in memory, never into
+    /// the file, so this models an upgraded library; it is not one. Prints
+    /// counts only.
+    #[test]
+    #[ignore = "needs a local lazer library with mania replays and a user skin"]
+    fn local_library_reads_the_same_with_legacy_link_list_types() {
+        let dir = crate::lazer::install::data_dir().expect("no lazer data folder");
+        // Not `Realm::open`: its error names the path.
+        let stored = Realm::parse(std::fs::read(dir.join("client.realm")).unwrap()).unwrap();
+        let entries = LINK_LISTS.map(|(class, column)| type_entry(&stored, class, column));
+        eprintln!("stored types: {:?}", entries.map(|at| stored.data[at]));
+        let expected = readings(&stored, &dir);
+        for (name, reading) in &expected {
+            let (counts, _) = reading.as_ref().unwrap();
+            eprintln!("as stored, {name}: {counts:?}");
+            assert!(counts.iter().all(|&(_, n)| n > 0), "{name}: no samples");
+        }
+        // Every case sets all four, so a library that already holds legacy
+        // types is compared with the current ones too.
+        let image = |legacy: &[usize]| {
+            let mut data = stored.data.clone();
+            for at in entries {
+                data[at] = if legacy.contains(&at) { 13 } else { 12 };
+            }
+            data
+        };
+        let current = image(&[]);
+        let mut failures = Vec::new();
+        for (case, legacy) in [("none legacy", &[][..]), ("Score.Files legacy", &entries[2..3]), ("all legacy", &entries[..])] {
+            let data = image(legacy);
+            let changed = data.iter().zip(&current).filter(|(a, b)| a != b).count();
+            assert_eq!(changed, legacy.len(), "{case}: bytes changed");
+            let realm = Realm::parse(data).unwrap();
+            for ((name, reading), (_, expected)) in readings(&realm, &dir).iter().zip(&expected) {
+                let outcome = match reading {
+                    Ok(_) if reading == expected => "same content and order".to_string(),
+                    Ok((counts, _)) => format!("DIFFERS: {counts:?}"),
+                    Err(error) => format!("FAILED: {error}"),
+                };
+                eprintln!("{case}, {name}: {outcome}");
+                if reading != expected {
+                    failures.push(format!("{case}, {name}: {outcome}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 }

@@ -33,4 +33,4 @@
 - 写"为什么"而不只写"是什么"；只写现状，不写过程——日期式的状态句、流水账、提交哈希都不要。
 - 不出现个人 ID、玩家名、皮肤名、本机路径等私人信息。
 - 改行为必须同步对应文档；过时的内容直接删除，不留僵尸段落。
-- 代码注释用稳定编号引用文档，编号一经分配不再复用：设计决策 `D1–D17` 在 [architecture.md](dev/architecture.md)，坑位 `§1–§25` 在 [dev/pitfalls/](dev/pitfalls/README.md)，前端规格按 `frontend.md §N`。
+- 代码注释用稳定编号引用文档，编号一经分配不再复用：设计决策 `D1–D17` 在 [architecture.md](dev/architecture.md)，坑位 `§1–§26` 在 [dev/pitfalls/](dev/pitfalls/README.md)，前端规格按 `frontend.md §N`。

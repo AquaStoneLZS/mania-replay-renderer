@@ -44,7 +44,7 @@
 
 | 来源 | 看什么 |
 |---|---|
-| [realm/realm-core](https://github.com/realm/realm-core/tree/v20.1.2) | Realm 文件格式（lazer `client.realm` 为 file format 24）：只读解析谱面库、文件名↔哈希映射、已装皮肤、本地成绩。排行榜读取浮点列与空值（`array_basic_tpl.hpp`、`null.hpp`）、时间戳（`array_timestamp.hpp`）和链接到独立表的嵌入对象 |
+| [realm/realm-core](https://github.com/realm/realm-core/tree/v20.1.2) | Realm 文件格式（lazer `client.realm` 为 file format 24）：只读解析谱面库、文件名↔哈希映射、已装皮肤、本地成绩。排行榜读取浮点列与空值（`array_basic_tpl.hpp`、`null.hpp`）、时间戳（`array_timestamp.hpp`）和链接到独立表的嵌入对象。旧文件升级后链接列表仍留着旧类型编号 13（`spec.cpp`、`table.cpp`，对照 v13.27.0 的 `column_type.hpp`） |
 
 ## 运行时读玩家本机（不入库、不分发）
 

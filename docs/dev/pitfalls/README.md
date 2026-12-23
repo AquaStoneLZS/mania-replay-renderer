@@ -29,6 +29,7 @@
 | §23 | [23-v2-judgement-is-per-frame.md](23-v2-judgement-is-per-frame.md) | stable 的 ScoreV2 是逐帧轮询，不能从 V1 的状态机改出来 |
 | §24 | [24-skin-lookup-exact-path.md](24-skin-lookup-exact-path.md) | 皮肤取图按相对路径精确找；`[Mania]` 里自定义的路径找不到就回退默认名 |
 | §25 | [25-stack-reload-drops-optional.md](25-stack-reload-drops-optional.md) | 皮肤栈按字节表二次解析时，会丢掉可选元素 |
+| §26 | [26-realm-legacy-link-list-type.md](26-realm-legacy-link-list-type.md) | 从旧版 lazer 升级上来的 `client.realm`，链接列表的类型编号还是 13 |
 
 ---
 
