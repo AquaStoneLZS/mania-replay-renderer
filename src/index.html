@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: http://asset.localhost file:; media-src 'self' asset: http://asset.localhost; connect-src 'self' ipc: http://ipc.localhost asset: http://asset.localhost;">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: http://asset.localhost file:; media-src 'self' asset: http://asset.localhost; connect-src 'self' ipc: http://ipc.localhost asset: http://asset.localhost https://api.github.com;">
   <style>html,body{background:#1a1418;}</style>
   <title>mania回放渲染器 · Mania Replay Renderer</title>
   <link rel="stylesheet" href="css/tokens.css">
@@ -68,6 +68,14 @@
               <button type="button" class="recent-tab" data-filter="stable" role="tab" aria-selected="false" data-i18n="recent.filter.stable">stable</button>
               <button type="button" class="recent-tab" data-filter="lazer" role="tab" aria-selected="false" data-i18n="recent.filter.lazer">lazer</button>
             </div>
+            <!-- Update notice (features/update): shown only when GitHub has a
+                 newer release; opens the release page in the browser. -->
+            <button id="update-btn" type="button" class="update-btn" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 10a6 6 0 0 1 12 0c0 4 1 5.5 2.5 7h-17C5 15.5 6 14 6 10z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/></svg>
+              <span data-i18n="update.available">有新版本</span>
+              <b id="update-version"></b>
+              <svg class="update-btn-out" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg>
+            </button>
             <button id="recent-close" type="button" class="icon-btn recent-close" hidden>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
             </button>

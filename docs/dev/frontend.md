@@ -2,7 +2,7 @@
 
 > 给开发者和 AI 编码助手看：前端现状——布局、各悬浮窗的行为、交互约定、动效与音效、样式与代码约定。改界面行为时同步本文。章节编号被代码注释引用（`frontend.md §N`），不要改动。lazer 渲染模式的画面约定见 [lazer-mode.md](lazer-mode.md)。
 
-技术形态：Tauri 2 + vanilla ES Modules，零构建、零框架（wasm-pack 是唯一的构建环节）。CSP 保持 `default-src 'self'`，字体本地打包。
+技术形态：Tauri 2 + vanilla ES Modules，零构建、零框架（wasm-pack 是唯一的构建环节）。CSP 保持 `default-src 'self'`，字体本地打包；`connect-src` 只额外放行 `https://api.github.com`（更新提醒，§9）。
 
 ## 1. 设计原则
 
@@ -226,6 +226,14 @@ Inter，本地打包的 woff2（OFL），可变字重 400–600。标题与重�
 - **不可用**：两边都找不到时给出说明和「去设置」（打开设置的高级分区并定位 osu! 目录）；单边读取失败只显示一行提示，另一边照常列出。
 - **导出默认名**：从列表打开的回放默认存为 `玩家 - 艺术家 - 曲名 [难度] (YYYY-MM-DD HHmm).mp4`（本地时间；Windows 非法字符替换为 `_`，主名最长 150 字）。拖入的回放沿用 `.osr` 文件名；Auto 会话存为 `Auto - 艺术家 - 曲名 [难度].mp4`。
 
+### 更新提醒（`features/update`）
+
+列表标题行右端的铃铛按钮「有新版本 vX.Y.Z ↗」，点击用默认浏览器打开 GitHub 的 `releases/latest` 页面；叠层里排在 × 左边。
+
+- **检查**：每次启动在后台请求一次 GitHub API 的 `releases/latest`（不含草稿和预发布版），把 `tag_name` 与程序版本（`tauri.conf.json` 的 `version`）逐段按数字比较，更高才显示。不缓存，也没有关闭或跳过，更新后自然不再出现。
+- **不显示的情况**：版本相同或更低、标签不是三段数字的版本号（开头的 `v` 可有可无）、断网或请求失败（失败只写进诊断日志）。所以发版的标签要写成 `vX.Y.Z`，并与 `version` 一致。
+- 程序不下载也不替换自己（[architecture.md](architecture.md) D18）。
+
 ### 叠层
 
 播放栏的「回放列表」按钮（没有会话时禁用）在当前会话上叠层显示整个启动页：打开时停止播放、收起设置面板，其余界面元素置为 inert；Esc、× 或选中一条回放后关闭，期间按键不传给播放快捷键。
@@ -359,7 +367,7 @@ dock 按钮、滑块、开关等点击后自行 blur，保证 Space 始终是播
 | 目录 | 内容 |
 |---|---|
 | `core/` | 宿主代码：`store.js`（单一状态源，同步订阅）、`ipc.js`（Tauri invoke 的唯一出口 + 错误本地化）、`loop.js`（wasm 宿主、帧渲染、音画伺服时钟、CPU / GPU 管线、transport 契约 toggle / seek / nudge / scrub* / editIntro）、`keys.js`、`segments.js`（三段时间轴常量与剪切换算，必须与 wasm 相等）、`session-gate.js`（会话重建互斥闸）、`loading.js`、`log.js`（页面错误、`console.error` / `warn` 和错误提示写进诊断日志）、`sfx.js`、`range-fill.js`、`dom.js`（`el()` 轻量工厂）、`tempo-worklet.js`（歌曲变速的 AudioWorklet） |
-| `features/` | 功能模块：`drop`（拖放与打开流程）、`import`、`player`（dock 的传输控件）、`timeline`、`info`、`skins`、`settings`、`drawer`、`chrome`（悬浮窗唤出）、`export`、`recent`、`guide`（新手引导） |
+| `features/` | 功能模块：`drop`（拖放与打开流程）、`import`、`player`（dock 的传输控件）、`timeline`、`info`、`skins`、`settings`、`drawer`、`chrome`（悬浮窗唤出）、`export`、`recent`、`guide`（新手引导）、`update`（更新提醒） |
 | `main.js` | 用注册表统一拉起各模块 |
 
 - 模块契约：`{ id, init(ctx), onState(state) }`。跨模块的服务挂在 `ctx` 上（`transport` / `audio` / `gpu` / `perf` / `flow` / `sessions` / `skins` / `drawer` / `chrome` / `settings` / `exporter` / `guide`）。

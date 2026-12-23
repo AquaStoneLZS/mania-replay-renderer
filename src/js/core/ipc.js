@@ -50,6 +50,15 @@ export function revealInFolder(path) {
   return window.__TAURI__.opener.revealItemInDir(path);
 }
 
+// Opens in the user's default browser.
+export function openUrl(url) {
+  return window.__TAURI__.opener.openUrl(url);
+}
+
+export function appVersion() {
+  return window.__TAURI__.app.getVersion();
+}
+
 // Streaming command reply (export progress): pass the returned channel as a
 // command argument; every backend send() lands in onMessage.
 export function channel(onMessage) {

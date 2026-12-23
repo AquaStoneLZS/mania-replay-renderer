@@ -6,7 +6,7 @@
 
 - **形态**：Tauri 单窗口小工具（Rust 后端 + vanilla JS/CSS 前端 + 单 EXE），仅支持 Windows。
 - **核心体验**：`.osr` 拖入 → 谱面自动定位（按 MD5 查本机 stable / lazer 谱面库）→ 选皮肤 → 预览即所得 → 一键导出 mp4。
-- **约束**：本地运行、不上传；判定保真；预览与导出用同一条渲染代码。
+- **约束**：本地运行、不上传，唯一的联网是启动时向 GitHub 查最新版本号（D18）；判定保真；预览与导出用同一条渲染代码。
 - **分工**：AI 助手承担代码主力；维护者负责产品决策、实机验收和测试素材。
 
 ## 2. 仓库布局
@@ -124,6 +124,7 @@ GPU 管线（`gpu/`）两边共用。tiny-skia 的 CPU 渲染器（`render/`）�
 | D15 | 前端 lazer 风格界面 | 画布全屏，界面部件是按需唤出的悬浮窗 | [frontend.md](frontend.md) |
 | D16 | 启动页的最近回放列表 | 列出本机 stable 与 lazer 的 mania 本地回放 | [frontend.md](frontend.md) §9 |
 | D17 | 界面动效、界面音效与回放搜索 | 动效与音效仿 lazer；界面音效读本机 lazer 安装 | [frontend.md](frontend.md) §9、§15、§16 |
+| D18 | 更新只提醒，不在程序内下载替换 | 发布包是解压即用的 zip，exe 没有签名，自我替换容易被杀毒软件误报 | [frontend.md](frontend.md) §9 |
 
 ## 8. 已知限制
 

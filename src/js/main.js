@@ -20,12 +20,13 @@ import chrome from './features/chrome/index.js';
 import exporter from './features/export/index.js';
 import recent from './features/recent/index.js';
 import guide from './features/guide/index.js';
+import update from './features/update/index.js';
 import rangeFill from './core/range-fill.js';
 import sfx from './core/sfx.js';
 
 const ctx = { store };
 
-const registry = [loop, keys, drop, importer, player, timeline, info, skins, settings, drawer, chrome, exporter, recent, guide, sfx, rangeFill];
+const registry = [loop, keys, drop, importer, player, timeline, info, skins, settings, drawer, chrome, exporter, recent, guide, update, sfx, rangeFill];
 
 for (const mod of registry) mod.init(ctx);
 for (const mod of registry) {
