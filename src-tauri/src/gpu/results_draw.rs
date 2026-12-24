@@ -10,7 +10,8 @@
 //! 同 depth 按创建序（push 序）：BG → overlay .05 → panel .2 →
 //! [.8 graph 框/Score/判定计数/combo·acc 计数] → [.81 maxcombo/acc 标签]
 //! → [.85 HP 曲线] → [.9 grade/判定标签] → [.94 retry/replay] →
-//! [.99 perfect + 顶部压暗条] → [.991 title + 标题三行] → [1.0 白闪]。
+//! [.99 perfect + 顶部压暗条] → [.991 title + 标题三行] → menu-back →
+//! [1.0 白闪]。
 //! mod 图标行（.92）见 `mod_icons`。
 //!
 //! Fields=8 = X 镜像锚；各常量的 x768 值已含镜像（W−300 / W−192 直用）。
@@ -96,10 +97,6 @@ pub mod c {
     pub const SCORE_SPIN_PERIOD_MS: f32 = 1000.0 / 60.0;
     /// 计数文字入场左滑距离（x768；stable x480 40 ×1.6）。
     pub const COUNT_SLIDE_X: f32 = 64.0;
-    /// BACK 按钮 @ TopLeft (21.3,700.8) 宽 121.6（stable 实机录像反推，
-    /// 实测宽 ÷1.40625 换算 x768；元素回退 ranking-back → pause-back）。
-    pub const BACK_POS: (f32, f32) = (21.3, 700.8);
-    pub const BACK_W: f32 = 121.6;
     /// 游玩尾奏（最后物件命中后）：200ms 正常（判定字自然停留）→ 300ms
     /// 整帧交叉淡出揭示全亮 BG → 呼吸拍至段尾（wasm frame_prepare_gpu
     /// 消费；尾奏机制 = 亮 BG 打底 + 旧帧整体 alpha 淡出，品红安全）。
@@ -631,26 +628,6 @@ pub fn build_results_draw_list(
                 k,
             ));
         }
-        if let Some(meta) = scene.gpu_skin.meta(&ElementKind::RankingBack) {
-            if meta.decoded {
-                // 宽 121.6 x768 等比缩放（stable 实机录像反推；不取自然
-                // 尺寸——各皮肤 pause-back 贴图尺寸各异）。
-                let s = c::BACK_W / tex_w(meta).max(1.0);
-                out.push(Sprite {
-                    tex: meta.slot,
-                    tint: [scene_a, scene_a, scene_a, scene_a],
-                    dst: [
-                        c::BACK_POS.0 * k,
-                        c::BACK_POS.1 * k,
-                        tex_w(meta) * s * k,
-                        tex_h(meta) * s * k,
-                    ],
-                    uv: UV_FULL,
-                    angle: 0.0,
-                    mode: SpriteBlend::Normal,
-                });
-            }
-        }
     }
 
     // --- depth 0.99：perfect（满连，Centre）+ 顶部黑压暗条 ---
@@ -712,6 +689,14 @@ pub fn build_results_draw_list(
                     });
                 }
             }
+        }
+    }
+
+    // --- 返回钮：与选曲页同一个 menu-back（动画帧、自然尺寸、左下贴屏角），
+    // 压在整页之上、白闪之下（stable 实机行为）---
+    if scene_a > 0.0 {
+        if let Some(meta) = scene.gpu_skin.meta_anim(&ElementKind::MenuBack, t_rel).filter(|m| m.decoded) {
+            out.push(textured(meta, 0.0, canvas_h - tex_h(meta) * k, scene_a, k));
         }
     }
 

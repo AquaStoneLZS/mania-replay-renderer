@@ -104,7 +104,6 @@ pub fn timing_for(
         | K::RankingGrade { .. }
         | K::RankingRetry
         | K::RankingReplay
-        | K::RankingBack
         | K::SongselectTop
         | K::SongselectBottom
         | K::MenuButtonBackground

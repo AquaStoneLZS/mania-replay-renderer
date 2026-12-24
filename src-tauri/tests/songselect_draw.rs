@@ -7,7 +7,7 @@
 use osr_reply_loader::gpu::songselect_draw::{
     build_select_draw_list, carousel_layout, c, cursor_at, PanelKind, SsData, SsDiff, SsPanel,
 };
-use osr_reply_loader::gpu::{GpuSkin, Sprite, SLOT_WHITE};
+use osr_reply_loader::gpu::{GpuSkin, Sprite, SpriteBlend, SLOT_WHITE};
 use osr_reply_loader::intro::{Action, Selection};
 use osr_reply_loader::skin::ElementKind;
 
@@ -94,6 +94,61 @@ fn selection_mode_is_drawn_whole_at_its_bottom_left_anchor() {
     assert!((sp.dst[0] - 224.0 * K).abs() < 0.5);
     assert!((sp.dst[1] + sp.dst[3] - 768.0 * K).abs() < 0.5, "bottom edge on the screen bottom");
     assert!((sp.dst[2] - 1143.0 * K).abs() < 0.5 && (sp.dst[3] - 930.0 * K).abs() < 0.5);
+}
+
+#[test]
+fn bottom_bar_buttons_follow_the_wider_mode_button() {
+    // Default-skin sizes: an 88-wide mode button, then 74 / 74 / 77.
+    let skin = skin_with(&[
+        ("selection-mode", 88, 90), ("selection-mods", 74, 90),
+        ("selection-random", 74, 90), ("selection-options", 77, 90),
+    ], "");
+    let list = build(&skin, &data(), SETTLED);
+    let spans = [
+        ElementKind::SelectionMode, ElementKind::SelectionMods,
+        ElementKind::SelectionRandom, ElementKind::SelectionOptions,
+    ].map(|kind| {
+        let slot = skin.meta(&kind).unwrap().slot;
+        let dst = list.iter().find(|sp| sp.tex == slot).unwrap().dst;
+        (dst[0] / K, (dst[0] + dst[2]) / K)
+    });
+    for (span, x480) in spans.iter().zip([140.0, 197.6, 245.6, 293.6]) {
+        assert!((span.0 - x480 * 1.6).abs() < 0.01, "{spans:?}");
+    }
+    assert!(spans.windows(2).all(|w| w[1].0 > w[0].1), "buttons never overlap: {spans:?}");
+}
+
+#[test]
+fn star_row_lights_up_to_the_rating() {
+    const INI: &str = "[General]\nVersion: 2.7\n[Colours]\nSongSelectActiveText: 255,0,0\nSongSelectInactiveText: 0,0,255\n";
+    let skin = skin_with(&[("star", 50, 40)], INI);
+    let slot = skin.meta(&ElementKind::Star).unwrap().slot;
+    // One row (the selected one), 3.5 stars.
+    let row = |thumbnails: bool, t: f32| {
+        let mut d = data();
+        d.diffs = vec![SsDiff { stars: Some(3.5), selected: true, ..Default::default() }];
+        d.thumbnails = thumbnails;
+        let list = build(&skin, &d, t);
+        let stars: Vec<Sprite> = list.into_iter().filter(|sp| sp.tex == slot).collect();
+        let (base, fill): (Vec<_>, Vec<_>) = stars.into_iter().partition(|sp| sp.mode == SpriteBlend::Additive);
+        (base, fill)
+    };
+    let centre = |sp: &Sprite| (sp.dst[0] + sp.dst[2] / 2.0) / K;
+    let (base, fill) = row(true, SETTLED);
+    assert_eq!((base.len(), fill.len()), (10, 4), "ten dim stars, four lit");
+    assert!(base.iter().all(|sp| (sp.dst[2] - 50.0 * 0.21 * K).abs() < 0.05));
+    assert!(base.windows(2).all(|w| (centre(&w[1]) - centre(&w[0]) - 30.0).abs() < 0.05), "pitch = 0.6 star");
+    // Full stars grow by 0.04 each; the last one shows the fraction.
+    for (sp, scale) in fill.iter().zip([1.0, 1.04, 1.08, 0.62]) {
+        assert!((sp.dst[2] - 50.0 * 0.36 * scale * K).abs() < 0.05, "{} vs {scale}", sp.dst[2]);
+        assert!(sp.tint[0] > 0.9 && sp.tint[2] < 0.01, "lit stars take the row's text colour");
+    }
+    // Without thumbnails the row starts 70 osu units further left.
+    let (plain, _) = row(false, SETTLED);
+    assert!((centre(&base[0]) - centre(&plain[0]) - 112.0).abs() < 0.05);
+    // Star j waits 50 + 80j ms, whatever the thumbnail setting is.
+    assert_eq!(row(true, 40.0).1.len(), 0);
+    assert_eq!(row(false, 200.0).1.len(), 2);
 }
 
 #[test]

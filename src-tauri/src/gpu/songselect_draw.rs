@@ -145,10 +145,14 @@ pub mod c {
     pub const CAR_BADGE_DX: f32 = 126.4;
     pub const CAR_BADGE_DY: f32 = 22.4;
     pub const CAR_BADGE_H: f32 = 38.4;
-    /// 星行 y = 行中心 +28.8；x 起点 = 行左缘 +160；步距 = 星宽 ×0.375。
+    /// 星行（stable 实机行为）：y = 行中心 +28.8；x 起点 = 三行文字左缘，
+    /// 步距 = 星宽 ×0.6。底星 = 原图 ×0.21、加色 α 30/255；亮星 = 原图
+    /// ×0.36 ×max(0.5, min(1, 星级 − j) + 0.04j)，乘该行文字色。
     pub const CAR_STAR_DY: f32 = 28.8;
-    pub const CAR_STAR_DX0: f32 = 160.0;
-    pub const CAR_STAR_STEP: f32 = 0.375;
+    pub const CAR_STAR_STEP: f32 = 0.6;
+    pub const CAR_STAR_BASE_SCALE: f32 = 0.21;
+    pub const CAR_STAR_BASE_ALPHA: f32 = 30.0 / 255.0;
+    pub const CAR_STAR_FILL_SCALE: f32 = 0.36;
     /// 星补间：第 j 颗 delay 50+80j ms、500ms OutBack。
     pub const STAR_TWEEN_MS: f32 = 500.0;
     pub const STAR_DELAY0_MS: f32 = 50.0;
@@ -167,10 +171,10 @@ pub mod c {
     pub const LEVEL_BAR: (f32, f32, f32, f32) = (757.0, 763.3, 184.0, 2.7);
     pub const LEVEL_COLOUR: [f32; 3] = [185.0 / 255.0, 145.0 / 255.0, 55.0 / 255.0];
 
-    // ---- 底栏：selection-mode @ x480 140、四钮步进 48，左下锚贴屏底，
+    // ---- 底栏：selection-mode @ x480 140、其后步进 57.6 / 48 / 48，左下锚贴屏底，
     // **自然尺寸、不裁剪**（某投皮的 1143×930 整页装饰左下角实测落在
     // (222.5–223.5, 767.5–768.3)）----
-    pub const BAR_BTN_XS: [f32; 4] = [224.0, 300.8, 377.6, 454.4];
+    pub const BAR_BTN_XS: [f32; 4] = [224.0, 316.16, 392.96, 469.76];
     pub const BAR_BTN_BOTTOM: f32 = 768.0;
     /// mode-*-small 中心（实机：4400×2900 装饰的中心匹配到 (269.5, 712.5)；
     /// wiki：画在 selection-mode 上方、中心锚）。混合 = 普通（实机误差 0.07
@@ -1069,7 +1073,7 @@ fn draw_carousel(
         }
         // 模式图标：带难度名的行才有（多难度收起组只有两行文字、无图标）。
         // 三行文字左缘（480）：T + (带模式图标 25 / 否则 8)。
-        let t = if thumbs_on { c::CAR_TEXT_T.0 } else { c::CAR_TEXT_T.1 };
+        let text_t = if thumbs_on { c::CAR_TEXT_T.0 } else { c::CAR_TEXT_T.1 };
         let shift = if version_line {
             let (dx, dy, iw, ih) = c::ICON;
             push_art(out, skin, art::PIANO, (x + dx, row.y + dy, iw, ih), k, a);
@@ -1077,7 +1081,7 @@ fn draw_carousel(
         } else {
             c::CAR_TEXT_SHIFT.1
         };
-        let (tx, ty) = (x / 1.6 + t + shift, row.y / 1.6);
+        let (tx, ty) = (x / 1.6 + text_t + shift, row.y / 1.6);
         let text = if selected { active } else { inactive };
         // 兄弟难度行：标题/艺术家行压暗（文字色与行色各半）。
         let dim = matches!(row.kind, PanelKind::Diff(_)) && !selected;
@@ -1100,25 +1104,32 @@ fn draw_carousel(
                 out.push(textured(meta, (x + c::CAR_BADGE_DX) * k, (row.y + c::CAR_BADGE_DY - h / 2.0) * k, w * k, h * k, a));
             }
         }
-        // 星行（10 底白 α0.3 + 浮点星级填充，补间 50+80j/500ms OutBack；
-        // 末颗按小数部分缩放）。
+        // 星行（10 颗底星 + 按星级点亮，补间 50+80j/500ms OutBack；末颗按
+        // 小数部分缩放）。
         if let (Some(stars), Some(star_meta)) = (stars, skin.meta(&ElementKind::Star).filter(|m| m.decoded)) {
             let n = stars.clamp(0.0, 10.0) as f32;
             let (sw, sh) = (tex_w(star_meta), tex_h(star_meta));
             let step = sw * c::CAR_STAR_STEP;
             for j in 0..10 {
-                let sx = x + c::CAR_STAR_DX0 + (j as f32 + 0.5) * step;
+                let sx = tx * 1.6 + (j as f32 + 0.5) * step;
                 let sy = row.y + c::CAR_STAR_DY;
-                out.push(textured(star_meta, sx * k - sw * k / 2.0, sy * k - sh * k / 2.0, sw * k, sh * k, 0.3 * a));
+                let star = |scale: f32, alpha: f32| {
+                    let (dw, dh) = (sw * scale * k, sh * scale * k);
+                    textured(star_meta, sx * k - dw / 2.0, sy * k - dh / 2.0, dw, dh, alpha)
+                };
+                let mut base = star(c::CAR_STAR_BASE_SCALE, c::CAR_STAR_BASE_ALPHA * a);
+                base.mode = SpriteBlend::Additive;
+                out.push(base);
                 if (j as f32) < n {
                     let delay = c::STAR_DELAY0_MS + c::STAR_DELAY_STEP_MS * j as f32;
                     let tt = ((t - delay) / c::STAR_TWEEN_MS).clamp(0.0, 1.0);
                     let prog = if t < delay { 0.0 } else { ease_out_back(tt) };
-                    let target_scale = 0.6 * (0.5_f32.max(1.0_f32.min(n - j as f32)) + j as f32 * 0.04);
+                    let target_scale = c::CAR_STAR_FILL_SCALE * 0.5_f32.max((n - j as f32).min(1.0) + j as f32 * 0.04);
                     let s = target_scale * prog;
                     if s > 0.01 {
-                        let (dw, dh) = (sw * s * k, sh * s * k);
-                        out.push(textured(star_meta, sx * k - dw / 2.0, sy * k - dh / 2.0, dw, dh, a));
+                        let mut fill = star(s, a);
+                        fill.tint = [text[0] * a, text[1] * a, text[2] * a, a];
+                        out.push(fill);
                     }
                 }
             }

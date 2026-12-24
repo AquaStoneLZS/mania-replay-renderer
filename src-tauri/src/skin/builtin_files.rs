@@ -57,7 +57,6 @@ pub(super) const FILES: &[(&str, &[u8])] = &[
     ("ranking-accuracy@2x.png", include_bytes!("../../assets/default-skin/ranking-accuracy@2x.png")),
     ("ranking-b-small@2x.png", include_bytes!("../../assets/default-skin/ranking-b-small@2x.png")),
     ("ranking-b@2x.png", include_bytes!("../../assets/default-skin/ranking-b@2x.png")),
-    ("ranking-back@2x.png", include_bytes!("../../assets/default-skin/ranking-back@2x.png")),
     ("ranking-background-overlay@2x.png", include_bytes!("../../assets/default-skin/ranking-background-overlay@2x.png")),
     ("ranking-c-small@2x.png", include_bytes!("../../assets/default-skin/ranking-c-small@2x.png")),
     ("ranking-c@2x.png", include_bytes!("../../assets/default-skin/ranking-c@2x.png")),

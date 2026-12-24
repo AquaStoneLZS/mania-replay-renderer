@@ -1763,7 +1763,6 @@ pub(crate) fn fallback_color(kind: &ElementKind) -> [u8; 4] {
         | ElementKind::RankingGrade { .. }
         | ElementKind::RankingRetry
         | ElementKind::RankingReplay
-        | ElementKind::RankingBack
         | ElementKind::SongselectTop
         | ElementKind::SongselectBottom
         | ElementKind::MenuButtonBackground

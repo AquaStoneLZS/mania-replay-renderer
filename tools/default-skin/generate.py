@@ -438,7 +438,7 @@ def ranking():
         place(small, fit(text_img(text, 90, weight=4, outline=4, outline_fill=WHITE, gradient=grad), 66, 78))
         save(f"ranking-{key}-small", small)
 
-    for name, text in [("pause-retry", "Retry"), ("pause-replay", "Replay"), ("ranking-back", "Back")]:
+    for name, text in [("pause-retry", "Retry"), ("pause-replay", "Replay")]:
         w, h = 822, 244
         img = canvas(w, h)
         m = Image.new("L", (w, h), 0)

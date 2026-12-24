@@ -174,6 +174,10 @@ fn results_icons_and_layout_are_independent_of_gameplay_overrides() {
     let skin = load(&stacked(&[(modern, &user_files), base]), 4);
     assert!(skin.results_wide);
     assert_eq!(path(&skin, ElementKind::RankingReplay), "skin0/pause-replay.png");
+
+    // No skin.ini (read as empty) = latest; a skin.ini without Version = 1.0.
+    assert!(load(&stacked(&[("", &user_files), base]), 4).results_wide);
+    assert!(!load(&stacked(&[("[General]\nName: x\n", &user_files), base]), 4).results_wide);
 }
 
 #[test]

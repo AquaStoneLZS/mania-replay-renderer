@@ -152,6 +152,9 @@ fn results_use_legacy_panel_position_and_show_the_available_action() {
     glyph.data_mut().fill(255);
     let png = glyph.encode_png().unwrap();
     let probe = |name: &str| {
+        if name == "skin.ini" {
+            return Some(b"[General]\nVersion: 1.0\n".to_vec());
+        }
         matches!(name, "ranking-panel.png" | "ranking-replay.png" | "ranking-retry.png")
             .then(|| png.clone())
     };
@@ -169,6 +172,28 @@ fn results_use_legacy_panel_position_and_show_the_available_action() {
         assert_eq!(out.iter().find(|s| s.tex == visible).unwrap().dst, [1016.0, 568.0, 8.0, 16.0]);
         assert!(out.iter().all(|s| s.tex != hidden));
     }
+}
+
+#[test]
+fn back_button_is_menu_back_at_natural_size_in_the_bottom_left_corner() {
+    let mut pm = tiny_skia::Pixmap::new(450, 200).unwrap();
+    pm.data_mut().fill(255);
+    let png = pm.encode_png().unwrap();
+    // pause-back belongs to the pause menu and must not show up here.
+    let probe = |name: &str| {
+        matches!(name, "menu-back-0@2x.png" | "menu-back-1@2x.png" | "pause-back@2x.png").then(|| png.clone())
+    };
+    let loaded = osr_reply_loader::skin::load_with(&probe, 4);
+    let skin = GpuSkin::build(&loaded, &probe);
+    let list = build_at(&skin, c::SEGMENT_MS);
+    let k = 1080.0 / 768.0;
+    let slots = [0.0, 500.0].map(|t| skin.meta_anim(&ElementKind::MenuBack, t).unwrap().slot);
+    assert_ne!(slots[0], slots[1]);
+    let backs: Vec<_> = list.iter().filter(|s| slots.contains(&s.tex)).collect();
+    assert_eq!(backs.len(), 1);
+    assert_eq!(backs[0].tex, skin.meta_anim(&ElementKind::MenuBack, c::SEGMENT_MS).unwrap().slot);
+    let want = [0.0, (768.0 - 100.0) * k, 225.0 * k, 100.0 * k];
+    assert!(backs[0].dst.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.01), "{:?}", backs[0].dst);
 }
 
 #[test]

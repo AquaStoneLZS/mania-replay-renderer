@@ -121,7 +121,6 @@ fn element_name(kind: &ElementKind) -> String {
         },
         ElementKind::RankingRetry => "ranking-retry".into(),
         ElementKind::RankingReplay => "ranking-replay".into(),
-        ElementKind::RankingBack => "ranking-back".into(),
         ElementKind::SongselectTop => "songselect-top".into(),
         ElementKind::SongselectBottom => "songselect-bottom".into(),
         ElementKind::MenuButtonBackground => "menu-button-background".into(),

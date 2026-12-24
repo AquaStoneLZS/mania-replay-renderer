@@ -82,9 +82,6 @@ pub enum ElementKind {
     /// replay 按钮 @ 屏幕右缘 y=672，仅 retry 不可用时上移 576（wiki；
     /// 本渲染器 retry 恒可用、恒双钮）；回退 pause-replay。
     RankingReplay,
-    /// BACK 按钮 @ 左下 (21.3,700.8) 宽 121.6 x768（stable 实机录像反推
-    /// ——wiki 未载此元素位）；回退 pause-back。
-    RankingBack,
     // ---- 选曲场景（锚点 = stable 实机反推 + 皮肤视频对照）----
     /// 顶部横幅（自然宽 1366px，右段 1px 竖条拉伸补满帧宽）。
     SongselectTop,
@@ -257,7 +254,6 @@ pub fn family_of(kind: &ElementKind) -> u8 {
         | ElementKind::RankingGrade { .. }
         | ElementKind::RankingRetry
         | ElementKind::RankingReplay
-        | ElementKind::RankingBack
         | ElementKind::ModIcon(_) => 1,
         // ---- 选曲族（2，后台批 3）----
         ElementKind::SongselectTop
@@ -272,6 +268,7 @@ pub fn family_of(kind: &ElementKind) -> u8 {
         | ElementKind::ModeMania
         | ElementKind::SelectionTab
         | ElementKind::Cursor
+        // Results uses it too: the select batch always arrives first.
         | ElementKind::MenuBack
         | ElementKind::RankingGradeSmall { .. } => 2,
     }
@@ -318,7 +315,9 @@ fn load_elements(probe: elements::Probe, keys: usize, results_wide: Option<bool>
         .unwrap_or_default();
     let sections = ini_reader::read_skin_ini_text(&ini_text);
     let layout = ManiaLayout::resolve(&sections, keys);
-    let results_wide = results_wide.unwrap_or_else(|| {
+    // No skin.ini means the latest version; a skin.ini without `Version`
+    // means 1.0 (stable 实机行为).
+    let results_wide = results_wide.unwrap_or_else(|| ini_text.is_empty() || {
         sections.iter()
             .find(|s| s.section.eq_ignore_ascii_case("General"))
             .and_then(|s| s.keys.get("Version"))
@@ -473,7 +472,6 @@ fn load_elements(probe: elements::Probe, keys: usize, results_wide: Option<bool>
         let (name, fallback) = grade_name(grade, silver);
         resolve(ElementKind::RankingGrade { grade, silver }, &name, fallback);
     }
-    resolve(ElementKind::RankingBack, "ranking-back", Some("pause-back"));
 
     // ---- 选曲场景：固定全局名。
     resolve(ElementKind::SongselectTop, "songselect-top", None);
@@ -827,7 +825,6 @@ pub(crate) fn all_kinds() -> Vec<ElementKind> {
         RankingGrade { grade: 0, silver: false },
         RankingRetry,
         RankingReplay,
-        RankingBack,
         SongselectTop,
         SongselectBottom,
         MenuButtonBackground,
@@ -872,7 +869,6 @@ mod tests {
             RankingGrade { grade: 0, silver: false },
             RankingRetry,
             RankingReplay,
-            RankingBack,
             ModIcon(1),
         ];
         let select: Vec<ElementKind> = vec![
