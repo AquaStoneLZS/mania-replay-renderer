@@ -265,7 +265,7 @@ pub(crate) fn decode_pixmap_bytes(bytes: &[u8]) -> Option<Arc<Pixmap>> {
     decode_pixmap_uncached(bytes).map(Arc::new)
 }
 
-fn decode_pixmap_uncached(bytes: &[u8]) -> Option<Pixmap> {
+pub(crate) fn decode_pixmap_uncached(bytes: &[u8]) -> Option<Pixmap> {
     let img = image::load_from_memory(bytes).ok()?;
     let rgba = img.to_rgba8();
     let (w, h) = (rgba.width(), rgba.height());

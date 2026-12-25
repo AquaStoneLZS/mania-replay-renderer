@@ -7,13 +7,14 @@
 //! the transport (base64 strings in the same places) stays as it was and the
 //! decoders resolve the marker from the cache.
 //!
-//! Entries age by session: building a preview session starts a generation,
+//! Stable images and faces age by session: building a preview session starts a generation,
 //! and once the session is built ([`Cache::begin`]) what the session it
 //! replaces did not use is dropped (memory holds one session's files besides
 //! the one being built). A build that fails drops only what it decoded and
 //! returns to the previous generation, so the live session keeps its files. The keys
 //! reported to the native side are exactly those that survive the next
-//! `begin`, so a marker always resolves.
+//! `begin`, so a marker always resolves. A lazer scene can be replaced
+//! independently. Its shorter-lived keys can only be used by a scene load.
 
 use std::collections::HashMap;
 
@@ -39,11 +40,25 @@ pub fn marker_key(bytes: &[u8]) -> Option<&str> {
 
 /// `bytes`, or its marker when the preview holds the same content.
 pub fn ship(bytes: Vec<u8>, held: &std::collections::HashSet<String>) -> Vec<u8> {
+    ship_image(bytes, held, false)
+}
+
+/// Scene-only entries must not be promised to a deferred stable image.
+fn lazer_key(key: &str) -> String {
+    format!("lazer:{key}")
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(crate) fn ship_lazer(bytes: Vec<u8>, held: &std::collections::HashSet<String>) -> Vec<u8> {
+    ship_image(bytes, held, true)
+}
+
+fn ship_image(bytes: Vec<u8>, held: &std::collections::HashSet<String>, lazer: bool) -> Vec<u8> {
     if held.is_empty() {
         return bytes;
     }
     let key = key(&bytes);
-    if held.contains(&key) { marker(&key) } else { bytes }
+    if held.contains(&key) || (lazer && held.contains(&lazer_key(&key))) { marker(&key) } else { bytes }
 }
 
 /// Values by key, aged by session generation.
@@ -96,18 +111,66 @@ impl<T: Clone> Default for Cache<T> {
 }
 
 /// The preview's caches (the webview runs one thread).
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 pub mod preview {
     use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
     use std::sync::Arc;
+    use tiny_skia::Pixmap;
 
     use super::Cache;
+
+    // Bound only unused pixels. A large live skin must always be drawable.
+    const RECENT_BYTES: usize = 32 * 1024 * 1024;
+    const RECENT_IMAGES: usize = 512;
+
+    #[derive(Default)]
+    pub(super) struct LazerCache {
+        active: HashMap<String, Arc<Pixmap>>,
+        recent: HashMap<String, Arc<Pixmap>>,
+        previous_session: bool,
+    }
+
+    impl LazerCache {
+        pub(super) fn get(&self, key: &str) -> Option<Arc<Pixmap>> {
+            self.active.get(key).or_else(|| self.recent.get(key)).cloned()
+        }
+
+        pub(super) fn keys(&self) -> impl Iterator<Item = &String> {
+            self.active.keys().chain(self.recent.keys())
+        }
+
+        // Commit only once all markers in the incoming scene have resolved.
+        // Prefer last scene's pixels to older entries on a hot switch back.
+        pub(super) fn replace(&mut self, active: HashMap<String, Arc<Pixmap>>, mut bytes: usize, limit: usize) {
+            self.previous_session = false;
+            let old = std::mem::replace(&mut self.active, active);
+            let recent = std::mem::take(&mut self.recent);
+            for (key, pm) in old.into_iter().chain(recent) {
+                if self.recent.len() == limit { break; }
+                if self.active.contains_key(&key) || pm.data().len() > bytes { continue; }
+                bytes -= pm.data().len();
+                self.recent.insert(key, pm);
+            }
+        }
+
+        // The new session's scene arrives after its stable assets. Keep
+        // the last live set available through that handover only.
+        pub(super) fn next_session(&mut self) {
+            self.recent.clear();
+            if self.previous_session {
+                self.active.clear();
+            }
+            self.previous_session = true;
+        }
+    }
 
     thread_local! {
         static GENERATION: Cell<u64> = const { Cell::new(1) };
         // A cache hit must not copy the RGBA buffer while two sessions coexist.
         static PIXMAPS: RefCell<Cache<Arc<tiny_skia::Pixmap>>> = RefCell::new(Cache::new());
         static FACES: RefCell<Cache<Arc<crate::text::Face>>> = RefCell::new(Cache::new());
+        static LAZER: RefCell<LazerCache> = RefCell::new(LazerCache::default());
     }
 
     fn generation() -> u64 {
@@ -125,6 +188,7 @@ pub mod preview {
         let g = generation();
         PIXMAPS.with(|c| c.borrow_mut().begin(g));
         FACES.with(|c| c.borrow_mut().begin(g));
+        LAZER.with(|c| c.borrow_mut().next_session());
     }
 
     /// The build failed: drop what it decoded; the live session stays, so
@@ -141,11 +205,42 @@ pub mod preview {
         let g = generation();
         let mut keys: Vec<String> = PIXMAPS.with(|c| c.borrow().held(g).map(str::to_string).collect());
         FACES.with(|c| keys.extend(c.borrow().held(g).map(str::to_string)));
+        LAZER.with(|c| keys.extend(c.borrow().keys().map(|key| super::lazer_key(key))));
         keys
     }
 
-    pub fn pixmap(key: &str) -> Option<Arc<tiny_skia::Pixmap>> {
+    pub(crate) fn lazer_pixmap(key: &str) -> Option<Arc<Pixmap>> {
+        session_pixmap(key).or_else(|| LAZER.with(|c| c.borrow().get(key)))
+    }
+
+    pub(crate) fn replace_lazer(mut active: HashMap<String, Arc<Pixmap>>) {
+        // A late stable upload can have promoted even an older scene image.
+        // Do not charge the history budget for pixels already held there.
+        PIXMAPS.with(|stable| LAZER.with(|lazer| {
+            let stable = stable.borrow();
+            let mut lazer = lazer.borrow_mut();
+            let exclusive = |key: &String, _: &mut Arc<Pixmap>| !stable.entries.contains_key(key);
+            active.retain(exclusive);
+            lazer.active.retain(exclusive);
+            lazer.recent.retain(exclusive);
+            lazer.replace(active, RECENT_BYTES, RECENT_IMAGES);
+        }));
+    }
+
+    fn session_pixmap(key: &str) -> Option<Arc<Pixmap>> {
         PIXMAPS.with(|c| c.borrow_mut().get(key, generation()))
+    }
+
+    pub fn pixmap(key: &str) -> Option<Arc<Pixmap>> {
+        if let Some(shared) = session_pixmap(key) {
+            return Some(shared);
+        }
+        // A late stable upload may use a scene texture. Give it a stable
+        // cache entry as well, without decoding a second copy. Keep the
+        // original usable if a session under construction aborts.
+        let shared = LAZER.with(|c| c.borrow().get(key))?;
+        store_pixmap(key.to_string(), Arc::clone(&shared));
+        Some(shared)
     }
 
     pub fn store_pixmap(key: String, pixmap: Arc<tiny_skia::Pixmap>) {
@@ -165,6 +260,60 @@ pub mod preview {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn shared_lazer_pixels_survive_abort_and_promote_to_session_markers() {
+        use std::sync::Arc;
+        let k = key(b"also-stable");
+        let pm = Arc::new(tiny_skia::Pixmap::new(2, 1).unwrap());
+        let scene = HashMap::from([(k.clone(), pm.clone())]);
+        preview::replace_lazer(scene.clone());
+        preview::begin_session();
+        assert!(Arc::ptr_eq(&pm, &preview::pixmap(&k).unwrap()));
+        preview::abort_session();
+        assert!(preview::held_keys().contains(&lazer_key(&k)));
+        assert!(!preview::held_keys().contains(&k));
+
+        preview::begin_session();
+        preview::commit_session();
+        assert!(Arc::ptr_eq(&pm, &preview::pixmap(&k).unwrap()));
+        preview::replace_lazer(scene);
+        preview::replace_lazer(HashMap::new());
+        assert!(preview::held_keys().contains(&k));
+        assert!(!preview::held_keys().contains(&lazer_key(&k)));
+        assert!(Arc::ptr_eq(&pm, &preview::pixmap(&k).unwrap()));
+    }
+
+    #[test]
+    fn lazer_history_is_bounded_without_evicting_live_or_deferred_files() {
+        use std::sync::Arc;
+        let mut cache = preview::LazerCache::default();
+        let image = |width| Arc::new(tiny_skia::Pixmap::new(width, 1).unwrap());
+        let first = HashMap::from([
+            ("large".into(), image(9)), ("a".into(), image(1)), ("b".into(), image(1)),
+        ]);
+        cache.replace(first, 4, 10);
+        assert_eq!(cache.get("large").unwrap().width(), 9);
+        cache.replace(HashMap::from([("next".into(), image(10))]), 4, 10);
+        assert!(cache.get("large").is_none());
+        assert_eq!(cache.keys().count(), 2);
+        assert_eq!(cache.get("next").unwrap().width(), 10);
+        cache.replace(HashMap::from([("last".into(), image(2))]), 1000, 1);
+        assert_eq!(cache.keys().count(), 2);
+        assert!(cache.get("next").is_some());
+        cache.next_session();
+        assert!(cache.get("last").is_some());
+        assert!(cache.get("next").is_none());
+        cache.next_session();
+        assert_eq!(cache.keys().count(), 0);
+
+        // Stable/deferred loads must only receive session-lived markers.
+        let k = key(b"lazer");
+        let held = HashSet::from([lazer_key(&k)]);
+        assert_eq!(ship(b"lazer".to_vec(), &held), b"lazer");
+        assert_eq!(ship_lazer(b"lazer".to_vec(), &held), marker(&k));
+        assert_eq!(ship_lazer(b"lazer".to_vec(), &HashSet::from([k.clone()])), marker(&k));
+    }
 
     #[test]
     fn markers_round_trip_and_never_match_file_bytes() {

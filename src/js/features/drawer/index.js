@@ -21,6 +21,7 @@ import { $ } from '../../core/dom.js';
 import { errorMessage, saveConfig } from '../../core/ipc.js';
 import { applyBgBrightness, applyProgressBar, applyScoreboard, applyScoreMeter, applySkip, applyStageLayout, STAGE_PAN_LIMIT } from '../../core/loop.js';
 import { normalizeBgBrightness } from '../../core/store.js';
+import { perfLines } from '../../core/preview-perf.js';
 import { play as playSound } from '../../core/sfx.js';
 
 let ctx = null;
@@ -102,6 +103,7 @@ function switchTab(name) {
   for (const panel of panels) {
     panel.hidden = panel.dataset.panel !== name;
   }
+  renderDebug();
 }
 
 // --- 搜索 -----------------------------------------------------------------------
@@ -182,13 +184,8 @@ function renderDebug() {
   const s = ctx.store.get();
   const p = ctx.perf.stats();
   const t = (key) => window.I18N.t(key);
-  const isGpu = s.pipeline === 'gpu';
   const lines = [
-    `${t('hud.pipeline')} ${isGpu ? `GPU(${s.gpuBackend ?? '?'})` : 'CPU'}`,
-    `${t('hud.fps')} ${(p.fps ?? 0).toFixed(1)} · ${t('hud.frame')} ${(p.frameMs ?? 0).toFixed(1)}ms`,
-    `${t(isGpu ? 'hud.collect' : 'hud.wasm')} ${(p.wasmMs ?? 0).toFixed(1)}ms · `
-      + `${t(isGpu ? 'hud.gpu' : 'hud.blit')} ${(p.blitMs ?? 0).toFixed(1)}ms`,
-    isGpu ? `${t('hud.tier')} ${s.gpuTier} · ${t('hud.sprites')} ${p.gpuSprites ?? '—'}` : null,
+    ...perfLines(s, p),
     `${t('debug.servo')} ${(p.latencyMs ?? 0).toFixed(0)}ms · ${t('debug.audio')} ${p.audioReady ? t('debug.audio.ready') : t('debug.audio.none')}`,
     s.build ? `${t('debug.build')} ${s.build}` : null,
     s.sessionKind ? `${t('debug.session')} ${s.sessionKind}` : null,
@@ -348,6 +345,7 @@ export default {
     panels = Array.from(drawer.querySelectorAll('.drawer-panel'));
     body = drawer.querySelector('.drawer-body');
     searchInput = $('settings-search');
+    debugStats = $('debug-stats');
     switchTab(tabs.querySelector('.drawer-tab.is-current').dataset.tab);
     autoSwitch = $('auto-switch');
     scoreboardSwitch = $('scoreboard-switch');
@@ -366,7 +364,6 @@ export default {
     skipAt = $('skip-at');
     skipAtValue = $('skip-at-value');
     skipHint = $('skip-hint');
-    debugStats = $('debug-stats');
     // 平移滑块范围单源（index.html 不写死）：loop 的 STAGE_PAN_LIMIT，
     // 与 Rust render::STAGE_PAN_LIMIT 同步。
     stagePanSlider.min = String(-STAGE_PAN_LIMIT);
@@ -472,6 +469,7 @@ export default {
     // the applied stack right after close() already see it.
     if (wasOpen && !open) ctx.skins?.applyDraft();
     if (wasOpen !== open) playSound(open ? 'UI/overlay-pop-in' : 'UI/overlay-pop-out');
+    if (open && (!wasOpen || s.locale !== lastLocale)) renderDebug();
     wasOpen = open;
     drawer.setAttribute('aria-hidden', String(!open));
     toggleBtn.setAttribute('aria-expanded', String(open));
@@ -530,8 +528,6 @@ export default {
       refreshTooltips();
       objectsSeen = null;
       renderInfoCard(s);
-      lastDebugText = null;
     }
-    renderDebug();
   },
 };

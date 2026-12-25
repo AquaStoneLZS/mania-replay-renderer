@@ -236,6 +236,8 @@ pub(crate) struct GpuRenderer {
     /// covers BG-brightness changes of the layer).
     static_uploaded: Option<(u32, u32, u32)>,
     uploaded: usize,
+    lazer_revision: u64,
+    lazer_uploaded: HashMap<String, u32>,
     max_texture_size: u32,
     anisotropy: f32,
     /// Target pixels per virtual pixel (see [`super::render_scale`]).
@@ -538,6 +540,8 @@ impl GpuRenderer {
             instance_cap: 256,
             static_uploaded: None,
             uploaded: 0,
+            lazer_revision: 0,
+            lazer_uploaded: HashMap::new(),
             max_texture_size: max_texture_size.min(PORTABLE_TEXTURE_LIMIT),
             anisotropy: f32::from(anisotropy),
             render_scale,
@@ -710,6 +714,16 @@ impl GpuRenderer {
         })
     }
 
+    fn upload_pixmap(&mut self, slot: u32, pm: &tiny_skia::Pixmap) -> Result<(), String> {
+        let (w, h) = (pm.width(), pm.height());
+        if w.max(h) > self.max_texture_size {
+            let (w, h, bytes) = fit_to_max(w, h, pm.data().to_vec(), self.max_texture_size);
+            self.upload_texture(slot, w, h, &bytes)
+        } else {
+            self.upload_texture(slot, w, h, pm.data())
+        }
+    }
+
     /// Create + upload one rgba8unorm texture and cache its bind group.
     fn upload_texture(&mut self, slot: u32, w: u32, h: u32, rgba: &[u8]) -> Result<(), String> {
         let (mut w, mut h) = (w.max(1), h.max(1));
@@ -816,14 +830,23 @@ impl GpuRenderer {
         };
         let blur_layers: &[BlurLayer] = &blur_layers;
         for (slot, pm) in &skin.uploads()[self.uploaded..] {
-            let (w, h) = (pm.width(), pm.height());
-            if w.max(h) > self.max_texture_size {
-                let (w, h, bytes) = fit_to_max(w, h, pm.data().to_vec(), self.max_texture_size);
-                self.upload_texture(*slot, w, h, &bytes)?;
-            } else {
-                self.upload_texture(*slot, w, h, pm.data())?;
-            }
+            self.upload_pixmap(*slot, pm)?;
             self.uploaded += 1;
+        }
+        if self.lazer_revision != skin.lazer.revision {
+            let textures = &mut self.textures;
+            skin.lazer.retire(&mut self.lazer_uploaded, |slot| {
+                if let Some(old) = textures.remove(&slot) {
+                    old.release();
+                }
+            });
+            for (key, (slot, pm)) in &skin.lazer.active {
+                if !self.lazer_uploaded.contains_key(key) {
+                    self.upload_pixmap(*slot, pm)?;
+                    self.lazer_uploaded.insert(key.clone(), *slot);
+                }
+            }
+            self.lazer_revision = skin.lazer.revision;
         }
         let (static_rgba, static_w, static_h, static_version) = static_layer;
         if self.static_uploaded != Some((static_w, static_h, static_version)) {
@@ -995,6 +1018,8 @@ impl SurfaceRenderer {
             }
         }
         self.gpu.uploaded = 0;
+        self.gpu.lazer_revision = 0;
+        self.gpu.lazer_uploaded.clear();
         self.gpu.static_uploaded = None;
         self.dumped_tier = None;
     }

@@ -67,6 +67,71 @@ pub struct GpuAnim {
     pub timing: crate::skin::anim::AnimTiming,
 }
 
+/// Only the current lazer scene owns upload slots. Keep them separate from
+/// the append-only stable queue, which may still receive delayed textures.
+#[derive(Default)]
+pub(crate) struct LazerTextures {
+    pub(crate) active: HashMap<String, (u32, Arc<Pixmap>)>,
+    pub(crate) revision: u64,
+    spare: Vec<u32>,
+}
+
+impl LazerTextures {
+    fn load(&mut self, spec: &mut crate::lazer_play::SceneSpec, next: &mut u32) -> crate::lazer_play::assets::Assets {
+        use crate::content_cache;
+        use std::collections::hash_map::Entry;
+
+        let mut active = HashMap::new();
+        let assets = crate::lazer_play::assets::Assets::load(spec, &mut |_, bytes| {
+            let key = content_cache::marker_key(bytes).map(str::to_owned).unwrap_or_else(|| content_cache::key(bytes));
+            let (slot, pm) = match active.entry(key) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let texture = if let Some(shared) = self.active.remove(entry.key()) {
+                        shared
+                    } else {
+                        #[cfg(any(target_arch = "wasm32", test))]
+                        let cached = content_cache::preview::lazer_pixmap(entry.key());
+                        #[cfg(not(any(target_arch = "wasm32", test)))]
+                        let cached = None;
+                        let pm = cached.or_else(|| crate::render::decode_pixmap_uncached(bytes).map(Arc::new))?;
+                        let slot = self.spare.pop().unwrap_or_else(|| {
+                            let slot = *next;
+                            *next += 1;
+                            slot
+                        });
+                        (slot, pm)
+                    };
+                    entry.insert(texture)
+                }
+            };
+            Some((*slot, pm.width(), pm.height()))
+        });
+        // Leave the previous slots available for sharing until the last
+        // lookup. Only their numbers survive, for reuse on later switches.
+        self.spare.extend(self.active.values().map(|(slot, _)| *slot));
+        self.active = active;
+        self.revision += 1;
+        #[cfg(any(target_arch = "wasm32", test))]
+        content_cache::preview::replace_lazer(
+            self.active.iter().map(|(key, (_, pm))| (key.clone(), Arc::clone(pm))).collect(),
+        );
+        assets
+    }
+
+    /// Several skin changes may precede a draw. Compare against the slots
+    /// actually uploaded, including their contents in case a slot was reused.
+    pub(crate) fn retire(&self, uploaded: &mut HashMap<String, u32>, mut release: impl FnMut(u32)) {
+        uploaded.retain(|key, slot| {
+            let keep = self.active.get(key).is_some_and(|(current, _)| *current == *slot);
+            if !keep {
+                release(*slot);
+            }
+            keep
+        });
+    }
+}
+
 /// Layout + texture table for the GPU pipeline. Built once per loaded skin
 /// (same probe the CPU renderer uses), kept alive in the preview session:
 /// the metadata drives draw-list generation, the bytes feed the GPU upload
@@ -84,6 +149,7 @@ pub struct GpuSkin {
     /// Separate slots can share the same decoded pixels with the preview
     /// cache, the CPU renderer and the session being replaced.
     uploads: Vec<(u32, Arc<Pixmap>)>,
+    pub(crate) lazer: LazerTextures,
     /// 会话级动态纹理（场景 BG、栅格化文本等非皮肤元素），按名取用。
     dynamic: HashMap<String, GpuTextureMeta>,
     /// Next free GPU texture slot — the ONE slot counter for skin elements
@@ -168,6 +234,7 @@ impl GpuSkin {
             textures,
             anims,
             uploads,
+            lazer: LazerTextures::default(),
             dynamic: HashMap::new(),
             next_slot,
             render_scale: crate::gpu::render_scale(),
@@ -182,6 +249,10 @@ impl GpuSkin {
 
     pub fn render_scale(&self) -> f32 {
         self.render_scale
+    }
+
+    pub(crate) fn load_lazer_assets(&mut self, spec: &mut crate::lazer_play::SceneSpec) -> crate::lazer_play::assets::Assets {
+        self.lazer.load(spec, &mut self.next_slot)
     }
 
     /// The part of `slot`'s upload its image covers; sprites and quads'
@@ -252,7 +323,7 @@ impl GpuSkin {
         self.textures.get(kind)
     }
 
-    /// Slot and premultiplied RGBA8 pixmap for every decodable element.
+    /// Session-wide uploads. Lazer scene textures have a separate lifetime.
     pub fn uploads(&self) -> &[(u32, Arc<Pixmap>)] {
         &self.uploads
     }
@@ -408,5 +479,80 @@ fn meta_common(
         decoded,
         opaque_ratio,
         paints_any,
+    }
+}
+
+#[cfg(test)]
+mod lazer_texture_tests {
+    use super::*;
+    use crate::content_cache::{key, marker};
+    use crate::lazer_play::{SceneSpec, spec::{FontRef, StageSpec, TextureRef}};
+
+    fn png(width: u32) -> Vec<u8> {
+        Pixmap::new(width, 1).unwrap().encode_png().unwrap()
+    }
+
+    fn scene(files: &[(&str, Vec<u8>)]) -> SceneSpec {
+        let mut spec = SceneSpec::new(StageSpec::unskinned(4), Default::default());
+        for (name, bytes) in files {
+            spec.textures.push(TextureRef { file: name.to_string(), scale: 1.0 });
+            spec.files.insert(name.to_string(), bytes.clone());
+        }
+        spec
+    }
+
+    #[test]
+    fn switching_lazer_skins_reuses_shared_pages_and_retires_only_old_slots() {
+        let mut textures = LazerTextures::default();
+        let mut next = 10;
+        let mut spec = scene(&[("note", png(1)), ("page", png(2)), ("alias", png(2))]);
+        spec.textures[2].scale = 2.0;
+        spec.fonts.torus_regular = Some(FontRef { file: "glyphs".into(), pages: vec![Some(1)] });
+        let mut font = b"BMF\x03\x04\x14\0\0\0".to_vec();
+        font.extend_from_slice(&[0; 20]);
+        spec.files.insert("glyphs".into(), font);
+        let a = textures.load(&mut spec, &mut next);
+        let note = a.get(0).unwrap();
+        let page = a.get(1).unwrap();
+        assert_eq!(a.get(2).unwrap().slot, page.slot);
+        assert_eq!(a.get(2).unwrap().width, 1.0);
+        assert_eq!(a.torus_regular.unwrap().pages, [Some(page)]);
+        assert_eq!(textures.active.len(), 2);
+
+        // The GPU has seen A. B may be replaced again before it gets a frame.
+        let mut uploaded: HashMap<_, _> = textures.active.iter().map(|(k, (slot, _))| (k.clone(), *slot)).collect();
+        let b = textures.load(&mut scene(&[("note", png(3)), ("renamed", png(2))]), &mut next);
+        assert_eq!(b.get(0).unwrap().width, 3.0);
+        assert_eq!(b.get(1), Some(page));
+        let c = textures.load(&mut scene(&[("note", png(4)), ("page", png(2))]), &mut next);
+        assert_eq!(c.get(0).unwrap().slot, note.slot);
+        let mut retired = Vec::new();
+        textures.retire(&mut uploaded, |slot| retired.push(slot));
+        assert_eq!(retired, [note.slot]);
+        assert_eq!(uploaded, HashMap::from([(key(&png(2)), page.slot)]));
+
+        // Keep one shared file while many distinct skins come and go.
+        for width in 5..60 {
+            textures.load(&mut scene(&[("note", png(width)), ("page", png(2))]), &mut next);
+            assert_eq!(textures.active.len(), 2);
+            assert_eq!(next, 13);
+        }
+        textures.load(&mut scene(&[]), &mut next);
+        assert!(textures.active.is_empty());
+        textures.retire(&mut uploaded, |_| {});
+        assert!(uploaded.is_empty());
+    }
+
+    #[test]
+    fn lazer_scene_markers_survive_a_hot_return_to_the_same_skin() {
+        let mut textures = LazerTextures::default();
+        let mut next = 2;
+        let k = key(&png(7));
+        textures.load(&mut scene(&[("note", png(7))]), &mut next);
+        let original = Arc::clone(&textures.active[&k].1);
+        textures.load(&mut scene(&[("note", png(8))]), &mut next);
+        let a = textures.load(&mut scene(&[("changed", png(9)), ("note", marker(&k))]), &mut next);
+        assert_eq!(a.get(1).unwrap().width, 7.0);
+        assert!(Arc::ptr_eq(&original, &textures.active[&k].1));
     }
 }

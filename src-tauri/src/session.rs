@@ -1779,15 +1779,7 @@ impl RenderSession {
                 &chart, self.lazer.pp_mods.rate,
             ));
         }
-        let gpu_skin = &mut self.gpu_skin;
-        let assets = crate::lazer_play::assets::Assets::load(&mut spec, &mut |file, bytes| {
-            let name = format!("lazer:{file}");
-            let meta = match gpu_skin.meta_dynamic(&name) {
-                Some(meta) => meta.clone(),
-                None => gpu_skin.add_dynamic(&name, crate::render::decode_pixmap_bytes(bytes)?),
-            };
-            meta.decoded.then_some((meta.slot, meta.w, meta.h))
-        });
+        let assets = self.gpu_skin.load_lazer_assets(&mut spec);
         // Key presses stay in their recorded columns (Mirror and Random
         // move the notes only, as the judge does).
         self.lazer.scene = Some(crate::lazer_play::LazerPlay::new(
@@ -2622,6 +2614,45 @@ mod skin_loading_tests {
             for (kind, expected) in [(PlaySkip, button), (Countdown(0), cues), (Countdown(4), cues)] {
                 assert_eq!(s.gpu_skin.meta_anim(&kind, 0.0).is_some_and(|m| m.decoded), expected);
             }
+        }
+    }
+
+    #[test]
+    fn lazer_skin_switches_leave_late_stable_uploads_and_the_last_valid_scene_intact() {
+        use crate::lazer_play::{SceneSpec, spec::{StageSpec, TextureRef}};
+
+        let mut s = session(1000, 0);
+        let keys = s.notes.keys;
+        let scene = |width| {
+            let mut spec = SceneSpec::new(StageSpec::unskinned(keys), Default::default());
+            spec.textures.push(TextureRef { file: "note".into(), scale: 1.0 });
+            spec.files.insert("note".into(), tiny_skia::Pixmap::new(width, 1).unwrap().encode_png().unwrap());
+            spec
+        };
+        let before = s.gpu_skin.uploads().len();
+        s.set_lazer_scene(scene(2)).unwrap();
+        let revision = s.gpu_skin.lazer.revision;
+        let mut invalid = scene(3);
+        invalid.stage.columns.clear();
+        assert!(s.set_lazer_scene(invalid).is_err());
+        assert_eq!(s.gpu_skin.lazer.revision, revision);
+        assert_eq!(s.gpu_skin.lazer.active.values().next().unwrap().1.width(), 2);
+        assert_eq!(s.gpu_skin.uploads().len(), before);
+
+        let kind = RankingGradeSmall { grade: 0 };
+        let original = s.gpu_skin.meta(&kind).unwrap().slot;
+        let pm = tiny_skia::Pixmap::new(3, 1).unwrap();
+        let updated = s.gpu_skin.replace_texture(&kind, None, pm, false).unwrap();
+        assert_eq!(updated.slot, original);
+        let dynamic = s.gpu_skin.add_dynamic("caption", tiny_skia::Pixmap::new(5, 1).unwrap());
+        for width in 4..8 {
+            s.set_lazer_scene(scene(width)).unwrap();
+            assert_eq!(s.gpu_skin.uploads().len(), before + 2);
+            assert_eq!(s.gpu_skin.uploads()[before].0, original);
+            assert_eq!(s.gpu_skin.uploads()[before + 1].0, dynamic.slot);
+            let (slot, pm) = s.gpu_skin.lazer.active.values().next().unwrap();
+            assert!(![original, dynamic.slot].contains(slot));
+            assert_eq!(pm.width(), width);
         }
     }
 

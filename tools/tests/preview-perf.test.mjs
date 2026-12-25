@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import store from '../../src/js/core/store.js';
+
+// Drive the real playback loop with a deterministic rAF and a timed GPU sink.
+const hud = { hidden: true };
+let tick;
+let wall = 0;
+let clock;
+let visibilityChanged;
+globalThis.performance = { now: () => clock };
+globalThis.requestAnimationFrame = fn => { tick = fn; return 1; };
+globalThis.cancelAnimationFrame = () => { tick = null; };
+globalThis.document = {
+  addEventListener(type, fn) { if (type === 'visibilitychange') visibilityChanged = fn; },
+  getElementById: id => id === 'perf-hud' ? hud : id === 'buffer-overlay' ? null
+    : { addEventListener() {}, setAttribute() {} },
+};
+globalThis.window = { __TAURI__: { core: {} } };
+await import('../../src/js/locales.js');
+await import('../../src/js/i18n.js');
+const { default: loop, setSession } = await import('../../src/js/core/loop.js');
+const app = {};
+loop.init(app);
+store.subscribe(s => loop.onState(s));
+const { transport, perf } = app;
+
+function open() {
+  setSession({
+    openingCues: () => '[]', gameplayAudio: () => '{}', lazerEffectGain: () => 1,
+    framePrepareGpu() { clock += 2; }, gpuDraw() { clock += 1; },
+    gpuSpriteCount: () => 42, gpuTransferTo() {}, free() {},
+  });
+}
+
+async function play() {
+  transport.toggle();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(store.get().playing);
+}
+
+function frame(dt) {
+  wall += dt;
+  clock = wall;
+  tick(wall);
+}
+
+test.beforeEach(async () => {
+  transport.stop();
+  window.I18N.locale = 'zh-CN';
+  store.set({
+    open: true, pipeline: 'gpu', gpuTier: 3, gpuBackend: 'WebGPU', locale: 'zh-CN',
+    renderMode: 'stable', scoreMode: 'v1',
+    selectReady: true, resultsReady: true, nowMs: 2000, playStartMs: 0, durationMs: 100000,
+  });
+  open();
+  await play();
+});
+
+test('average FPS and frame time use the same intervals, including genuine stalls', () => {
+  frame(0);
+  frame(10);
+  frame(30);
+  const sample = perf.stats();
+  assert.equal(sample.fps, 50);
+  assert.equal(sample.frameMs, 20);
+  assert.equal(sample.wasmMs, 2);
+  assert.equal(sample.blitMs, 1);
+  assert.equal(sample.lowFps, null);
+  frame(1100);
+  assert.equal(perf.stats().frameMs, 380);
+  assert.equal(perf.stats().slowFrames, 2);
+});
+
+test('percentiles, worst 1% and strict slow-frame threshold roll off together', () => {
+  frame(0);
+  frame(2000);
+  for (let i = 0; i < 227; i++) frame(10);
+  frame(16.7);
+  for (let i = 0; i < 9; i++) frame(20);
+  for (const dt of [30, 40, 50]) frame(dt);
+  const sample = perf.stats();
+  assert.equal(sample.count, 240);
+  assert.equal(sample.p95Ms, 16.7);
+  assert.equal(sample.lowFps, 25);
+  assert.equal(sample.slowFrames, 12);
+  assert.equal(sample.fps, 1000 / sample.frameMs);
+});
+
+test('paused redraws, scrubbing, reloads and pipeline changes cannot bridge samples', async () => {
+  frame(0);
+  frame(20);
+  transport.stop();
+  transport.render(3000);
+  transport.scrubStart();
+  transport.scrubMove(1000);
+  transport.scrubEnd(1200, false);
+  assert.equal(perf.stats().fps, null);
+  await play();
+  frame(500);
+  assert.equal(perf.stats().fps, null);
+  frame(10);
+  assert.equal(perf.stats().fps, 100);
+  open();
+  assert.equal(perf.stats().fps, null);
+  frame(250);
+  frame(8);
+  assert.equal(perf.stats().fps, 125);
+  store.set({ pipeline: 'cpu' });
+  assert.equal(perf.stats().fps, null);
+});
+
+test('mode changes, hidden windows and buffering start fresh intervals', () => {
+  frame(0);
+  frame(10);
+  for (const mode of [{ scoreMode: 'v2' }, { renderMode: 'lazer' }]) {
+    store.set(mode);
+    assert.equal(perf.stats().count, 0);
+    frame(200);
+    frame(10);
+    assert.equal(perf.stats().count, 1);
+  }
+  document.hidden = true;
+  visibilityChanged();
+  frame(1000);
+  frame(1000);
+  assert.equal(perf.stats().count, 0);
+  document.hidden = false;
+  visibilityChanged();
+  store.set({ nowMs: -2000 });
+  frame(10);
+  frame(10);
+  assert.equal(perf.stats().wasmMs, 2);
+  assert.equal(perf.stats().blitMs, 1);
+  store.set({ selectReady: false });
+  frame(10);
+  store.set({ selectReady: true });
+  frame(250);
+  assert.equal(perf.stats().count, 0);
+  frame(10);
+  assert.equal(perf.stats().fps, 100);
+});
+
+test('the bilingual HUD shows missing data, timing breakdown and the window size', () => {
+  perf.toggleHud();
+  assert.match(hud.textContent, /平均 FPS —/);
+  frame(0);
+  for (let i = 0; i < 99; i++) frame(10);
+  assert.equal(perf.stats().lowFps, null);
+  frame(10);
+  window.I18N.locale = 'en';
+  store.set({ locale: 'en' });
+  assert.match(hud.textContent, /Avg FPS 100\.0/);
+  assert.match(hud.textContent, /P95 10\.0ms/);
+  assert.match(hud.textContent, /1% Low 100\.0 FPS/);
+  assert.match(hud.textContent, /Slow frames.*16\.7ms.*0 \/ 100/);
+  assert.match(hud.textContent, /collect 2\.0ms.*submit 1\.0ms/);
+  assert.match(hud.textContent, /tier 3.*sprites 42/);
+  store.set({ pipeline: 'cpu' });
+  assert.match(hud.textContent, /wasm —.*blit —/);
+  assert.doesNotMatch(hud.textContent, /tier|sprites|NaN/);
+  perf.toggleHud();
+});
+
+test('advanced stats refresh on entry, language changes and 2 Hz polls only', async t => {
+  const { default: drawer } = await import('../../src/js/features/drawer/index.js');
+  let reads = 0;
+  let poll;
+  const debug = {};
+  t.mock.method(globalThis, 'setInterval', (fn, ms) => {
+    assert.equal(ms, 500);
+    poll = fn;
+  });
+  t.mock.method(document, 'getElementById', id => id === 'debug-stats' ? debug : {
+    children: [], classList: { toggle() {} }, addEventListener() {}, setAttribute() {},
+    querySelectorAll: () => [], querySelector: () => ({ dataset: { tab: 'play' } }), closest: () => ({}),
+  });
+  const ui = { store, perf: { stats() { reads++; return perf.stats(); } } };
+  drawer.init(ui);
+  t.after(store.subscribe(s => drawer.onState(s)));
+  ui.drawer.toggle();
+  ui.drawer.openTab('advanced');
+  assert.equal(reads, 1);
+  for (let i = 0; i < 50; i++) frame(10);
+  assert.equal(reads, 1);
+  poll();
+  assert.equal(reads, 2);
+  assert.match(debug.textContent, /平均 FPS 100\.0/);
+  window.I18N.locale = 'en';
+  store.set({ locale: 'en' });
+  assert.match(debug.textContent, /Avg FPS 100\.0/);
+  ui.drawer.close();
+  poll();
+  assert.equal(reads, 3);
+  ui.drawer.toggle();
+  assert.equal(reads, 4);
+  ui.drawer.close();
+});

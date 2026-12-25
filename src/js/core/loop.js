@@ -8,6 +8,8 @@
 import store, { playbackOffsets } from './store.js';
 import { convertFileSrc, errorMessage, invoke, unwrap } from './ipc.js';
 import { sessionRebuildActive, waitSessionIdle } from './session-gate.js';
+import { createSoundCache } from './sound-cache.js';
+import { PreviewPerf, perfLines } from './preview-perf.js';
 import {
   SELECT_MS, SELECT_EXIT_MS, RESULTS_MS, APPLAUSE_AT_MS, sceneOf, clampToTimeline, playedMs, chartAtPlayed, setSelectMs,
   setResultsMs, LAZER_RESULTS, skipLandingMs,
@@ -86,6 +88,8 @@ export function setSession(next, scrollOverride = null) {
   // reattachAfterReload skips the bring-up.
   if (old && old !== next && store.get().pipeline === 'gpu') old.gpuTransferTo(next);
   preview = next;
+  eng.gpuSprites = null;
+  resetPerf();
   eng.lastRequestedContentMs = null;
   // The replaced session's wasm memory (decoded skin, CPU textures, GPU
   // upload copies) is released now instead of whenever the JS wrapper gets
@@ -411,11 +415,10 @@ const eng = {
   resultsEntered: false, // 跨入结算段一次性标志（applause 触发）
   srcClock: null,     // { ctxT0, song0Ms } — position anchor at source start
   scrubWasPlaying: false,
-  gpuSprites: 0,      // sprites in the last built GPU draw list (HUD)
+  gpuSprites: null,   // sprites in the last built GPU draw list (HUD)
   gpuProbePromise: null,
   sceneHintShown: false, // CPU 管线场景缺席提示（每会话一次）
-  // Debug HUD EMA samplers over renderNow, see perfSample().
-  perf: { lastTs: null, fps: null, frameMs: null, wasmMs: null, blitMs: null },
+  perf: new PreviewPerf(),
 };
 
 // --- frame rendering ---------------------------------------------------------
@@ -445,7 +448,7 @@ function drawRawFrame(view) {
   c2d.putImageData(image, 0, 0);
 }
 
-function renderNow(ms) {
+function renderNow(ms, playbackFrame = false) {
   const s = store.get();
   if (!s.open) return;
   // 场景帧：sceneOf ≠ play → 选曲/结算——场景时钟即画面时钟，
@@ -470,16 +473,17 @@ function renderNow(ms) {
       return;
     }
     const t0 = performance.now();
+    let t1;
     if (s.pipeline === 'gpu') {
       try {
         preview.framePrepareGpu(ms);
         eng.gpuSprites = preview.gpuSpriteCount();
+        t1 = performance.now();
         preview.gpuDraw();
       } catch (e) {
         gpuFailed(`${e?.message ?? e}`);
         return;
       }
-      perfSample(t0, t0, performance.now());
     } else {
       // CPU 管线场景缺席（wasm 侧钳进游玩段冻结）——画面静默冻结帧，
       // 状态条提示一次。
@@ -488,10 +492,12 @@ function renderNow(ms) {
         store.setStatus(window.I18N.t('pipeline.sceneGpuOnly'));
       }
       preview.framePrepare(ms);
+      t1 = performance.now();
       drawRawFrame(
         new Uint8Array(wasmMemory.buffer, preview.framePtr(), preview.frameLen()),
       );
     }
+    if (playbackFrame) perfSample(t0, t1, performance.now());
     eng.lastRenderedMs = ms;
     return;
   }
@@ -532,7 +538,7 @@ function renderNow(ms) {
       gpuFailed(`${e?.message ?? e}`);
       return;
     }
-    perfSample(t0, t1, performance.now());
+    if (playbackFrame) perfSample(t0, t1, performance.now());
   } else {
     const t0 = performance.now();
     preview.framePrepare(renderAt);
@@ -540,7 +546,7 @@ function renderNow(ms) {
     drawRawFrame(
       new Uint8Array(wasmMemory.buffer, preview.framePtr(), preview.frameLen()),
     );
-    perfSample(t0, t1, performance.now());
+    if (playbackFrame) perfSample(t0, t1, performance.now());
   }
   eng.lastRequestedContentMs = s.playing ? renderAt : null;
   eng.lastRenderedMs = ms;
@@ -681,49 +687,31 @@ function reattachAfterReload(wasGpu) {
 
 // --- debug HUD ----------------------------------------------------------------
 
-// Debug HUD sampling: exponential moving averages over renderNow calls.
-// fps/frameMs come from the interval BETWEEN samples (the real frame
-// cadence, vsync-inclusive); wasmMs/blitMs time the two halves of a frame
-// (scene render in wasm, putImageData onto the canvas) — the split says
-// where a low fps actually lives.
-const PERF_EMA_WEIGHT = 0.1;
+let nextPerfUpdate = 0;
+let perfPipeline, perfRenderMode, perfScoreMode;
+
+function resetPerf() {
+  eng.perf.reset();
+  nextPerfUpdate = 0;
+  updatePerfHud();
+}
 
 function perfSample(t0, t1, t2) {
-  const p = eng.perf;
-  const ema = (v, prev) => (prev === null ? v : prev + (v - prev) * PERF_EMA_WEIGHT);
-  if (p.lastTs !== null) {
-    const dt = t2 - p.lastTs;
-    if (dt > 0 && dt < 1000) { // ignore huge gaps (paused, then scrubbed)
-      p.fps = ema(1000 / dt, p.fps);
-      p.frameMs = ema(dt, p.frameMs);
-    }
+  const s = store.get();
+  if (!s.playing || s.scrubbing || document.hidden) return;
+  eng.perf.sample(t0, t1, t2);
+  if (!perfHud.hidden && eng.perf.count && t2 >= nextPerfUpdate) {
+    nextPerfUpdate = t2 + 250;
+    updatePerfHud();
   }
-  p.lastTs = t2;
-  p.wasmMs = ema(t1 - t0, p.wasmMs);
-  p.blitMs = ema(t2 - t1, p.blitMs);
-  updatePerfHud();
 }
 
 function updatePerfHud() {
   if (perfHud.hidden) return;
   const s = store.get();
-  const p = eng.perf;
-  const t = (key) => window.I18N.t(key);
-  // Pipeline-aware segments: CPU = wasm render + canvas upload, GPU =
-  // collect (judge + draw list) + wgpu submit.
-  const isGpu = s.pipeline === 'gpu';
-  const pipeline = isGpu ? `GPU(${s.gpuBackend ?? '?'})` : 'CPU';
-  // Bisection tier + draw-list size are only meaningful on the GPU side.
-  const tierInfo = isGpu
-    ? ` · ${t('hud.tier')} ${s.gpuTier} · ${t('hud.sprites')} ${eng.gpuSprites}`
-    : '';
-  perfHud.textContent = `${t('hud.pipeline')} ${pipeline} · `
-    + `${t('hud.fps')} ${(p.fps ?? 0).toFixed(1)} · `
-    + `${t('hud.frame')} ${(p.frameMs ?? 0).toFixed(1)}ms · `
-    + `${t(isGpu ? 'hud.collect' : 'hud.wasm')} ${(p.wasmMs ?? 0).toFixed(1)}ms · `
-    + `${t(isGpu ? 'hud.gpu' : 'hud.blit')} ${(p.blitMs ?? 0).toFixed(1)}ms`
-    + tierInfo
-    + (s.build ? ` · ${s.build}` : '');
+  const lines = perfLines(s, ctx.perf.stats());
+  if (s.build) lines.push(s.build);
+  perfHud.textContent = lines.join('\n');
 }
 
 function perfToggle() {
@@ -797,6 +785,7 @@ function kickDeferredLoad(data) {
 
 let bufferEl = null;
 function bufferGate(show) {
+  if (show && eng.perf.lastEnd !== null) resetPerf();
   if (!bufferEl) bufferEl = document.getElementById('buffer-overlay');
   if (!bufferEl) return;
   bufferEl.classList.toggle('is-visible', !!show);
@@ -902,7 +891,8 @@ function tick(ms) {
     seekTo(s.durationMs + RESULTS_MS);
     return;
   }
-  renderNow(now);
+  // Only rAF playback frames contribute to cadence, never one-off repaints.
+  renderNow(now, true);
   eng.rafId = requestAnimationFrame(tick);
 }
 
@@ -911,49 +901,35 @@ function tick(ms) {
 // 段常量（SELECT_MS/RESULTS_MS/APPLAUSE_AT_MS）单一来源 = core/segments.js
 // （wasm 侧对应常量的同步契约见其文件头）。
 
-const soundCache = new Map();
+const loadCachedSound = createSoundCache();
 let showToken = 0;
+
+function decodeSound({ b64 }) {
+  return b64 ? ensureAudioContext().decodeAudioData(b64ToBytes(b64).buffer) : null;
+}
 
 // `skinNames`: the skin stack, top first; the highest skin with the file wins.
 function loadSkinSound(sample, skinNames) {
-  const s = store.get();
-  const key = JSON.stringify([s.osuPath, skinNames, sample]);
-  if (soundCache.has(key)) return soundCache.get(key);
-  const promise = (async () => {
-    try {
-      if (!s.osuPath) return null;
-      const res = unwrap(await invoke('skin_sound_read', {
-        osuPath: s.osuPath,
-        skinNames,
-        names: ['wav', 'mp3', 'ogg'].map((ext) => `${sample}.${ext}`),
-      }));
-      if (!res.b64) return null;
-      const audioCtx = ensureAudioContext();
-      return await audioCtx.decodeAudioData(b64ToBytes(res.b64).buffer);
-    } catch {
-      return null;
-    }
-  })();
-  soundCache.set(key, promise);
-  return promise;
+  const { osuPath } = store.get();
+  const key = JSON.stringify([osuPath, skinNames, sample]);
+  return loadCachedSound(key, async () => {
+    if (!osuPath) return null;
+    const res = unwrap(await invoke('skin_sound_read', {
+      osuPath,
+      skinNames,
+      names: ['wav', 'mp3', 'ogg'].map((ext) => `${sample}.${ext}`),
+    }));
+    return decodeSound(res);
+  });
 }
 
 // A lazer UI sample (lazer's own resources, not a skin sound).
 function loadLazerSound(sample) {
   const key = JSON.stringify(['lazer', sample]);
-  if (soundCache.has(key)) return soundCache.get(key);
-  const promise = (async () => {
-    try {
-      const res = unwrap(await invoke('lazer_sample_read', { name: sample }));
-      if (!res.b64) return null;
-      const audioCtx = ensureAudioContext();
-      return await audioCtx.decodeAudioData(b64ToBytes(res.b64).buffer);
-    } catch {
-      return null;
-    }
-  })();
-  soundCache.set(key, promise);
-  return promise;
+  return loadCachedSound(key, async () => {
+    const res = unwrap(await invoke('lazer_sample_read', { name: sample }));
+    return decodeSound(res);
+  });
 }
 
 // lazer 模式的游玩音效（打击音、NC 节拍）：会话算出 cue 表（与导出
@@ -1289,6 +1265,7 @@ function stopPlayback() {
   if (eng.rafId !== null) cancelAnimationFrame(eng.rafId);
   eng.rafId = null;
   store.set({ playing: false, nowMs });
+  resetPerf();
 }
 
 // Volume/mute lives on a GainNode in the audio GRAPH ONLY — a pure physics
@@ -1700,12 +1677,13 @@ export default {
       // Debug-tab pull (features/drawer polls at 2 Hz — store broadcasts on
       // every frame would fan out the whole registry for a HUD text).
       stats: () => ({
-        ...eng.perf,
+        ...eng.perf.stats(),
         latencyMs: eng.latencyMs,
         gpuSprites: eng.gpuSprites,
         audioReady: store.get().audioReady,
       }),
     };
+    document.addEventListener?.('visibilitychange', resetPerf);
     ctx.flow = { exitResults, get SELECT_MS() { return SELECT_MS; }, get RESULTS_MS() { return RESULTS_MS; } };
     gpuCanvas.addEventListener('wheel', (event) => {
       if (!event.deltaY) return;
@@ -1732,10 +1710,18 @@ export default {
       eng.song = null;
     }
     syncCanvases(s);
+    if (s.pipeline !== perfPipeline || s.renderMode !== perfRenderMode || s.scoreMode !== perfScoreMode) {
+      perfPipeline = s.pipeline;
+      perfRenderMode = s.renderMode;
+      perfScoreMode = s.scoreMode;
+      eng.gpuSprites = null;
+      resetPerf();
+    }
     const tab = introActive(s) ? 0 : -1;
     if (gpuCanvas.tabIndex !== tab) gpuCanvas.tabIndex = tab;
     if (s.locale !== introLabelLocale) {
       introLabelLocale = s.locale;
+      updatePerfHud();
       gpuCanvas.setAttribute('aria-label', window.I18N.t('intro.controls'));
     }
     // Reflect the active pipeline on the toggle button (click = switch).

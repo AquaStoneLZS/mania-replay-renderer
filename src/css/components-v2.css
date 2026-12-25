@@ -489,14 +489,16 @@ input[type="range"].dock-slider:disabled {
 /* --- HUD overlays ----------------------------------------------------------------- */
 
 .perf-hud {
+  box-sizing: border-box;
+  max-width: calc(100vw - 20px);
   padding: 4px 8px;
   border-radius: 6px;
   background: rgba(0, 0, 0, 0.65);
   font-size: 11px;
+  line-height: 1.5;
   font-variant-numeric: tabular-nums;
-}
-
-.perf-hud {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   color: #eeeeee;
 }
 

@@ -1178,7 +1178,7 @@ fn ship_lazer_textures(spec: &mut lazer_play::SceneSpec, held: &std::collections
     let textures: std::collections::HashSet<&str> = spec.textures.iter().map(|t| t.file.as_str()).collect();
     for (name, bytes) in &mut spec.files {
         if textures.contains(name.as_str()) && !spec.sounds.files.contains(name) {
-            *bytes = content_cache::ship(std::mem::take(bytes), held);
+            *bytes = content_cache::ship_lazer(std::mem::take(bytes), held);
         }
     }
 }
