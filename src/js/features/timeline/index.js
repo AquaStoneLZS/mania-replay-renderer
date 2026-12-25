@@ -23,7 +23,7 @@ let lastDur = null;
 let lastStart = null;
 let lastPlan = null;
 let lastOpen = null;
-let dragging = false;
+let drag = null;
 
 // m:ss —— 分钟不补零、秒补零；负时刻显示 0:00 基准。
 function fmtTime(ms) {
@@ -61,35 +61,41 @@ function msAtX(clientX) {
 }
 
 function onPointerDown(e) {
-  if (dragging) return; // 多指第二次按下不得重入 scrubStart
-  if (!ctx.store.get().open || e.button !== 0) return;
+  if (drag || !ctx.store.get().open || e.button !== 0) return;
   bar.setPointerCapture(e.pointerId);
-  dragging = true;
+  drag = { pointerId: e.pointerId, clientX: e.clientX, frame: null };
   ctx.transport.scrubStart(); // 一次暂停、冻结时钟（scrub 契约）
   ctx.transport.scrubMove(msAtX(e.clientX));
 }
 
 function onPointerMove(e) {
-  if (!dragging) return;
-  ctx.transport.scrubMove(msAtX(e.clientX));
+  if (!drag || drag.pointerId !== e.pointerId) return;
+  // Sample only the latest position before paint. A backward seek may
+  // replay the entire judgement history up to the requested time.
+  const current = drag;
+  current.clientX = e.clientX;
+  if (current.frame !== null) return;
+  current.frame = requestAnimationFrame(() => {
+    if (drag !== current) return;
+    current.frame = null;
+    ctx.transport.scrubMove(msAtX(current.clientX));
+  });
 }
 
-function onPointerUp(e) {
-  if (!dragging) return;
-  dragging = false;
+function releaseDrag() {
+  const { pointerId, frame } = drag;
+  drag = null;
+  if (frame !== null) cancelAnimationFrame(frame);
   try {
-    bar.releasePointerCapture(e.pointerId);
+    bar.releasePointerCapture(pointerId);
   } catch { /* pointer already gone */ }
-  ctx.transport.scrubEnd(msAtX(e.clientX)); // 拖拽前在播则续播（契约）
 }
 
-function onPointerCancel(e) {
-  if (!dragging) return;
-  dragging = false;
-  try {
-    bar.releasePointerCapture(e.pointerId);
-  } catch { /* pointer already gone */ }
-  ctx.transport.scrubEnd(ctx.store.get().nowMs, false); // 取消不续播
+function onPointerEnd(e) {
+  if (!drag || drag.pointerId !== e.pointerId) return;
+  releaseDrag();
+  const released = e.type === 'pointerup';
+  ctx.transport.scrubEnd(released ? msAtX(e.clientX) : ctx.store.get().nowMs, released);
 }
 
 export default {
@@ -105,10 +111,16 @@ export default {
     label = $('time-label');
     bar.addEventListener('pointerdown', onPointerDown);
     bar.addEventListener('pointermove', onPointerMove);
-    bar.addEventListener('pointerup', onPointerUp);
-    bar.addEventListener('pointercancel', onPointerCancel);
+    bar.addEventListener('pointerup', onPointerEnd);
+    bar.addEventListener('pointercancel', onPointerEnd);
+    bar.addEventListener('lostpointercapture', onPointerEnd);
   },
   onState(s) {
+    // A replacement session clears scrubbing even when the chart is unchanged.
+    if (drag && (!s.open || !s.scrubbing)) {
+      releaseDrag();
+      if (s.scrubbing) ctx.store.set({ scrubbing: false });
+    }
     // 段宽按真实时间比例（游玩段变化即重排：倍率重建/换图/音频长度截短）。
     const durChanged = s.durationMs !== lastDur || s.playStartMs !== lastStart || s.skipPlan !== lastPlan;
     if (durChanged) {

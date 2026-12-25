@@ -1,0 +1,211 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import store from '../../src/js/core/store.js';
+
+// Exercise the production transport. The stand-ins record WASM table reads
+// and Web Audio starts, including the original sample index across a hole.
+let tick, scene, decode;
+const played = [];
+const flush = () => new Promise(resolve => setImmediate(resolve));
+globalThis.document = {
+  getElementById: id => id === 'buffer-overlay' ? null : { hidden: true, addEventListener() {} },
+};
+globalThis.window = { __TAURI__: { core: { invoke: async cmd => {
+  assert.equal(cmd, 'lazer_play_scene');
+  return { success: true, data: await scene };
+} } } };
+globalThis.requestAnimationFrame = fn => {
+  if (fn.name === 'tick') tick = fn;
+  else queueMicrotask(fn);
+  return 1;
+};
+globalThis.cancelAnimationFrame = () => { tick = null; };
+globalThis.AudioContext = class {
+  async decodeAudioData(bytes) {
+    const name = new TextDecoder().decode(bytes);
+    if (decode) await decode(name);
+    return { name, numberOfChannels: 1, length: 4800, duration: 0.1 };
+  }
+  createBufferSource() {
+    return { playbackRate: {}, connect() {}, stop() {}, start() { played.push(this.buffer.name); } };
+  }
+  createGain() { return { gain: {}, connect() {} }; }
+  createChannelMerger() { return { connect() {} }; }
+};
+
+const { default: loop, setSession, applyLazerScene, applyRenderMode, applySkip, setScoreMode } =
+  await import('../../src/js/core/loop.js');
+const app = {};
+loop.init(app);
+const { transport } = app;
+const sounds = ['missing', 'tone'];
+const cues = [0, 1].map(sound => ({ sound, time: 1500, gain: [1, 1] }));
+const skin = name => ({ sounds: { files: sounds }, files: { tone: btoa(name) } });
+
+async function open(name = 'first', gameplay = cues) {
+  transport.stop();
+  played.length = 0;
+  scene = skin(name);
+  store.set({
+    pipeline: 'gpu', open: true, selectReady: true, resultsReady: true, sessionKind: 'replay',
+    playStartMs: 0, durationMs: 6000, nowMs: 1500, rate: 1, skipPlan: null,
+    replayChartPath: 'chart', renderMode: 'lazer', scoreMode: 'v1', lazerIntroActions: [],
+  });
+  const reads = { gameplay: 0, ui: 0, scenes: 0 };
+  setSession({
+    gameplayAudio() { reads.gameplay++; return JSON.stringify({ sounds, cues: gameplay }); },
+    uiAudio() { reads.ui++; return JSON.stringify(cues); },
+    openingCues: () => '[]', lazerEffectGain: () => 1,
+    setLazerScene() { reads.scenes++; }, restoreIntro() {}, hasLazerSelect: () => true,
+    editIntro: () => '[{"row":1}]', setScoreMode() {}, setRenderMode() {}, setSkipMode() {},
+    skipPlan: () => '{"clickMs":2000,"landMs":3000}',
+    meta: () => ({ play_start_ms: 0, duration_ms: 6000, intro_ms: 4000 }),
+    framePrepareGpu() {}, gpuSpriteCount: () => 0, gpuDraw() {}, gpuTransferTo() {}, free() {},
+  });
+  await flush();
+  return reads;
+}
+
+async function play() {
+  transport.toggle();
+  await flush();
+  assert.equal(store.get().playing, true, store.get().status);
+  tick(1);
+}
+
+test('one gameplay and UI read across pause, seek and scrub, with fresh position filtering', async () => {
+  const reads = await open();
+  await play();
+  assert.deepEqual(played, ['first']);
+  transport.stop();
+  transport.seekTo(1800);
+  await play();
+  assert.deepEqual(played, ['first']);
+  transport.scrubStart();
+  transport.scrubEnd(1500);
+  await flush();
+  tick(1);
+  assert.deepEqual(played, ['first', 'first']);
+  assert.deepEqual(reads, { gameplay: 1, ui: 1, scenes: 1 });
+});
+
+test('an intro edit changes UI cues only, a skip or new duration changes gameplay beats only', async () => {
+  const reads = await open();
+  await play();
+  transport.stop();
+  transport.seekTo(-100);
+  assert.ok(transport.editIntro('next'));
+  transport.seekTo(1500);
+  await play();
+  assert.deepEqual(reads, { gameplay: 1, ui: 2, scenes: 1 });
+  transport.stop();
+  applySkip();
+  await play();
+  transport.stop();
+  store.set({ durationMs: 6200 });
+  await play();
+  assert.deepEqual(reads, { gameplay: 3, ui: 2, scenes: 1 });
+  transport.stop();
+  store.set({ rate: 1.5 });
+  await play();
+  assert.deepEqual(reads, { gameplay: 4, ui: 3, scenes: 1 });
+});
+
+test('score, scene and session changes invalidate tables even for identical file names', async () => {
+  const reads = await open();
+  await play();
+  transport.stop();
+  setScoreMode('v2');
+  await play();
+  transport.stop();
+  scene = skin('other');
+  await applyLazerScene();
+  await play();
+  assert.deepEqual(reads, { gameplay: 3, ui: 3, scenes: 2 });
+  assert.deepEqual(played, ['first', 'first', 'other']);
+  const next = await open('next');
+  await play();
+  assert.deepEqual(played, ['next']);
+  assert.deepEqual(next, { gameplay: 1, ui: 1, scenes: 1 });
+});
+
+test('a late scene cannot install after switching back to stable', async () => {
+  const reads = await open();
+  await play();
+  transport.stop();
+  played.length = 0;
+  const delayed = Promise.withResolvers();
+  scene = delayed.promise;
+  const loading = applyLazerScene();
+  store.set({ renderMode: 'stable' });
+  applyRenderMode();
+  delayed.resolve(skin('late'));
+  await loading;
+  assert.equal(reads.scenes, 1);
+  await play();
+  transport.stop();
+  await play();
+  assert.deepEqual(reads, { gameplay: 2, ui: 1, scenes: 1 });
+  assert.deepEqual(played, []);
+});
+
+test('UI-only samples still use the full file list when gameplay has no cues', async () => {
+  const reads = await open('result', []);
+  await play();
+  transport.stop();
+  await play();
+  assert.deepEqual(played, ['result', 'result']);
+  assert.deepEqual(reads, { gameplay: 1, ui: 1, scenes: 1 });
+});
+
+test('a skin change during decode replaces both queues before the first frame', async () => {
+  const delayed = Promise.withResolvers();
+  decode = name => name === 'old' && delayed.promise;
+  const reads = await open('old');
+  transport.toggle();
+  await flush();
+  assert.equal(store.get().playing, false);
+  scene = skin('new');
+  await applyLazerScene();
+  delayed.resolve();
+  decode = null;
+  await flush();
+  assert.equal(store.get().playing, true);
+  tick(1);
+  assert.deepEqual(played, ['new']);
+  assert.deepEqual(reads, { gameplay: 2, ui: 2, scenes: 2 });
+});
+
+test('cancelled startup cannot read or start a replacement session after decode', async () => {
+  const delayed = Promise.withResolvers();
+  decode = () => delayed.promise;
+  await open('old');
+  transport.toggle();
+  await flush();
+  decode = null;
+  const next = await open('new');
+  delayed.resolve();
+  await flush();
+  assert.deepEqual(next, { gameplay: 0, ui: 0, scenes: 1 });
+  assert.equal(store.get().playing, false);
+  await play();
+  assert.deepEqual(played, ['new']);
+});
+
+test('a cancelled live refresh cannot replace the resumed queue when its decode finishes late', async () => {
+  await open();
+  await play();
+  const delayed = Promise.withResolvers();
+  decode = () => delayed.promise;
+  scene = skin('late');
+  await applyLazerScene();
+  transport.stop();
+  decode = null;
+  scene = skin('current');
+  await applyLazerScene();
+  await play();
+  delayed.resolve();
+  await flush();
+  tick(2);
+  assert.deepEqual(played, ['first', 'current']);
+});

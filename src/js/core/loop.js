@@ -88,6 +88,13 @@ export function setSession(next, scrollOverride = null) {
   // reattachAfterReload skips the bring-up.
   if (old && old !== next && store.get().pipeline === 'gpu') old.gpuTransferTo(next);
   preview = next;
+  if (old !== next) {
+    resetSceneAudio();
+    if (store.get().scrubbing) {
+      eng.scrubWasPlaying = false;
+      store.set({ scrubbing: false });
+    }
+  }
   eng.gpuSprites = null;
   resetPerf();
   eng.lastRequestedContentMs = null;
@@ -98,7 +105,13 @@ export function setSession(next, scrollOverride = null) {
   if (old && old !== next) old.free();
   if (eng.srcClock && !eng.srcClock.intro) preview?.setScrollPlaybackRate(eng.srcClock.rate);
   // The opener commits the new chart path to the store right after this.
-  queueMicrotask(() => void applyLazerScene());
+  queueMicrotask(() => {
+    if (preview !== next) return;
+    void applyLazerScene();
+    // A live stable skin rebuild leaves the song running. The new stack
+    // is committed by the caller before this microtask.
+    if (eng.rafId !== null && store.get().renderMode === 'stable') void refreshPlaybackCues();
+  });
 }
 
 // The latest lazer scene request (setSession's, or a lazer skin change
@@ -128,21 +141,22 @@ async function loadLazerScene() {
   const s = store.get();
   const session = preview;
   const chartPath = s.chartPath || s.replayChartPath;
-  if (!session || s.renderMode !== 'lazer' || !chartPath) return;
   const generation = ++lazerSceneGeneration;
+  if (!session || s.renderMode !== 'lazer' || !chartPath) return;
   try {
     // The replay player's overlays (message, mods) need the replay.
     const osrPath = s.sessionKind === 'replay' ? s.osrPath : null;
     const spec = unwrap(await invoke('lazer_play_scene', {
       chartPath, stack: s.lazerSkinStack, osrPath, autoRate: s.rate, cached: cachedContentKeys(),
     }));
-    if (generation !== lazerSceneGeneration || preview !== session) return;
+    if (generation !== lazerSceneGeneration || preview !== session || s.renderMode !== 'lazer') return;
     if (spec.select?.chrome && Number.isInteger(s.lazerClockStart)) {
       spec.select.chrome.toolbar.clock_start = s.lazerClockStart;
     }
     session.setLazerScene(JSON.stringify(spec));
-    if (session.hasLazerSelect()) session.restoreIntro(JSON.stringify(store.get().lazerIntroActions));
+    resetSceneAudio();
     eng.gameplayBuffers = decodeGameplaySounds(spec);
+    if (session.hasLazerSelect()) session.restoreIntro(JSON.stringify(store.get().lazerIntroActions));
     const settings = spec.settings || {};
     applyOffsets({
       lazerOffsets: {
@@ -151,7 +165,7 @@ async function loadLazerScene() {
       },
     });
     refreshPlayTiming();
-    void refreshGameplayCues();
+    void refreshPlaybackCues();
     const omitted = spec.hud?.unsupported ?? [];
     if (omitted.length && store.get().renderMode === 'lazer') {
       const components = omitted.map(type => type.split('.').at(-1)).join(', ');
@@ -159,6 +173,7 @@ async function loadLazerScene() {
     }
     scheduleSettingsRender();
   } catch (e) {
+    if (generation !== lazerSceneGeneration || preview !== session) return;
     store.setStatus(errorMessage(e));
   }
 }
@@ -223,8 +238,9 @@ export function applyRenderMode() {
     stopSource();
     startGameplaySource(s.nowMs, s.rate);
   }
-  void refreshGameplayCues();
   refreshPlayTiming();
+  if (s.renderMode === 'lazer' && (s.chartPath || s.replayChartPath)) clearPlaybackCues();
+  else void refreshPlaybackCues();
   scheduleSettingsRender();
   void applyLazerScene();
 }
@@ -365,6 +381,7 @@ export function createAutoPreview(data, rate) {
 /// combo/血条/结算）随重判结果，下一帧起生效。
 export function setScoreMode(mode) {
   const m = mode === 'v2' ? 'v2' : mode === 'lazer' || mode === 'v3' ? 'lazer' : 'v1';
+  const changed = m !== store.get().scoreMode;
   store.set({ scoreMode: m });
   let ok = true;
   if (preview && typeof preview.setScoreMode === 'function') {
@@ -376,6 +393,11 @@ export function setScoreMode(mode) {
     }
   }
   if (!ok) store.set({ scoreMode: 'v1' }); // 失败回退（UI 不谎报）
+  if (ok && changed && preview) {
+    // The last judgement determines when lazer pushes its results screen.
+    if (store.get().renderMode === 'lazer') refreshPlayTiming();
+    void refreshPlaybackCues();
+  }
   // 暂停/静止时主动渲一帧（同 applyStageLayout——播放中让 tick 自己渲）。
   scheduleSettingsRender();
 }
@@ -411,7 +433,8 @@ const eng = {
   gameplayQueue: [],          // 本次播放的 cue（按时刻排序）
   gameplayNext: 0,
   gameplaySources: new Set(),
-  gameplayToken: 0,
+  cueTables: null,
+  cueToken: 0,
   resultsEntered: false, // 跨入结算段一次性标志（applause 触发）
   srcClock: null,     // { ctxT0, song0Ms } — position anchor at source start
   scrubWasPlaying: false,
@@ -948,33 +971,84 @@ function decodeGameplaySounds(spec) {
   return buffers;
 }
 
-async function loadGameplayCues(s) {
-  if (!preview) return [];
-  const audio = JSON.parse(preview.gameplayAudio());
-  if (!audio.cues?.length) return [];
-  // lazer's come from the scene's files; the stable style's (NC's beat)
-  // are skin samples, silent when the skin lacks them.
-  const buffers = await Promise.all(audio.sounds.map((name) => (
-    s.renderMode === 'lazer' ? eng.gameplayBuffers.get(name) ?? null : loadSkinSound(name, s.skinStack)
-  )));
-  return audio.cues
-    .map((cue) => ({ ...cue, buffer: buffers[cue.sound] }))
-    .filter(({ buffer, time }) => buffer && time + buffer.duration * 1000 * s.rate > s.nowMs);
+// One session/scene only. Both WASM calls can judge the whole replay, and
+// uiAudio can advance the live judge to the results screen. Cache only the
+// original tables: neither AudioBuffers nor the consumable playback queues.
+function cueTables(s) {
+  const key = JSON.stringify([s.renderMode, s.scoreMode, s.rate, s.playStartMs]);
+  if (eng.cueTables?.key !== key) eng.cueTables = { key };
+  const tables = eng.cueTables;
+  // Nightcore beats depend on the play window and the cut in both modes.
+  const beats = JSON.stringify([s.durationMs, s.skipPlan?.clickMs, s.skipPlan?.landMs]);
+  if (tables.beats !== beats) {
+    tables.gameplay = JSON.parse(preview.gameplayAudio());
+    tables.beats = beats;
+  }
+  if (s.renderMode === 'lazer' && (!tables.ui || tables.actions !== s.lazerIntroActions)) {
+    tables.ui = JSON.parse(preview.uiAudio());
+    tables.actions = s.lazerIntroActions;
+  }
+  return tables;
 }
 
-// Scene or render mode changed mid-play: swap in the new cue table.
-async function refreshGameplayCues() {
-  stopGameplay();
+async function loadPlaybackCues(s) {
+  // Read all WASM data before awaiting any sound. A different session may
+  // own the preview by the time a slow file finishes loading.
+  const { gameplay, ui = [] } = cueTables(s);
+  const { rate, skinStack, renderMode } = s;
+  const names = gameplay.cues?.length || ui.length ? gameplay.sounds ?? [] : [];
+  const token = eng.cueToken;
+  const [opening, buffers] = await Promise.all([
+    loadOpeningCues(s, token),
+    // UI and gameplay use the same file indices. Missing files keep a slot.
+    Promise.all(names.map(name => renderMode === 'lazer'
+      ? eng.gameplayBuffers.get(name) ?? null : loadSkinSound(name, skinStack))),
+  ]);
+  if (token !== eng.cueToken) return null;
+  for (const cue of ui) {
+    opening.push({ timeMs: cue.time, buffer: buffers[cue.sound], gain: cue.gain, rate: cue.rate ?? 1 });
+  }
+  const queue = [];
+  for (const cue of gameplay.cues ?? []) {
+    const buffer = buffers[cue.sound];
+    if (buffer && cue.time + buffer.duration * 1000 * rate > s.nowMs) queue.push({ ...cue, buffer });
+  }
+  return {
+    gameplay: queue,
+    opening: opening
+      .filter(cue => cue.buffer && cue.timeMs + cue.buffer.duration * 1000 * rate / (cue.rate ?? 1) > s.nowMs)
+      .sort((a, b) => a.timeMs - b.timeMs),
+  };
+}
+
+async function refreshPlaybackCues() {
+  clearPlaybackCues();
   const s = store.get();
   if (!s.playing) return;
-  const token = ++eng.gameplayToken;
-  const cues = await loadGameplayCues(s);
-  if (token !== eng.gameplayToken || !store.get().playing) return;
-  eng.gameplayQueue = cues;
-  eng.gameplayNext = 0;
+  const token = eng.cueToken;
+  try {
+    const cues = await loadPlaybackCues(s);
+    if (token !== eng.cueToken || !s.playing) return;
+    eng.openingQueue = cues.opening;
+    eng.gameplayQueue = cues.gameplay;
+  } catch (e) {
+    if (token === eng.cueToken) store.setStatus(errorMessage(e));
+  }
 }
 
-function stopGameplay() {
+function resetSceneAudio() {
+  clearPlaybackCues();
+  eng.cueTables = null;
+  eng.gameplayBuffers.clear();
+}
+
+function clearPlaybackCues() {
+  ++eng.cueToken;
+  for (const source of eng.openingSources) {
+    try { source.stop(); } catch { /* already stopped */ }
+  }
+  eng.openingSources = [];
+  eng.openingQueue = [];
   for (const source of eng.gameplaySources) {
     try { source.stop(); } catch { /* already stopped */ }
   }
@@ -1032,38 +1106,23 @@ function playGameplayCue(cue, when, offset) {
   return source;
 }
 
-// lazer 的选曲与结算音效：会话 cue（谱面毫秒、音效文件下标、左右增益、频率），
-// 缓冲取自场景的音效文件解码。
-async function loadUiCues() {
-  if (!preview) return [];
-  const cues = JSON.parse(preview.uiAudio());
-  if (!cues.length) return [];
-  const names = JSON.parse(preview.gameplayAudio()).sounds ?? [];
-  const buffers = await Promise.all(names.map((name) => eng.gameplayBuffers.get(name) ?? null));
-  return cues.map((cue) => ({ timeMs: cue.time, buffer: buffers[cue.sound], gain: cue.gain, rate: cue.rate ?? 1 }));
-}
-
 function loadApplause(skinNames) {
   return loadSkinSound('applause', skinNames);
 }
 
-async function loadOpeningCues(s) {
+async function loadOpeningCues({ rate, nowMs, skinStack }, token) {
   const cues = JSON.parse(preview.openingCues(true))
-    .filter(({ timeMs }) => timeMs + 10000 * s.rate > s.nowMs);
-  const load = (name) => loadSkinSound(name, s.skinStack);
-  const numbered = cues.some(({ fallbackCount }) => fallbackCount) && await load('count3s');
+    .filter(({ timeMs }) => timeMs + 10000 * rate > nowMs);
+  const load = (name) => loadSkinSound(name, skinStack);
   // lazer's UI samples play at its effect volume relative to the music.
   const effectGain = preview.lazerEffectGain();
-  const queue = await Promise.all(cues.map(async (cue) => ({
+  const numbered = cues.some(({ fallbackCount }) => fallbackCount) && await load('count3s');
+  if (token !== eng.cueToken) return [];
+  return Promise.all(cues.map(async (cue) => ({
     ...cue,
     gain: cue.lazer ? effectGain : 1,
     buffer: await (cue.lazer ? loadLazerSound(cue.sample) : load(cue.fallbackCount && !numbered ? 'count' : cue.sample)),
   })));
-  // lazer 的选曲与结算音效：与导出同一张 cue 表，按帧触发。
-  const ui = s.renderMode === 'lazer' ? await loadUiCues() : [];
-  return queue.concat(ui)
-    .filter(({ buffer, timeMs, rate }) => buffer && timeMs + buffer.duration * 1000 * s.rate / (rate ?? 1) > s.nowMs)
-    .sort((a, b) => a.timeMs - b.timeMs);
 }
 
 function stopApplause() {
@@ -1121,13 +1180,18 @@ async function startPlayback() {
       await deferredState.selectReady;
       if (eng.playRequest !== request) return;
     }
-    const opening = await loadOpeningCues(s);
-    if (eng.playRequest !== request) return;
-    const gameplayToken = ++eng.gameplayToken;
-    const gameplay = await loadGameplayCues(s);
-    if (eng.playRequest !== request) return;
-    if (eng.audioCtx?.state === 'suspended') await eng.audioCtx.resume();
-    if (eng.playRequest !== request) return;
+    // An in-flight start must pick up a replacement scene or score mode.
+    // A stop or a different session cancels the request outright.
+    let token, cues;
+    do {
+      if (s.renderMode === 'lazer') await lazerSceneReady();
+      if (eng.playRequest !== request) return;
+      token = eng.cueToken;
+      cues = await loadPlaybackCues(s);
+      if (eng.playRequest !== request) return;
+      if (eng.audioCtx?.state === 'suspended') await eng.audioCtx.resume();
+      if (eng.playRequest !== request) return;
+    } while (token !== eng.cueToken);
 
     s = store.get();
     // 游玩段与结算段都放歌（结算段续播）；歌已放完则只走墙钟。
@@ -1138,11 +1202,9 @@ async function startPlayback() {
         startGameplaySource(s.nowMs, s.rate);
       }
     }
-    eng.openingQueue = opening;
-    if (gameplayToken === eng.gameplayToken) {
-      eng.gameplayQueue = gameplay;
-      eng.gameplayNext = 0;
-    }
+    eng.openingQueue = cues.opening;
+    eng.gameplayQueue = cues.gameplay;
+    eng.gameplayNext = 0;
     eng.lastWallMs = null;
     store.set({ playing: true });
     eng.rafId = requestAnimationFrame(tick);
@@ -1256,12 +1318,7 @@ function stopPlayback() {
   }
   stopSource();
   stopApplause();
-  for (const source of eng.openingSources) {
-    try { source.stop(); } catch { /* already stopped */ }
-  }
-  eng.openingSources = [];
-  eng.openingQueue = [];
-  stopGameplay();
+  clearPlaybackCues();
   if (eng.rafId !== null) cancelAnimationFrame(eng.rafId);
   eng.rafId = null;
   store.set({ playing: false, nowMs });
@@ -1645,6 +1702,7 @@ function editIntro(command, x = 0, y = 0) {
   if (!actions) return false;
   const key = preview.hasLazerSelect() ? 'lazerIntroActions' : 'introActions';
   store.set({ [key]: JSON.parse(actions) });
+  if (key === 'lazerIntroActions') void refreshPlaybackCues();
   if (!s.playing) scheduleSettingsRender();
   return true;
 }
