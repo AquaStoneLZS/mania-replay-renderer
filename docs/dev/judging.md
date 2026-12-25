@@ -133,7 +133,7 @@ stable 的 V2 是逐帧轮询：每一帧对活动窗内的物件依次跑"到�
 - 连击按 stable V1：长条记 1 个单位（头 +1），按住期间每 100 ms 一格 hold tick。hold tick 只出现在 HUD 上，不进分数和准确率。
 - 血量没有被动掉血，全靠判定增减；血量到 0 即失败。
 
-计分与 HUD 数字的实现在 `hub.rs`。
+计分与 HUD 数字的实现在 `hub.rs`。lazer 画面使用 V1 判定时，回放历史事件只需在相邻判定间检查长条带来的最高连击，分数和准确率动画只在绘制当前帧时计算。新目标打断动画时，以上一段在打断时刻的显示值为起点。显示时钟走过这一段并留出 1 ms 的回看余量后，就能将这段历史合并到起点。向后拖动进度条时，随判定一起重建显示状态。
 
 与真实成绩的已知残差记在坑位里：[§2 DT 边界](pitfalls/02-dt-window-boundary.md)、[§3 极早按压的指派](pitfalls/03-early-press-assignment.md)、[§13 长条尾判](pitfalls/13-ln-release-harmony.md)、[§17 帧相位歧义](pitfalls/17-single-shot-update-infinity.md)、[§23 V2 逐帧](pitfalls/23-v2-judgement-is-per-frame.md)。
 

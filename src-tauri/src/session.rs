@@ -161,6 +161,7 @@ pub struct RenderSession {
     render_mode: RenderMode,
     missing: Vec<String>,
     processor: Option<Processor>,
+    /// Furthest time reached since the last judgement rebuild.
     last_now_rel: f32,
     /// hub 数据层（ScoreV1/combo/acc/HP）；预计算于载入、逐帧喂事件。
     hub: crate::hub::HubCalculator,
@@ -971,7 +972,7 @@ impl RenderSession {
     /// differently).
     fn advance_rows(&mut self, now_ms: f32, rows: Option<(usize, usize)>) -> FrameParams {
         let now_rel = now_ms - self.now_offset_ms;
-        let rewind_tolerance = if rows.is_some() { 0.0 } else { 1.0 };
+        let rewind_tolerance = if rows.is_some() { 0.0 } else { crate::hub::REWIND_TOLERANCE_MS };
         if self.processor.is_none() || now_rel < self.last_now_rel - rewind_tolerance {
             let mut proc = Processor::new(
                 self.judge.clone(),
@@ -992,10 +993,14 @@ impl RenderSession {
             self.board_changes.clear();
             self.board_index = self.ss_data.as_ref()
                 .map_or(0, |d| board::live_index(&d.play_board, 0, &self.player_name));
+            self.last_now_rel = now_rel;
+        } else {
+            // Consecutive small clock reversals must not add up to an
+            // unbounded rewind past the already consumed judgements.
+            self.last_now_rel = self.last_now_rel.max(now_rel);
         }
         let processor = self.processor.as_mut().unwrap();
         processor.update(now_rel);
-        self.last_now_rel = now_rel;
         // Row-visit window shared with the renderer's loop (semantics:
         // sets are never queried outside it -- see judge::render_sets).
         // While the preview's rate slider is moving, the audio clock may
@@ -1054,7 +1059,7 @@ impl RenderSession {
                     let relative = self.lazer.hud_events.last()
                         .map_or(f32::NEG_INFINITY, |last| last.time - self.now_offset_ms);
                     if ev.time > relative {
-                        self.hub.display(ev.time - 1.0);
+                        self.hub.sample_combo(ev.time - 1.0);
                     }
                 }
                 self.hub.apply(&self.judge, ev);

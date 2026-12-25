@@ -62,6 +62,25 @@ fn play_window_brackets_the_notes_on_screen() {
 }
 
 #[test]
+fn stable_rewind_tolerance_is_relative_to_the_furthest_judgement_time() {
+    let mut s = session();
+    s.prepare_gpu(SceneFrame::Play(15_000.0));
+    let hit = s.first_hit_ms() + s.render_state()["judgements"][0][0].as_f64().unwrap() as f32;
+    s.prepare_gpu(SceneFrame::Play(hit));
+    let at_hit = s.render_state()["judgements"].clone();
+    assert!(!at_hit.as_array().unwrap().is_empty());
+
+    // The first step is within the 1 ms tolerance. The second one crosses
+    // it even though neither individual step is larger than the tolerance.
+    s.prepare_gpu(SceneFrame::Play(hit - 1.0));
+    assert_eq!(s.render_state()["judgements"], at_hit);
+    s.prepare_gpu(SceneFrame::Play(hit - 1.5));
+    assert!(s.render_state()["judgements"].as_array().unwrap().is_empty());
+    s.prepare_gpu(SceneFrame::Play(hit));
+    assert_eq!(s.render_state()["judgements"], at_hit);
+}
+
+#[test]
 fn lazer_hud_history_rebuilds_after_a_backward_seek() {
     use osr_reply_loader::{
         lazer_play::{SceneSpec, Settings, spec::StageSpec},

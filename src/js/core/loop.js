@@ -86,6 +86,7 @@ export function setSession(next, scrollOverride = null) {
   // reattachAfterReload skips the bring-up.
   if (old && old !== next && store.get().pipeline === 'gpu') old.gpuTransferTo(next);
   preview = next;
+  eng.lastRequestedContentMs = null;
   // The replaced session's wasm memory (decoded skin, CPU textures, GPU
   // upload copies) is released now instead of whenever the JS wrapper gets
   // collected. Async work that captured it (deferred skin loads, the lazer
@@ -457,6 +458,7 @@ function renderNow(ms) {
     return;
   }
   if (scene !== 'play') {
+    eng.lastRequestedContentMs = null;
     // 缓冲门（分批加载）：目标段家族未热更新完成 → BG 高斯模糊+提示
     // 覆盖（canvas 保留上一帧），加载完成自动揭幕。选曲段/结算段各自判断。
     const familyReady = scene === 'results'
@@ -499,15 +501,18 @@ function renderNow(ms) {
   // frame currently on screen? Nudging latencyMs toward that error drives
   // latency to the ACTUAL pipeline delay (vsync-inclusive), whatever the
   // frame rate.
-  if (s.playing && eng.lastRequestedContentMs !== null) {
+  const previous = s.playing ? eng.lastRequestedContentMs : null;
+  if (previous !== null) {
     const chartNow = s.audioReady && eng.srcClock ? clockChartMs() : s.nowMs;
-    const err = chartNow - eng.lastRequestedContentMs;
+    const err = chartNow - previous;
     eng.latencyMs = Math.min(200, Math.max(0, eng.latencyMs + err * 0.2));
   }
   // Latency compensation is for live presentation. The logical clock owns
   // scene switches, and paused seeks render at the requested time.
   const lead = s.playing ? eng.latencyMs * (s.audioReady ? eng.srcClock?.rate ?? s.rate : 1.0) : 0;
-  const renderAt = Math.min(ms + lead, Math.max(ms, s.durationMs - 1));
+  // Several display frames can share one audio clock sample. A shrinking
+  // lead must not turn forward playback into a seek and replay all judgements.
+  const renderAt = Math.min(Math.max(ms + lead, previous ?? ms), Math.max(ms, s.durationMs - 1));
   if (s.pipeline === 'gpu') {
     // GPU segments: judge+draw-list (collect) and wgpu submit, timed
     // separately — the split says whether the cost lives in scene
@@ -537,7 +542,7 @@ function renderNow(ms) {
     );
     perfSample(t0, t1, performance.now());
   }
-  eng.lastRequestedContentMs = renderAt;
+  eng.lastRequestedContentMs = s.playing ? renderAt : null;
   eng.lastRenderedMs = ms;
 }
 
@@ -1258,6 +1263,7 @@ function stopSource() {
   }
   eng.srcClock = null;
   eng.lastWallMs = null;
+  eng.lastRequestedContentMs = null;
 }
 
 function stopPlayback() {
@@ -1282,7 +1288,6 @@ function stopPlayback() {
   stopGameplay();
   if (eng.rafId !== null) cancelAnimationFrame(eng.rafId);
   eng.rafId = null;
-  eng.lastRequestedContentMs = null;
   store.set({ playing: false, nowMs });
 }
 

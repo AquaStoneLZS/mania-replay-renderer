@@ -382,7 +382,7 @@ struct ChaseBuffer {
     dur: f32,
     /// marks[0] 时刻之前的已结算显示值（裁剪锚）。
     anchor: f64,
-    /// (事件时刻, 该事件后的目标值)，时间升序。
+    /// (Event time, target) in judgement order. Late events may have earlier timestamps.
     marks: Vec<(f32, f64)>,
 }
 
@@ -393,29 +393,33 @@ impl ChaseBuffer {
 
     fn push(&mut self, t: f32, v: f64) {
         self.marks.push((t, v));
-        // 裁剪：front 段一旦在下一段开始前走完（时间差 ≥ dur），其值即
-        // 结算进 anchor——缓冲只保留活动窗口，内存有界。
-        while self.marks.len() >= 2 && self.marks[1].0 - self.marks[0].0 >= self.dur {
-            let popped = self.marks.remove(0);
-            self.anchor = popped.1;
-        }
     }
 
-    /// 显示值 = 锚点出发，逐段 easeOut 奔向各目标（段终点 = 下一事件时刻
-    /// 或 now——中途被新事件打断的段在新起点上续走）。
-    fn value(&self, now: f32) -> f64 {
+    /// Fold interrupted segments at their actual end, keeping their eased
+    /// value. A dense chart may never leave a full animation between hits.
+    fn value(&mut self, now: f32) -> f64 {
         let mut d = self.anchor;
+        let mut consumed = 0;
         for (i, &(t, v)) in self.marks.iter().enumerate() {
-            let seg_end = (if i + 1 < self.marks.len() { self.marks[i + 1].0 } else { now }).min(now);
-            if seg_end <= t {
-                continue;
+            let next = self.marks.get(i + 1).map(|mark| mark.0);
+            let seg_end = next.unwrap_or(now).min(now);
+            if seg_end > t {
+                let t01 = ((seg_end - t) / self.dur).clamp(0.0, 1.0) as f64;
+                d += (v - d) * ease_out_quad(t01);
             }
-            let t01 = ((seg_end - t) / self.dur).clamp(0.0, 1.0) as f64;
-            d += (v - d) * ease_out_quad(t01);
+            // Only a contiguous prefix is final. Keep the last target and
+            // allow the same small clock reversal as RenderSession.
+            if i == consumed && next.is_some_and(|end| end <= now - REWIND_TOLERANCE_MS) {
+                self.anchor = d;
+                consumed += 1;
+            }
         }
+        self.marks.drain(..consumed);
         d
     }
 }
+
+pub(crate) const REWIND_TOLERANCE_MS: f32 = 1.0;
 
 /// lazer Easing.Out / OutQuad 的 ease-out-quad 近似——分数被连续重定
 /// 目标时曲线差异不可辨（Wasm 会话每帧重算）。
@@ -917,10 +921,8 @@ impl HubCalculator {
         }
     }
 
-    /// 追赶/动画显示状态（会话层每帧以判定轴 now 调用）。
-    /// &mut：hold tick 的按住期增量在此折入 max_combo（stable max combo
-    /// 含 tick——#24584）。
-    pub fn display(&mut self, now: f32) -> HubDisplay {
+    /// Sample the peak between judgements without running the score animations.
+    pub(crate) fn sample_combo(&mut self, now: f32) -> i32 {
         // 按住中的列：按住期 tick 折入 max_combo（stable max combo
         // 含 tick——#24584）。进行中按住取"格点 ≤ now"口径
         // （`t1 = now + 1` 即含 now 的格点），与尾结算式同族。
@@ -941,6 +943,11 @@ impl HubCalculator {
             self.max_combo = target;
             self.max_combo_time = now;
         }
+        target
+    }
+
+    pub fn display(&mut self, now: f32) -> HubDisplay {
+        let target = self.sample_combo(now);
         let (combo, combo_alpha, pop_elapsed, brk_ghost) =
             self.combo_display.display(now, target);
         HubDisplay {
@@ -988,9 +995,7 @@ mod tests {
 
     #[test]
     fn chase_buffer_trims_with_anchor_and_stays_causal() {
-        // 全量缓冲在 t 时刻的显示值 == 只喂前缀的缓冲——seek 重建（重放
-        // 前缀）与增量推进必须逐帧一致。（150ms 间隔不触发裁剪；裁剪路径
-        // 由下条测试专测。）
+        // Reading a full stream in order must agree with replaying each prefix.
         let mut full = ChaseBuffer::new(1000.0);
         for i in 0..40 {
             full.push(i as f32 * 150.0, i as f64);
@@ -1012,12 +1017,10 @@ mod tests {
 
     #[test]
     fn chase_buffer_trim_settles_anchor_and_matches_untrimmed() {
-        // 间隔 ≥ dur 触发裁剪：front 段结算进 anchor，显示值与不裁剪缓冲
-        // 逐点一致；gap == dur 的 >= 边界也算完成。查询时刻必须单调前进
-        //（不变量：now ≥ 最后消费事件时刻——wasm 会话天然满足）。
+        // Check activation at and beyond the full duration.
         let mut trimmed = ChaseBuffer::new(1000.0);
         trimmed.push(0.0, 10.0);
-        trimmed.push(2000.0, 20.0); // 触发裁剪：anchor=10
+        trimmed.push(2000.0, 20.0);
         // 新事件瞬间显示旧值；段内按 1000ms easeOut 从 10 续走
         assert!((trimmed.value(2000.0) - 10.0).abs() < 1e-9);
         assert!(
@@ -1025,7 +1028,7 @@ mod tests {
             "f32 时刻轴转换容差"
         );
         assert!((trimmed.value(2999.0) - (10.0 + 10.0 * ease_out_quad(0.999))).abs() < 1e-9);
-        trimmed.push(3000.0, 25.0); // 恰 == dur，也裁：anchor=20
+        trimmed.push(3000.0, 25.0);
         assert!((trimmed.value(3000.0) - 20.0).abs() < 1e-9);
         assert!((trimmed.value(4000.0) - 25.0).abs() < 1e-9, "dur 后完全结算");
         assert!((trimmed.value(6000.0) - 25.0).abs() < 1e-9, "静默期稳定");
@@ -1041,6 +1044,65 @@ mod tests {
         assert!((c.value(100.0) - 0.0).abs() < 1e-9);
         assert!((c.value(600.0) - 9.0 * ease_out_quad(0.5)).abs() < 1e-9);
         assert!((c.value(1100.0) - 9.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn interrupted_chases_match_full_history_and_stay_bounded() {
+        // Reference the original evaluation over every mark, without pruning.
+        let reference = |marks: &[(f32, f64)], dur: f32, now: f32| {
+            let mut d = 0.0;
+            for (i, &(t, v)) in marks.iter().enumerate() {
+                let end = marks.get(i + 1).map_or(now, |next| next.0.min(now));
+                if end > t {
+                    d += (v - d) * ease_out_quad(((end - t) / dur).clamp(0.0, 1.0) as f64);
+                }
+            }
+            d
+        };
+        for dur in [375.0, 1000.0] {
+            let mut buffer = ChaseBuffer::new(dur);
+            let mut marks = Vec::new();
+            for i in 0..10_000 {
+                let t = i as f32 * 10.0;
+                // Chords and a late judgement reported after a later timestamp.
+                for offset in [0.0, 0.0, -3.0] {
+                    let v = (marks.len() % 113) as f64 / 113.0;
+                    marks.push((t + offset, v));
+                    buffer.push(t + offset, v);
+                }
+                let shown = buffer.value(t);
+                assert!(buffer.marks.len() <= 4);
+                if i % 1000 == 0 || i == 9999 {
+                    assert_eq!(shown, reference(&marks, dur, t));
+                    for now in [t - REWIND_TOLERANCE_MS, t + 5.0] {
+                        assert_eq!(buffer.value(now), reference(&marks, dur, now));
+                    }
+                }
+            }
+            assert_eq!(buffer.value(101_000.0), reference(&marks, dur, 101_000.0));
+            assert_eq!(buffer.marks.len(), 1);
+        }
+    }
+
+    #[test]
+    fn sampling_combo_tracks_hold_ticks_without_advancing_the_chases() {
+        let mut hub = HubCalculator::new(2, 1.0, 8.0, 1.0, 4);
+        hub.combo = 1;
+        hub.hold_start[0] = Some(0.0);
+        hub.hold_head[0] = Some(0.0);
+        hub.hold_tail[0] = Some(500.0);
+        for t in [0.0, 25.0] {
+            hub.score_marks.push(t, 100.0);
+            hub.acc_marks.push(t, 0.8);
+        }
+        assert_eq!(hub.sample_combo(299.0), 3);
+        assert_eq!(hub.snapshot().max_combo, 3);
+        assert_eq!(hub.max_combo_time, 299.0);
+        assert_eq!(hub.score_marks.marks.len(), 2);
+        assert_eq!(hub.acc_marks.marks.len(), 2);
+        assert_eq!(hub.display(300.0).combo, 4);
+        assert_eq!(hub.snapshot().max_combo, 4);
+        assert_eq!(hub.max_combo_time, 300.0);
     }
 
     #[test]
