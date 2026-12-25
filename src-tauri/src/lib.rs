@@ -556,6 +556,7 @@ fn preview_load_bytes_blocking(
     let resources = beatmap_resources::collect(&chart_text, &files);
     let audio_path = resources
         .audio_path
+        .as_ref()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
 
@@ -603,7 +604,9 @@ fn preview_load_bytes_blocking(
     };
     let (mut images, deferred, deferred_names) = match load_skin_payload(
         &stack,
-        chart.circle_size.round().max(1.0) as usize,
+        &chart,
+        &resources,
+        Some(&replay),
         held,
     ) {
         Ok(v) => v,
@@ -680,7 +683,9 @@ fn skin_stack(osu_path: &str, skin_names: &[String]) -> skin::SkinStack {
 #[cfg(not(target_arch = "wasm32"))]
 fn load_skin_payload(
     stack: &skin::SkinStack,
-    keys: usize,
+    chart: &osu::Beatmap,
+    resources: &beatmap_resources::BeatmapResources,
+    replay: Option<&osr::Replay>,
     held: &std::collections::HashSet<String>,
 ) -> Result<(serde_json::Map<String, Value>, Value, Vec<String>), String> {
     use base64::Engine as _;
@@ -689,7 +694,28 @@ fn load_skin_payload(
     let mut def_results = serde_json::Map::new();
     let mut def_select = serde_json::Map::new();
     let mut def_names = Vec::new();
-    read_skin_files(stack, keys, |kind, name, bytes| {
+    // Keep unused opening names visible to the resolver without sending
+    // whole animations over IPC. A shared path can still carry real bytes
+    // for another element; image_map never overwrites those with a placeholder.
+    let mut loaded = stack.load(chart.circle_size.round().max(1.0) as usize);
+    // The first row of judge::note_data, without building a second note table
+    // (converted maps can start with a non-mania object).
+    let first = chart.hit_objects.iter().filter_map(|obj| match obj.kind {
+        osu::ObjectKind::Circle { .. } => Some(obj.time_ms),
+        osu::ObjectKind::Hold { end_ms, .. } => Some(obj.time_ms.min(end_ms)),
+        _ => None,
+    }).min().unwrap_or(0);
+    let opening = intro::Opening::new(
+        chart, resources, first as f32, f64::from(loaded.layout.hit_position), replay,
+    );
+    loaded.found.retain(|(kind, name)| {
+        if opening.needs(kind) {
+            return true;
+        }
+        def_names.push(name.to_string_lossy().into_owned());
+        false
+    });
+    read_skin_files(stack, loaded, |kind, name, bytes| {
         // Element images may go as cache markers; skin.ini always ships.
         let bytes = if kind.is_some() { content_cache::ship(bytes, held) } else { bytes };
         let encoded = json!(engine.encode(bytes));
@@ -719,7 +745,7 @@ fn load_skin_payload(
 #[cfg(not(target_arch = "wasm32"))]
 fn read_skin_files(
     stack: &skin::SkinStack,
-    keys: usize,
+    loaded: skin::LoadedSkin,
     mut consume: impl FnMut(Option<skin::ElementKind>, String, Vec<u8>),
 ) -> Result<(), String> {
     for layer in 0..stack.layers() {
@@ -727,7 +753,7 @@ fn read_skin_files(
         let bytes = stack.read(&key).unwrap_or_default();
         consume(None, key, bytes);
     }
-    for (kind, name) in stack.load(keys).found {
+    for (kind, name) in loaded.found {
         let name = name.to_string_lossy().to_string();
         let bytes = stack
             .read(&name)
@@ -802,6 +828,7 @@ fn preview_load_chart_blocking(
     let resources = beatmap_resources::collect(&chart_text, &files);
     let audio_path = resources
         .audio_path
+        .as_ref()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
 
@@ -810,7 +837,7 @@ fn preview_load_chart_blocking(
         None => skin::SkinStack::new(&[]),
     };
     let (mut images, deferred, deferred_names) =
-        match load_skin_payload(&stack, chart.circle_size.round().max(1.0) as usize, held) {
+        match load_skin_payload(&stack, &chart, &resources, None, held) {
             Ok(v) => v,
             Err(e) => return wrap_err(&e),
         };
@@ -2147,6 +2174,20 @@ fn recent_chart(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod auto_set_tests {
     use super::*;
+
+    #[test]
+    fn opening_payload_keeps_names_and_sends_only_visible_images() {
+        let stack = skin::SkinStack::new(&[]);
+        for (first, visible) in [(1000, false), (9602, true)] {
+            let (chart, text) = intro::tests::chart(first, 1);
+            let resources = beatmap_resources::collect(&text, &beatmap_resources::SetFiles::Folder(PathBuf::new()));
+            let (images, _, names) = load_skin_payload(&stack, &chart, &resources, None, &Default::default()).unwrap();
+            for file in ["skin0/play-skip@2x.png", "skin0/ready@2x.png"] {
+                assert_eq!(images.contains_key(file), visible);
+                assert_eq!(names.iter().any(|name| name == file), !visible);
+            }
+        }
+    }
 
     /// A chart dropped from outside every library: song select lists the
     /// charts next to it and finds their background there.

@@ -3,12 +3,14 @@
 use std::collections::HashMap;
 
 use crate::gpu::scoreboard_draw as board;
+use crate::intro::{Opening, SkipMode};
 use crate::judge::{
     decode_osr_key_events, note_data, EventInner, GameplayEvent, ManiaJudge, Processor, WindowMode,
 };
 use crate::osr::Replay;
 use crate::osu::Beatmap;
 use crate::render::{chart_scroll_speed_px_per_ms, scroll, FrameParams, StageRenderer};
+use crate::skin::{ElementKind, LoadedSkin};
 
 pub enum SceneFrame {
     Select(f32),
@@ -180,6 +182,7 @@ pub struct RenderSession {
     full_combo: bool,
     #[cfg(target_arch = "wasm32")]
     skin_texture_slots: SkinTextureSlots,
+    pending_grades: PendingGrades,
     /// 等第银牌位（结算场景）：回放带 HD/FL → XH/SH；auto 恒 false。
     silver_grade: bool,
     /// mod 图标行（游玩右上 + 结算；Auto 为空）。
@@ -195,14 +198,9 @@ pub struct RenderSession {
     /// position is known; survives a later `set_songselect`).
     ss_pulse: Option<crate::gpu::songselect_draw::Pulse>,
     intro_actions: Vec<crate::intro::Action>,
-    countdown: Option<crate::intro::Countdown>,
-    /// 前奏跳过：可跳时的目标、回放里记下的玩家点击、按当前模式算出的跳转。
-    skip_target: Option<f64>,
-    skip_recorded: Option<(f64, Option<(f64, f64)>)>,
+    opening: Opening,
     skip: Option<crate::intro::Skip>,
     skip_mode: crate::intro::SkipMode,
-    /// stable's play start; lazer mode replaces it once its scene is set.
-    stable_play_start_ms: f32,
     /// Live leaderboard rank changes (chart ms, list index) and current rank.
     board_changes: Vec<(f32, usize)>,
     board_index: usize,
@@ -242,6 +240,49 @@ pub struct RenderSession {
 
 /// Padding after the last visible note, capped by the song's end.
 const PLAY_EDGE_MS: f32 = 1_000.0;
+
+fn session_skin(
+    probe: crate::skin::elements::Probe,
+    keys: usize,
+    chart: &Beatmap,
+    chart_text: &str,
+    first_hit_ms: f32,
+    replay: Option<&Replay>,
+) -> (LoadedSkin, Opening) {
+    let mut skin = crate::skin::load_stack(probe, keys);
+    let resources = crate::beatmap_resources::collect(
+        chart_text,
+        &crate::beatmap_resources::SetFiles::Folder(std::path::PathBuf::new()),
+    );
+    let opening = Opening::new(chart, &resources, first_hit_ms, f64::from(skin.layout.hit_position), replay);
+    // Resolution and the fallback report still cover the whole skin.
+    skin.found.retain(|(kind, _)| opening.needs(kind));
+    skin.anims.retain(|(kind, _)| opening.needs(kind));
+    (skin, opening)
+}
+
+// Large results badges are static. Keep their resolved names and compressed
+// bytes (or preview cache markers) out of both eager texture tables.
+type PendingGrades = HashMap<ElementKind, (String, Vec<u8>)>;
+
+fn defer_grades(skin: &mut LoadedSkin, probe: crate::skin::elements::Probe) -> PendingGrades {
+    let mut grades = HashMap::new();
+    skin.found.retain(|(kind, name)| {
+        if !matches!(kind, ElementKind::RankingGrade { .. }) {
+            return true;
+        }
+        // The results draw list only looks up static badges, never a sequence.
+        if !skin.anims.iter().any(|(animated, _)| animated == kind) {
+            let name = name.to_string_lossy().into_owned();
+            if let Some(bytes) = probe(&name) {
+                grades.insert(kind.clone(), (name, bytes));
+            }
+        }
+        false
+    });
+    skin.anims.retain(|(kind, _)| !matches!(kind, ElementKind::RankingGrade { .. }));
+    grades
+}
 
 #[cfg(target_arch = "wasm32")]
 type SkinTextureSlots = HashMap<String, Vec<(crate::skin::ElementKind, Option<usize>)>>;
@@ -326,7 +367,11 @@ impl RenderSession {
         let columns = replay.column_order(keys)?;
         notes.reorder_columns(&columns);
 
-        let loaded = crate::skin::load_stack(&probe, keys);
+        let (first_hit_ms, last_hit_ms) = playable_bounds(&notes);
+        let (mut loaded, opening) = session_skin(&probe, keys, &chart, chart_text, first_hit_ms, Some(&replay));
+        #[cfg(target_arch = "wasm32")]
+        let skin_texture_slots = skin_texture_slots(&loaded);
+        let pending_grades = defer_grades(&mut loaded, &probe);
         let missing = skin_report(&loaded);
         // CRITICAL: the renderer must read textures from the SAME byte map
         // — `StageRenderer::new` probes the filesystem, which does not
@@ -354,7 +399,6 @@ impl RenderSession {
         judge.set_rate(rate); // 窗口整数化随会话 rate（判定/判档同源）
         let key_events = decode_osr_key_events(&replay);
 
-        let (first_hit_ms, last_hit_ms) = playable_bounds(&notes);
         let now_offset_ms = first_hit_ms;
 
         // hub 预计算：全时间轴判定（确定性重放）→ 总对象数 + HP 乘数。
@@ -395,16 +439,6 @@ impl RenderSession {
         if let Some(font) = &ss_font {
             crate::gpu::mod_icons::add_badges(&mut gpu_skin, font, &mod_icons);
         }
-        let resources = crate::beatmap_resources::collect(
-            chart_text,
-            &crate::beatmap_resources::SetFiles::Folder(std::path::PathBuf::new()),
-        );
-        let play_start_ms = crate::intro::play_start(first_hit_ms, resources.audio_lead_in_ms);
-        let countdown = crate::intro::Countdown::new(&chart, &resources);
-        let skip_target = crate::intro::skip_target(
-            &chart, countdown, f64::from(play_start_ms), f64::from(loaded.layout.hit_position),
-        );
-        let skip_recorded = crate::intro::recorded_skip(&replay);
         let mut session = RenderSession {
             notes,
             renderer,
@@ -419,7 +453,7 @@ impl RenderSession {
             #[cfg(target_arch = "wasm32")]
             bpm,
             now_offset_ms,
-            play_start_ms,
+            play_start_ms: opening.start,
             duration_ms: last_hit_ms,
             notes_end_ms: last_hit_ms,
             #[cfg(target_arch = "wasm32")]
@@ -446,7 +480,8 @@ impl RenderSession {
             silver_grade: mods.has(crate::mods::bits::HIDDEN | crate::mods::bits::FLASHLIGHT),
             mod_icons,
             #[cfg(target_arch = "wasm32")]
-            skin_texture_slots: skin_texture_slots(&loaded),
+            skin_texture_slots,
+            pending_grades,
             // 渲染成玩家游玩的画面：结算页右上角是重试按钮，不是回放按钮。
             watching_replay: false,
             results_curve: None,
@@ -455,15 +490,9 @@ impl RenderSession {
             red_lines: red_lines(&chart),
             ss_pulse: None,
             intro_actions: Vec::new(),
-            countdown,
-            skip_target,
-            skip_recorded,
-            skip: crate::intro::Skip::new(
-                skip_target, skip_recorded, crate::intro::SkipMode::Follow,
-                f64::from(play_start_ms), f64::from(rate),
-            ),
-            skip_mode: crate::intro::SkipMode::Follow,
-            stable_play_start_ms: play_start_ms,
+            skip: opening.skip(SkipMode::Follow, f64::from(rate)),
+            skip_mode: SkipMode::Follow,
+            opening,
             board_changes: Vec::new(),
             board_index: 0,
             board_visible: true,
@@ -509,7 +538,11 @@ impl RenderSession {
         let notes = note_data(&chart).map_err(|e| format!("notes: {e}"))?;
         let keys = notes.keys;
 
-        let loaded = crate::skin::load_stack(&probe, keys);
+        let (first_hit_ms, last_hit_ms) = playable_bounds(&notes);
+        let (mut loaded, opening) = session_skin(&probe, keys, &chart, chart_text, first_hit_ms, None);
+        #[cfg(target_arch = "wasm32")]
+        let skin_texture_slots = skin_texture_slots(&loaded);
+        let pending_grades = defer_grades(&mut loaded, &probe);
         let missing = skin_report(&loaded);
         let renderer = StageRenderer::with_probe(&loaded, &probe);
 
@@ -532,7 +565,6 @@ impl RenderSession {
         judge.set_rate(rate); // 窗口整数化随会话 rate（判定/判档同源）
         let key_events = crate::judge::auto_key_events(&notes);
 
-        let (first_hit_ms, last_hit_ms) = playable_bounds(&notes);
         let now_offset_ms = first_hit_ms;
 
         // hub 预计算（auto）：无回放 mod，V1 取 NM 倍率。
@@ -559,16 +591,6 @@ impl RenderSession {
             last_hit_ms / rate,
             &bpm_text,
         );
-        let resources = crate::beatmap_resources::collect(
-            chart_text,
-            &crate::beatmap_resources::SetFiles::Folder(std::path::PathBuf::new()),
-        );
-        let play_start_ms = crate::intro::play_start(first_hit_ms, resources.audio_lead_in_ms);
-        let countdown = crate::intro::Countdown::new(&chart, &resources);
-        let skip_target = crate::intro::skip_target(
-            &chart, countdown, f64::from(play_start_ms), f64::from(loaded.layout.hit_position),
-        );
-        let skip_recorded = None;
         let mut session = RenderSession {
             notes,
             renderer,
@@ -583,7 +605,7 @@ impl RenderSession {
             #[cfg(target_arch = "wasm32")]
             bpm,
             now_offset_ms,
-            play_start_ms,
+            play_start_ms: opening.start,
             duration_ms: last_hit_ms,
             notes_end_ms: last_hit_ms,
             #[cfg(target_arch = "wasm32")]
@@ -609,7 +631,8 @@ impl RenderSession {
             silver_grade: false,
             mod_icons: Vec::new(),
             #[cfg(target_arch = "wasm32")]
-            skin_texture_slots: skin_texture_slots(&loaded),
+            skin_texture_slots,
+            pending_grades,
             watching_replay: false,
             results_curve: None,
             ss_font,
@@ -617,15 +640,9 @@ impl RenderSession {
             red_lines: red_lines(&chart),
             ss_pulse: None,
             intro_actions: Vec::new(),
-            countdown,
-            skip_target,
-            skip_recorded,
-            skip: crate::intro::Skip::new(
-                skip_target, skip_recorded, crate::intro::SkipMode::Follow,
-                f64::from(play_start_ms), f64::from(rate),
-            ),
-            skip_mode: crate::intro::SkipMode::Follow,
-            stable_play_start_ms: play_start_ms,
+            skip: opening.skip(SkipMode::Follow, f64::from(rate)),
+            skip_mode: SkipMode::Follow,
+            opening,
             board_changes: Vec::new(),
             board_index: 0,
             board_visible: true,
@@ -923,13 +940,22 @@ impl RenderSession {
         let Some(slots) = self.skin_texture_slots.get(name) else {
             return false;
         };
-        let Some(pm) = crate::render::decode_pixmap_bytes(bytes) else {
-            return false;
-        };
+        // A file can also serve another element. Only the badge waits for
+        // the final score; ordinary slots still share one decoded image.
+        let mut pixels = None;
         let is2x = name.to_lowercase().contains("@2x");
         let mut loaded = true;
-        for ((kind, frame), pm) in slots.iter().zip(std::iter::repeat_n(pm, slots.len())) {
-            loaded &= self.gpu_skin.replace_texture(kind, *frame, pm, is2x).is_some();
+        for (kind, frame) in slots {
+            if matches!(kind, ElementKind::RankingGrade { .. }) {
+                if let Some((_, pending)) = self.pending_grades.get_mut(kind) {
+                    *pending = bytes.to_vec();
+                }
+                continue;
+            }
+            let Some(pm) = pixels.get_or_insert_with(|| crate::render::decode_pixmap_bytes(bytes)) else {
+                return false;
+            };
+            loaded &= self.gpu_skin.replace_texture(kind, *frame, pm.clone(), is2x).is_some();
         }
         loaded
     }
@@ -1442,7 +1468,7 @@ impl RenderSession {
     }
 
     fn prepare_opening(&mut self) {
-        let Some(font) = self.ss_font.as_ref().filter(|_| self.countdown.is_some()) else { return };
+        let Some(font) = self.ss_font.as_ref().filter(|_| self.opening.countdown.is_some()) else { return };
         for (index, (name, label)) in crate::intro::COUNTDOWN_IMAGES.into_iter()
             .zip(["Ready", "3", "2", "1", "Go"]).enumerate()
         {
@@ -1471,7 +1497,7 @@ impl RenderSession {
             time_ms: click, fallback_count: false, lazer,
         });
         (include_select && !self.has_lazer_select()).then_some(confirmation).into_iter()
-            .chain(self.countdown.into_iter().flat_map(|countdown| countdown.cues()))
+            .chain(self.opening.countdown.into_iter().flat_map(|countdown| countdown.cues()))
             .filter(|cue| cue.time_ms >= start)
             .filter(|cue| !jump.is_some_and(|(click, land)| cue.time_ms >= click && cue.time_ms < land))
             .chain(skip_click)
@@ -1498,18 +1524,15 @@ impl RenderSession {
         match self.lazer_timing() {
             Some(timing) => {
                 self.play_start_ms = timing.start as f32;
-                let recorded = self.skip_recorded
+                let recorded = self.opening.recorded
                     .and_then(|(_, jump)| jump)
                     .map(|(click, _)| click)
                     .filter(|_| !self.lazer.lazer_replay);
                 self.skip = timing.skip(self.skip_mode, recorded, rate);
             }
             None => {
-                self.play_start_ms = self.stable_play_start_ms;
-                self.skip = crate::intro::Skip::new(
-                    self.skip_target, self.skip_recorded, self.skip_mode,
-                    f64::from(self.play_start_ms), rate,
-                );
+                self.play_start_ms = self.opening.start;
+                self.skip = self.opening.skip(self.skip_mode, rate);
             }
         }
     }
@@ -1575,6 +1598,13 @@ impl RenderSession {
                 "C" => 4,
                 _ => 5,
             };
+            let kind = ElementKind::RankingGrade { grade: grade_idx, silver: *silver_grade };
+            // A seek may precede the background batch. Leave an empty
+            // placeholder pending until that batch supplies the real file.
+            if self.pending_grades.get(&kind).is_some_and(|(_, bytes)| !bytes.is_empty()) {
+                let (name, bytes) = self.pending_grades.remove(&kind).unwrap();
+                gpu_skin.load_grade(kind, &name, &bytes);
+            }
             let bg = gpu_skin.meta_dynamic("__bg__").map(|m| (m, m.w, m.h));
             let scene = crate::gpu::results_draw::ResultsScene {
                 gpu_skin,
@@ -2014,7 +2044,7 @@ impl RenderSession {
             SceneFrame::Select(ms) => self.render_select_frame(ms),
             SceneFrame::Play(ms) => {
                 self.render_play_frame(ms);
-                if let Some(countdown) = self.countdown {
+                if let Some(countdown) = self.opening.countdown {
                     countdown.draw(&mut self.gpu_draw_list, &self.gpu_skin, ms);
                 }
                 let (now, start, rate) = (f64::from(ms), f64::from(self.play_start_ms), f64::from(self.rate));
@@ -2559,6 +2589,57 @@ fn stable_scroll_setting(chosen: Option<f64>, from_replay: f32) -> f32 {
     chosen.map_or(from_replay, |value| value.round() as f32)
 }
 
+
+#[cfg(test)]
+mod skin_loading_tests {
+    use super::{RenderSession, SceneFrame};
+    use crate::skin::ElementKind::*;
+
+    fn session(first: i32, countdown: i32) -> RenderSession {
+        let (_, chart) = crate::intro::tests::chart(first, countdown);
+        let png = tiny_skia::Pixmap::new(8, 8).unwrap().encode_png().unwrap();
+        let images = [
+            "play-skip-0", "play-skip-1", "ready", "go-0", "go-1",
+            "ranking-ss@2x", "ranking-xh", "ranking-s", "ranking-x-small",
+        ].into_iter().map(|stem| (format!("{stem}.png"), png.clone())).collect();
+        RenderSession::from_auto(&chart, images, 1.0, "").unwrap()
+    }
+
+    #[test]
+    fn opening_textures_follow_the_actual_timeline() {
+        for (first, count, button, cues) in [
+            (1000, 1, false, false), (9602, 0, true, false), (9602, 1, true, true),
+        ] {
+            let mut s = session(first, count);
+            s.set_skip_mode(crate::intro::SkipMode::Off);
+            assert_eq!(s.skip().is_some(), button);
+            assert!(s.skip().and_then(|skip| skip.jump).is_none());
+            for (kind, expected) in [(PlaySkip, button), (Countdown(0), cues), (Countdown(4), cues)] {
+                assert_eq!(s.gpu_skin.meta_anim(&kind, 0.0).is_some_and(|m| m.decoded), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn direct_results_seek_loads_each_grade_once_and_keeps_small_badges() {
+        let mut s = session(1000, 0);
+        let normal = RankingGrade { grade: 0, silver: false };
+        let silver = RankingGrade { grade: 0, silver: true };
+        assert!(s.gpu_skin.meta(&RankingGradeSmall { grade: 0 }).unwrap().decoded);
+        let before = s.gpu_skin.uploads().len();
+        for (use_silver, kind, extra) in [(false, &normal, 1), (true, &silver, 2), (false, &normal, 2)] {
+            s.silver_grade = use_silver;
+            s.prepare_gpu(SceneFrame::Results(4600.0));
+            let meta = s.gpu_skin.meta(kind).unwrap();
+            assert!(meta.decoded);
+            assert_eq!(meta.is2x, !use_silver);
+            assert!(s.gpu_draw_list.iter().any(|sprite| sprite.tex == meta.slot));
+            assert_eq!(s.gpu_skin.uploads().len(), before + extra);
+            s.prepare_gpu(SceneFrame::Play(0.0));
+        }
+        assert!(!s.gpu_skin.meta(&RankingGrade { grade: 1, silver: false }).is_some_and(|m| m.decoded));
+    }
+}
 
 #[cfg(test)]
 mod render_mode_tests {

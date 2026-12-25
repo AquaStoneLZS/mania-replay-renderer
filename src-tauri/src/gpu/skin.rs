@@ -257,6 +257,16 @@ impl GpuSkin {
         &self.uploads
     }
 
+    /// Append the chosen results badge to the same incremental upload queue.
+    pub(crate) fn load_grade(&mut self, kind: ElementKind, name: &str, bytes: &[u8]) {
+        let pm = decode_pixmap_bytes(bytes);
+        if pm.is_none() {
+            eprintln!("warning: failed to decode results badge {name}");
+        }
+        let meta = meta_from_pixmap(&kind, name, pm, &mut self.next_slot, &mut self.uploads);
+        self.textures.insert(kind, meta);
+    }
+
     /// Replace a deferred static texture or animation frame in its original slot.
     pub fn replace_texture(
         &mut self,

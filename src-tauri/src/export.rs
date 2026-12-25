@@ -98,7 +98,7 @@ pub fn open(
     }
     let mut images = HashMap::new();
     crate::read_skin_files(
-        &skins, chart.circle_size.round().max(1.0) as usize,
+        &skins, skins.load(chart.circle_size.round().max(1.0) as usize),
         |_, name, bytes| { images.insert(name, bytes); },
     )?;
     images.extend(crate::fonts::scene_fonts(font.family.as_deref(), font.dir.as_deref())

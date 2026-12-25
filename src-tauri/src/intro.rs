@@ -9,6 +9,42 @@ pub(crate) fn play_start(first_hit_ms: f32, audio_lead_in_ms: u32) -> f32 {
     (first_hit_ms - 1800.0).min(-(audio_lead_in_ms as f32))
 }
 
+/// The same stable opening determines both the skin payload and the play clock.
+pub(crate) struct Opening {
+    pub start: f32,
+    pub countdown: Option<Countdown>,
+    pub recorded: Option<(f64, Option<(f64, f64)>)>,
+    target: Option<f64>,
+}
+
+impl Opening {
+    pub fn new(
+        chart: &crate::osu::Beatmap,
+        resources: &crate::beatmap_resources::BeatmapResources,
+        first_hit_ms: f32,
+        hit_position: f64,
+        replay: Option<&crate::osr::Replay>,
+    ) -> Self {
+        let start = play_start(first_hit_ms, resources.audio_lead_in_ms);
+        let countdown = Countdown::new(chart, resources);
+        let target = skip_target(chart, countdown, f64::from(start), hit_position);
+        Self { start, countdown, target, recorded: replay.and_then(recorded_skip) }
+    }
+
+    pub fn skip(&self, mode: SkipMode, rate: f64) -> Option<Skip> {
+        Skip::new(self.target, self.recorded, mode, f64::from(self.start), rate)
+    }
+
+    /// A button can be visible without a click. Only the click depends on mode and rate.
+    pub fn needs(&self, kind: &crate::skin::ElementKind) -> bool {
+        match kind {
+            crate::skin::ElementKind::PlaySkip => self.skip(SkipMode::Follow, 1.0).is_some(),
+            crate::skin::ElementKind::Countdown(_) => self.countdown.is_some(),
+            _ => true,
+        }
+    }
+}
+
 /// Intro skip, all chart ms (stable 实机行为). The skip button shows
 /// from the start of play until `target_ms`; a click cuts playback from
 /// `click` straight to `land`.
@@ -485,7 +521,7 @@ pub(crate) fn lazer_preview_point(preview_time_ms: i64, song_ms: f64) -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -500,7 +536,7 @@ mod tests {
         assert_eq!(audition.gain(2800.0), 0.0);
     }
 
-    fn chart(first_ms: i32, countdown: i32) -> (crate::osu::Beatmap, String) {
+    pub(crate) fn chart(first_ms: i32, countdown: i32) -> (crate::osu::Beatmap, String) {
         let text = format!(
             "osu file format v14\n\n[General]\nAudioFilename: a.mp3\nCountdown: {countdown}\nMode: 3\n\n[Difficulty]\nCircleSize:4\nOverallDifficulty:8\n\n\
              [TimingPoints]\n1202,300,4,2,1,80,1,0\n\n[HitObjects]\n448,192,{first_ms},1,0,0:0:0:0:\n"
@@ -538,6 +574,8 @@ mod tests {
         assert_eq!(Skip::new(None, Some((7202.0, None)), SkipMode::Follow, 0.0, 1.0), None);
         let recorded_only = Skip::new(None, recorded, SkipMode::Follow, 0.0, 1.0).unwrap();
         assert_eq!(recorded_only.target_ms, 7202.0);
+        let opening = Opening { start: 0.0, countdown: None, target: None, recorded };
+        assert!(opening.needs(&crate::skin::ElementKind::PlaySkip));
     }
 
     #[test]
