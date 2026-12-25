@@ -7,6 +7,8 @@
 //! etc.) so there is exactly one decode path.
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use tiny_skia::Pixmap;
 
 use crate::render::{decode_pixmap_bytes, fallback_color};
 use crate::skin::{ElementKind, LoadedSkin};
@@ -79,9 +81,9 @@ pub struct GpuSkin {
     /// Frame sequences; an entry takes draw priority over the same kind's
     /// static texture.
     anims: HashMap<ElementKind, GpuAnim>,
-    /// `(slot, w, h, premultiplied RGBA8 bytes)` for every decodable
-    /// element — uploaded to the GPU when the renderer attaches.
-    uploads: Vec<(u32, u32, u32, Vec<u8>)>,
+    /// Separate slots can share the same decoded pixels with the preview
+    /// cache, the CPU renderer and the session being replaced.
+    uploads: Vec<(u32, Arc<Pixmap>)>,
     /// 会话级动态纹理（场景 BG、栅格化文本等非皮肤元素），按名取用。
     dynamic: HashMap<String, GpuTextureMeta>,
     /// Next free GPU texture slot — the ONE slot counter for skin elements
@@ -211,7 +213,7 @@ impl GpuSkin {
             w as f32 * self.render_scale / pm.width() as f32,
             h as f32 * self.render_scale / pm.height() as f32,
         ];
-        let mut meta = meta_from_pixmap_kindless(pm, &mut self.next_slot, &mut self.uploads);
+        let mut meta = meta_from_pixmap_kindless(Arc::new(pm), &mut self.next_slot, &mut self.uploads);
         (meta.w, meta.h, meta.aspect) = (w, h, h as f32 / w as f32);
         if covered != [1.0; 2] {
             self.content_uv.insert(meta.slot, covered);
@@ -221,8 +223,8 @@ impl GpuSkin {
 
     /// 注册会话级动态纹理（场景 BG / 栅格化文本）：分配下一槽位并入上传
     /// 表。pixmap 必须已是预乘 RGBA。同幂等覆盖同名。
-    pub fn add_dynamic(&mut self, name: &str, pm: tiny_skia::Pixmap) -> GpuTextureMeta {
-        let meta = meta_from_pixmap_kindless(pm, &mut self.next_slot, &mut self.uploads);
+    pub fn add_dynamic(&mut self, name: &str, pm: impl Into<Arc<Pixmap>>) -> GpuTextureMeta {
+        let meta = meta_from_pixmap_kindless(pm.into(), &mut self.next_slot, &mut self.uploads);
         self.dynamic.insert(name.to_string(), meta.clone());
         meta
     }
@@ -250,9 +252,8 @@ impl GpuSkin {
         self.textures.get(kind)
     }
 
-    /// `(slot, w, h, premultiplied RGBA8 bytes)` for every decodable
-    /// element — the GPU upload list.
-    pub fn uploads(&self) -> &[(u32, u32, u32, Vec<u8>)] {
+    /// Slot and premultiplied RGBA8 pixmap for every decodable element.
+    pub fn uploads(&self) -> &[(u32, Arc<Pixmap>)] {
         &self.uploads
     }
 
@@ -261,7 +262,7 @@ impl GpuSkin {
         &mut self,
         kind: &ElementKind,
         frame: Option<usize>,
-        pm: tiny_skia::Pixmap,
+        pm: impl Into<Arc<Pixmap>>,
         is2x: bool,
     ) -> Option<GpuTextureMeta> {
         let old = match frame {
@@ -270,7 +271,7 @@ impl GpuSkin {
         };
         let mut slot = old.slot;
         *old = meta_common(
-            Some(rotate_scorebar(kind, pm)),
+            Some(rotate_scorebar(kind, pm.into())),
             &mut slot,
             &mut self.uploads,
             old.fallback,
@@ -306,7 +307,7 @@ fn warning_arrow_pixmap(scale: f32) -> tiny_skia::Pixmap {
 /// static and animation-frame walks).
 /// 血条两元素（横美术）在装载期预旋转 CCW 90°——stable mania 竖置语义；
 /// 装载期转置绕开 shader 两角 uv 插值表达不了旋转的限制。
-fn rotate_scorebar(kind: &ElementKind, pm: tiny_skia::Pixmap) -> tiny_skia::Pixmap {
+fn rotate_scorebar(kind: &ElementKind, pm: Arc<Pixmap>) -> Arc<Pixmap> {
     if !matches!(kind, ElementKind::ScorebarBg | ElementKind::ScorebarColour) {
         return pm;
     }
@@ -326,15 +327,15 @@ fn rotate_scorebar(kind: &ElementKind, pm: tiny_skia::Pixmap) -> tiny_skia::Pixm
             dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
         }
     }
-    out
+    Arc::new(out)
 }
 
 fn meta_from_pixmap(
     kind: &ElementKind,
     name: &str,
-    pixmap: Option<tiny_skia::Pixmap>,
+    pixmap: Option<Arc<Pixmap>>,
     next_slot: &mut u32,
-    uploads: &mut Vec<(u32, u32, u32, Vec<u8>)>,
+    uploads: &mut Vec<(u32, Arc<Pixmap>)>,
 ) -> GpuTextureMeta {
     meta_common(
         pixmap,
@@ -347,17 +348,17 @@ fn meta_from_pixmap(
 
 /// 动态纹理（非皮肤元素）：fallback 概念不适用（解码失败直接不注册）。
 fn meta_from_pixmap_kindless(
-    pm: tiny_skia::Pixmap,
+    pm: Arc<Pixmap>,
     next_slot: &mut u32,
-    uploads: &mut Vec<(u32, u32, u32, Vec<u8>)>,
+    uploads: &mut Vec<(u32, Arc<Pixmap>)>,
 ) -> GpuTextureMeta {
     meta_common(Some(pm), next_slot, uploads, [0, 0, 0, 0], false)
 }
 
 fn meta_common(
-    pixmap: Option<tiny_skia::Pixmap>,
+    pixmap: Option<Arc<Pixmap>>,
     next_slot: &mut u32,
-    uploads: &mut Vec<(u32, u32, u32, Vec<u8>)>,
+    uploads: &mut Vec<(u32, Arc<Pixmap>)>,
     fallback: [u8; 4],
     is2x: bool,
 ) -> GpuTextureMeta {
@@ -377,18 +378,16 @@ fn meta_common(
         .as_ref()
         .map(|pm| pm.data().chunks_exact(4).any(|px| px[3] > 0))
         .unwrap_or(true); // fallback colour block paints
-    let (w, h, bytes, aspect) = match &pixmap {
-        Some(pm) => {
-            let aspect = pm.height() as f32 / pm.width() as f32;
-            (pm.width(), pm.height(), pm.data().to_vec(), aspect)
-        }
-        None => (0, 0, Vec::new(), 1.0),
-    };
     let slot = *next_slot;
     *next_slot += 1;
-    if !bytes.is_empty() {
-        uploads.push((slot, w, h, bytes));
-    }
+    let decoded = pixmap.is_some();
+    let (w, h, aspect) = if let Some(pm) = pixmap {
+        let (w, h) = (pm.width(), pm.height());
+        uploads.push((slot, pm));
+        (w, h, h as f32 / w as f32)
+    } else {
+        (0, 0, 1.0)
+    };
     GpuTextureMeta {
         slot,
         w,
@@ -396,7 +395,7 @@ fn meta_common(
         aspect,
         fallback,
         is2x,
-        decoded: pixmap.is_some(),
+        decoded,
         opaque_ratio,
         paints_any,
     }

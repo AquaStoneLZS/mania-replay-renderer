@@ -815,12 +815,13 @@ impl GpuRenderer {
             blur_layers.iter().map(|layer| layer.at_render_scale(scale)).collect()
         };
         let blur_layers: &[BlurLayer] = &blur_layers;
-        for (slot, w, h, bytes) in &skin.uploads()[self.uploaded..] {
-            if (*w).max(*h) > self.max_texture_size {
-                let (w, h, bytes) = fit_to_max(*w, *h, bytes.clone(), self.max_texture_size);
+        for (slot, pm) in &skin.uploads()[self.uploaded..] {
+            let (w, h) = (pm.width(), pm.height());
+            if w.max(h) > self.max_texture_size {
+                let (w, h, bytes) = fit_to_max(w, h, pm.data().to_vec(), self.max_texture_size);
                 self.upload_texture(*slot, w, h, &bytes)?;
             } else {
-                self.upload_texture(*slot, *w, *h, bytes)?;
+                self.upload_texture(*slot, w, h, pm.data())?;
             }
             self.uploaded += 1;
         }

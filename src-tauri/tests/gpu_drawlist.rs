@@ -356,11 +356,11 @@ fn tiff_body_uploads_with_legacy_and_tiff_filenames() {
         let body = skin.meta(&skin::ElementKind::NoteBody { column: 0 }).unwrap();
         assert!(body.decoded, "{name}");
         assert_eq!(body.is2x, is2x, "{name}");
-        let (_, w, h, pixels) = skin.uploads().iter()
+        let (_, pixels) = skin.uploads().iter()
             .find(|(slot, ..)| *slot == body.slot)
             .unwrap();
-        assert_eq!((*w, *h), (8, 4));
-        assert_eq!(&pixels[..4], &[64, 32, 16, 128]);
+        assert_eq!((pixels.width(), pixels.height()), (8, 4));
+        assert_eq!(&pixels.data()[..4], &[64, 32, 16, 128]);
     }
 }
 
@@ -527,8 +527,8 @@ fn animated_note_switches_slots_on_the_shared_clock() {
     let slot_of = |w: u32, h: u32| {
         uploads
             .iter()
-            .find(|(_, uw, uh, _)| *uw == w && *uh == h)
-            .map(|(s, _, _, _)| *s)
+            .find(|(_, pm)| pm.width() == w && pm.height() == h)
+            .map(|(s, _)| *s)
             .unwrap()
     };
     let frame0 = slot_of(8, 8);
@@ -1287,12 +1287,12 @@ fn scorebar_texture_is_pre_rotated_ccw() {
         .iter()
         .find(|(slot, ..)| *slot == m.slot)
         .expect("colour upload");
-    let (_slot, w, h, bytes) = up;
-    assert_eq!((*w, *h), (3, 2), "upload 尺寸转置");
+    let (_slot, pm) = up;
+    assert_eq!((pm.width(), pm.height()), (3, 2), "upload 尺寸转置");
     // new(nx, ny) = old(W−1−ny, nx)：old(0,0) → new(0, W−1=1) = 左下。
-    let idx = (1 * *w as usize + 0) * 4;
+    let idx = pm.width() as usize * 4;
     assert_eq!(
-        &bytes[idx..idx + 4],
+        &pm.data()[idx..idx + 4],
         &[255, 0, 0, 255],
         "art 左上像素应旋转到左下（premultiplied 红不透明）"
     );

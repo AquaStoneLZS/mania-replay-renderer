@@ -224,6 +224,29 @@ fn deferred_replace_texture_updates_meta_and_keeps_slot() {
 }
 
 #[test]
+fn replacing_sessions_share_pixels_without_merging_deferred_slots() {
+    use std::sync::Arc;
+
+    let probe = |name: &str| matches!(name, "menu-back-0.png" | "menu-back-1.png").then(Vec::new);
+    let skin = osr_reply_loader::skin::load_with(&probe, 4);
+    let pixels = Arc::new(tiny_skia::Pixmap::new(32, 32).unwrap());
+    let mut sessions = [GpuSkin::build(&skin, &probe), GpuSkin::build(&skin, &probe)];
+    for gpu in &mut sessions {
+        let mut slots = Vec::new();
+        for frame in 0..2 {
+            let meta = gpu.replace_texture(&ElementKind::MenuBack, Some(frame), Arc::clone(&pixels), false).unwrap();
+            let (slot, upload) = gpu.uploads().last().unwrap();
+            assert_eq!(*slot, meta.slot);
+            assert!(Arc::ptr_eq(upload, &pixels));
+            slots.push(*slot);
+        }
+        assert_ne!(slots[0], slots[1]);
+    }
+    drop(sessions);
+    assert_eq!(Arc::strong_count(&pixels), 1);
+}
+
+#[test]
 fn deferred_menu_back_replaces_each_animation_frame_in_its_slot() {
     let probe = |name: &str| matches!(name, "menu-back-0.png" | "menu-back-1@2x.png").then(Vec::new);
     let skin = osr_reply_loader::skin::load_with(&probe, 4);

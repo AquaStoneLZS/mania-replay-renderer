@@ -18,6 +18,7 @@
 pub mod scroll;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use tiny_skia::{Color, FilterQuality, Paint, Pixmap, PixmapPaint, Transform};
 
@@ -163,7 +164,7 @@ pub const NO_HIT: f32 = f32::MAX;
 /// must halve the pixel size back to skin units.
 #[derive(Clone)]
 struct Texture {
-    pixmap: Option<Pixmap>,
+    pixmap: Option<Arc<Pixmap>>,
     /// Flat fallback colour per element kind.
     fallback: [u8; 4],
     is2x: bool,
@@ -226,7 +227,7 @@ pub struct StageRenderer {
     scratch: Option<Pixmap>,
     /// 谱面 BG（hub 域 L0：伪键 __bg__.png；None = 无 BG，静态层维持
     /// 纯色填充）。解码一次，静态层重建时按亮度绘制。
-    bg_image: Option<Pixmap>,
+    bg_image: Option<Arc<Pixmap>>,
 }
 
 /// One loaded frame sequence: decoded frames plus the element class's
@@ -241,7 +242,7 @@ struct ElementAnim {
 /// the GPU pipeline builds its upload textures from the same decode path.
 /// In the preview, decodes are cached by content and the native side may
 /// send a cache marker in place of the bytes (`content_cache`).
-pub(crate) fn decode_pixmap_bytes(bytes: &[u8]) -> Option<Pixmap> {
+pub(crate) fn decode_pixmap_bytes(bytes: &[u8]) -> Option<Arc<Pixmap>> {
     #[cfg(target_arch = "wasm32")]
     {
         use crate::content_cache::{self, preview};
@@ -256,12 +257,12 @@ pub(crate) fn decode_pixmap_bytes(bytes: &[u8]) -> Option<Pixmap> {
         if let Some(cached) = preview::pixmap(&key) {
             return Some(cached);
         }
-        let pixmap = decode_pixmap_uncached(bytes)?;
-        preview::store_pixmap(key, pixmap.clone());
+        let pixmap = Arc::new(decode_pixmap_uncached(bytes)?);
+        preview::store_pixmap(key, Arc::clone(&pixmap));
         Some(pixmap)
     }
     #[cfg(not(target_arch = "wasm32"))]
-    decode_pixmap_uncached(bytes)
+    decode_pixmap_uncached(bytes).map(Arc::new)
 }
 
 fn decode_pixmap_uncached(bytes: &[u8]) -> Option<Pixmap> {
@@ -287,7 +288,7 @@ fn decode_element_bytes(
     kind: &ElementKind,
     name: &str,
     probe: &dyn Fn(&str) -> Option<Vec<u8>>,
-) -> Option<Pixmap> {
+) -> Option<Arc<Pixmap>> {
     probe(name).and_then(|bytes| decode_pixmap_bytes(&bytes)).or_else(|| {
         eprintln!(
             "warning: element {:?} failed to decode ({}), using fallback colour",
@@ -300,7 +301,7 @@ fn decode_element_bytes(
 /// Element texture + its load-time metadata (fallback colour, @2x marker,
 /// opacity stats). One source of truth for statics and animation frames
 /// alike.
-fn build_texture(kind: &ElementKind, name: &str, pixmap: Option<Pixmap>) -> Texture {
+fn build_texture(kind: &ElementKind, name: &str, pixmap: Option<Arc<Pixmap>>) -> Texture {
     let fallback = fallback_color(kind);
     let is2x = name.to_lowercase().contains("@2x");
     let opaque_ratio = pixmap.as_ref().map_or(1.0, |pm| {
@@ -617,7 +618,7 @@ impl StageRenderer {
         // "背景暗化"滑条语义：黑底上 alpha 合成 ≈ 亮度乘法）；无 BG 走
         // 纯色填充。轨道列底（不透明黑/Colour{n}）盖住台内——台外透出与
         // stable 一致。
-        match &self.bg_image {
+        match self.bg_image.as_deref() {
             Some(bg) => {
                 pm.fill(Color::from_rgba8(0, 0, 0, 255));
                 let bw = bg.width() as f32;
@@ -1397,7 +1398,8 @@ fn gray_rgba(c: [u8; 4]) -> [u8; 4] {
 
 fn tint_gray_texture(t: &mut Texture) {
     if let Some(pm) = t.pixmap.as_mut() {
-        for px in pm.data_mut().chunks_exact_mut(4) {
+        // Only the missed note is tinted, never the cached image or other slots.
+        for px in Arc::make_mut(pm).data_mut().chunks_exact_mut(4) {
             px[0] = (px[0] as f32 * MISS_GRAY) as u8;
             px[1] = (px[1] as f32 * MISS_GRAY) as u8;
             px[2] = (px[2] as f32 * MISS_GRAY) as u8;
@@ -1488,7 +1490,7 @@ impl Texture {
 /// through the fallback chain and must never be mutated.
 fn draw_note_cap_vflip(pm: &mut Pixmap, tex: &Texture, x: f32, bottom_y: f32, w: f32) {
     let h = cap_height_px(tex, w);
-    let Some(src) = &tex.pixmap else {
+    let Some(src) = tex.pixmap.as_deref() else {
         fill_block(pm, x, bottom_y - h, w, h, tex.fallback);
         return;
     };
@@ -1524,7 +1526,7 @@ fn draw_texture_fit_width(
     target_w: f32,
     fallback_aspect: f32,
 ) -> f32 {
-    let Some(src) = &t.pixmap else {
+    let Some(src) = t.pixmap.as_deref() else {
         let h = target_w * fallback_aspect;
         fill_block(pm, x, y, target_w, h, t.fallback);
         return h;
@@ -1680,7 +1682,7 @@ fn draw_texture_scaled(
     w: f32,
     h: f32,
 ) {
-    let Some(src) = &t.pixmap else {
+    let Some(src) = t.pixmap.as_deref() else {
         fill_block(pm, x, y, w, h, t.fallback);
         return;
     };
@@ -1846,6 +1848,20 @@ impl NoteData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missed_cap_tint_leaves_shared_pixels_unchanged() {
+        let mut pm = Pixmap::new(1, 1).unwrap();
+        pm.data_mut().copy_from_slice(&[120, 80, 40, 255]);
+        let pixels = Arc::new(pm);
+        let kind = ElementKind::NoteHead { column: 0 };
+        let original = build_texture(&kind, "note.png", Some(Arc::clone(&pixels)));
+        let mut missed = original.clone();
+        assert!(Arc::ptr_eq(missed.pixmap.as_ref().unwrap(), &pixels));
+        tint_gray_texture(&mut missed);
+        assert_eq!(original.pixmap.unwrap().data(), &[120, 80, 40, 255]);
+        assert_ne!(missed.pixmap.unwrap().data(), pixels.data());
+    }
 
     /// 轨道 origin 三态（stage_origin_x）：居中 / 居中+平移 /
     /// 皮肤屏幕空间折回（平移在皮肤模式下被忽略——皮肤位置是权威）。

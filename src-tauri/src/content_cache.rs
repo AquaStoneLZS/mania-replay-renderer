@@ -105,7 +105,8 @@ pub mod preview {
 
     thread_local! {
         static GENERATION: Cell<u64> = const { Cell::new(1) };
-        static PIXMAPS: RefCell<Cache<tiny_skia::Pixmap>> = RefCell::new(Cache::new());
+        // A cache hit must not copy the RGBA buffer while two sessions coexist.
+        static PIXMAPS: RefCell<Cache<Arc<tiny_skia::Pixmap>>> = RefCell::new(Cache::new());
         static FACES: RefCell<Cache<Arc<crate::text::Face>>> = RefCell::new(Cache::new());
     }
 
@@ -143,11 +144,11 @@ pub mod preview {
         keys
     }
 
-    pub fn pixmap(key: &str) -> Option<tiny_skia::Pixmap> {
+    pub fn pixmap(key: &str) -> Option<Arc<tiny_skia::Pixmap>> {
         PIXMAPS.with(|c| c.borrow_mut().get(key, generation()))
     }
 
-    pub fn store_pixmap(key: String, pixmap: tiny_skia::Pixmap) {
+    pub fn store_pixmap(key: String, pixmap: Arc<tiny_skia::Pixmap>) {
         PIXMAPS.with(|c| c.borrow_mut().insert(key, pixmap, generation()));
     }
 
