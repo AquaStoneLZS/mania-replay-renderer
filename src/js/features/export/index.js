@@ -28,6 +28,7 @@ let resolutionSel = null;
 let fpsSel = null;
 let bitrateSel = null;
 let bitrateInput = null;
+let hasCustomBitrate = false;
 let fullPowerSwitch = null;
 let dialogOpen = false; // the settings dialog (modal)
 // The cards, oldest first. phase: 'waiting' | 'running' | 'done' | 'failed';
@@ -39,8 +40,39 @@ let lastKey = null;
 
 const t = (key, vars) => window.I18N.t(key, vars);
 
-// Video settings: presets + a custom bitrate (whole Mbps, 1–200).
-const DEFAULT_SETTINGS = { height: 1080, fps: 60, bitrateMbps: 12 };
+const DEFAULT_SETTINGS = { height: 1080, fps: 60, preset: 'standard' };
+// Target Mbps by output height and fps, in the same order as the menu.
+const BITRATE_PRESETS = ['smallest', 'small', 'standard', 'high', 'highest'];
+const BITRATES = {
+  720: {
+    30:  [1, 2, 3, 5, 8],
+    60:  [2, 3, 4, 6, 10],
+    120: [3, 5, 7, 10, 16],
+    144: [3, 5, 8, 12, 20],
+    240: [4, 7, 11, 16, 28],
+  },
+  1080: {
+    30:  [2, 3, 5, 8, 12],
+    60:  [3, 5, 8, 12, 20],
+    120: [5, 8, 14, 20, 32],
+    144: [6, 10, 16, 24, 40],
+    240: [8, 14, 22, 32, 56],
+  },
+  1440: {
+    30:  [3, 5, 8, 12, 20],
+    60:  [5, 8, 14, 20, 32],
+    120: [8, 14, 22, 32, 56],
+    144: [10, 16, 26, 40, 64],
+    240: [14, 24, 38, 56, 96],
+  },
+  2160: {
+    30:  [7, 12, 18, 28, 45],
+    60:  [12, 20, 30, 45, 75],
+    120: [18, 30, 48, 72, 120],
+    144: [20, 34, 54, 80, 135],
+    240: [28, 46, 74, 110, 180],
+  },
+};
 
 function exportable(s) {
   return s.open && !!(s.sessionKind === 'auto' ? s.chartPath : s.osrPath);
@@ -227,24 +259,52 @@ function selectValue(select, value, fallback) {
   select.value = [...select.options].some((o) => o.value === v) ? v : String(fallback);
 }
 
+function currentBitrates() {
+  return BITRATES[resolutionSel.value][fpsSel.value];
+}
+
+function validBitrate(mbps) {
+  return Number.isInteger(mbps) && mbps >= 1 && mbps <= 200;
+}
+
+function syncBitrateInput() {
+  bitrateInput.hidden = bitrateSel.value !== 'custom';
+  // Seed the custom field from the selected preset until the user edits it.
+  if (bitrateInput.hidden && !hasCustomBitrate) {
+    bitrateInput.value = String(currentBitrates()[bitrateSel.selectedIndex]);
+  }
+  settingsErrorEl.textContent = '';
+}
+
+function refreshBitrates(preset = bitrateSel.value) {
+  const rates = currentBitrates();
+  bitrateSel.replaceChildren(
+    ...BITRATE_PRESETS.map((key, i) => new Option(t(`export.bitrate.${key}`, { mbps: rates[i] }), key)),
+    new Option(t('export.custom'), 'custom'),
+  );
+  selectValue(bitrateSel, preset, DEFAULT_SETTINGS.preset);
+  syncBitrateInput();
+}
+
 function fillSettings(config) {
-  selectValue(resolutionSel, config.export_height ?? DEFAULT_SETTINGS.height, DEFAULT_SETTINGS.height);
-  selectValue(fpsSel, config.export_fps ?? DEFAULT_SETTINGS.fps, DEFAULT_SETTINGS.fps);
-  const mbps = config.export_bitrate_mbps ?? DEFAULT_SETTINGS.bitrateMbps;
-  const preset = [...bitrateSel.options].some((o) => o.value === String(mbps));
-  bitrateSel.value = preset ? String(mbps) : 'custom';
-  bitrateInput.value = String(mbps);
-  bitrateInput.hidden = preset;
+  selectValue(resolutionSel, config.export_height, DEFAULT_SETTINGS.height);
+  selectValue(fpsSel, config.export_fps, DEFAULT_SETTINGS.fps);
+  // Older configs only stored Mbps. Keep that value available under Custom.
+  const preset = config.export_bitrate_preset;
+  const mbps = config.export_bitrate_mbps;
+  hasCustomBitrate = (!preset || preset === 'custom') && validBitrate(mbps);
+  if (hasCustomBitrate) bitrateInput.value = String(mbps);
+  refreshBitrates(!preset || (preset === 'custom' && !hasCustomBitrate) ? DEFAULT_SETTINGS.preset : preset);
   fullPowerSwitch.checked = config.export_full_power === true;
 }
 
 // null = the custom bitrate is not a whole number in range.
 function readSettings() {
-  const raw = bitrateSel.value === 'custom' ? bitrateInput.value : bitrateSel.value;
-  const bitrateMbps = Number(raw);
-  if (!Number.isInteger(bitrateMbps) || bitrateMbps < 1 || bitrateMbps > 200) return null;
+  const bitrateMbps = bitrateSel.value === 'custom'
+    ? bitrateInput.valueAsNumber : currentBitrates()[bitrateSel.selectedIndex];
+  if (!validBitrate(bitrateMbps)) return null;
   return {
-    height: Number(resolutionSel.value), fps: Number(fpsSel.value), bitrateMbps,
+    height: Number(resolutionSel.value), fps: Number(fpsSel.value), bitrateMbps, preset: bitrateSel.value,
     fullPower: fullPowerSwitch.checked,
   };
 }
@@ -325,7 +385,6 @@ async function openSettings() {
     /* config unreadable — defaults */
   }
   fillSettings(config);
-  settingsErrorEl.textContent = '';
   dialogOpen = true;
   overlay.showModal();
   playSound('UI/dialog-pop-in');
@@ -344,6 +403,7 @@ async function startExport() {
   void saveConfig({
     export_height: settings.height,
     export_fps: settings.fps,
+    export_bitrate_preset: settings.preset,
     export_bitrate_mbps: settings.bitrateMbps,
     export_full_power: settings.fullPower,
   }).catch(() => { /* defaults next time */ });
@@ -444,9 +504,15 @@ export default {
       exportBtn.blur();
       void openSettings();
     });
+    resolutionSel.addEventListener('change', () => refreshBitrates());
+    fpsSel.addEventListener('change', () => refreshBitrates());
     bitrateSel.addEventListener('change', () => {
-      bitrateInput.hidden = bitrateSel.value !== 'custom';
+      syncBitrateInput();
       if (!bitrateInput.hidden) bitrateInput.focus();
+    });
+    bitrateInput.addEventListener('input', () => {
+      hasCustomBitrate = true;
+      settingsErrorEl.textContent = '';
     });
     startBtn.addEventListener('click', () => void startExport());
     dialogCancelBtn.addEventListener('click', closeDialog);

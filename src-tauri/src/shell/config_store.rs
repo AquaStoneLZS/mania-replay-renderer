@@ -58,11 +58,14 @@ pub struct Config {
     /// 上次导出视频的目录（保存对话框的默认位置；缺省 = 系统「视频」文件夹）。
     #[serde(default)]
     pub export_dir: Option<String>,
-    /// 上次导出的视频设置（导出设置卡的默认值；缺省 = 1080p / 60fps / 12 Mbps）。
+    /// The GUI defaults to 1080p60 and the standard bitrate preset.
     #[serde(default)]
     pub export_height: Option<u32>,
     #[serde(default)]
     pub export_fps: Option<u32>,
+    /// Keep the preset separate from Mbps, even if a custom value matches a preset.
+    #[serde(default)]
+    pub export_bitrate_preset: Option<String>,
     #[serde(default)]
     pub export_bitrate_mbps: Option<u32>,
     #[serde(default)]
@@ -125,6 +128,7 @@ impl Default for Config {
             export_dir: None,
             export_height: None,
             export_fps: None,
+            export_bitrate_preset: None,
             export_bitrate_mbps: None,
             export_full_power: false,
             profile_name: None,
@@ -191,6 +195,28 @@ fn write_patch(path: &Path, patch: Map<String, Value>) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn bitrate_preset_survives_patches_and_is_absent_in_legacy_configs() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../temp")
+            .join(format!("config-bitrate-test-{}", std::process::id()));
+        let path = dir.join("config.json");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&path, br#"{"export_bitrate_mbps":8}"#).unwrap();
+        let old = read(&path).unwrap();
+        assert!(old.export_bitrate_preset.is_none());
+        assert_eq!(old.export_bitrate_mbps, Some(8));
+        let save = |patch: Value| write_patch(&path, patch.as_object().unwrap().clone()).unwrap();
+        for preset in ["standard", "custom"] {
+            save(json!({ "export_bitrate_preset": preset, "export_bitrate_mbps": 8 }));
+            save(json!({ "export_full_power": true }));
+            let config = read(&path).unwrap();
+            assert_eq!(config.export_bitrate_preset.as_deref(), Some(preset));
+            assert_eq!(config.export_bitrate_mbps, Some(8));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn full_power_is_opt_in_and_survives_other_export_changes() {
