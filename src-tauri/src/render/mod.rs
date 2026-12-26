@@ -15,7 +15,10 @@
 //! or failing to decode render as flat colour blocks, so any key count
 //! always renders.
 
+mod light;
 pub mod scroll;
+
+use light::LightBlend;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -208,6 +211,7 @@ pub struct StageRenderer {
     anims: std::collections::HashMap<ElementKind, ElementAnim>,
     /// Reused CPU canvas. The preview reads its RGBA pixels directly.
     frame: Option<Pixmap>,
+    pending_lights: Vec<PendingLight>,
     /// Cached static stage layer (background/columns/lines/sides/hint):
     /// rebuilt only when its KEY changes and blitted per frame.
     static_layer: Option<Pixmap>,
@@ -329,20 +333,6 @@ fn build_texture(kind: &ElementKind, name: &str, pixmap: Option<Arc<Pixmap>>) ->
     Texture { pixmap, fallback, is2x, opaque_ratio, paints_any }
 }
 
-/// Blend modes for the light elements (mirror of `gpu::SpriteBlend`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LightBlend {
-    Additive,
-    Multiplicative,
-}
-
-/// Composite one light texture straight onto the frame with its blend mode.
-/// tiny-skia only speaks source-over, so this is a manual per-pixel pass,
-/// bilinear-sampled to match the GPU's linear sampler:
-/// • additive (premultiplied): `dst += src·α` — the glow sums;
-/// • multiplicative: `dst ×= src·α + (255 − srcα·α)` — transparent texels
-///   are a no-op, matching the GPU pass's (DstColor, OneMinusSrcAlpha).
-/// The frame stays fully opaque (alpha channel untouched).
 fn blend_light(
     pm: &mut Pixmap,
     src: &Pixmap,
@@ -353,68 +343,19 @@ fn blend_light(
     mode: LightBlend,
     alpha: f32,
 ) {
-    if alpha <= 0.0 || dst_w < 0.5 || dst_h < 0.5 || src.width() == 0 || src.height() == 0 {
-        return;
-    }
-    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
-    let x0 = dst_x.max(0.0).floor() as i32;
-    let y0 = dst_y.max(0.0).floor() as i32;
-    let x1 = (dst_x + dst_w).min(cw as f32).ceil() as i32;
-    let y1 = (dst_y + dst_h).min(ch as f32).ceil() as i32;
-    if x0 >= x1 || y0 >= y1 {
-        return;
-    }
-    let (sw, sh) = (src.width() as usize, src.height() as usize);
-    let (source, _) = src.data().as_chunks::<4>();
-    let (dest, _) = pm.data_mut().as_chunks_mut::<4>();
-    let axis = |px: usize, start: f32, span: f32, size: usize| {
-        let last = size as f32 - 1.0;
-        let pos = ((px as f32 + 0.5 - start) / span * size as f32 - 0.5).clamp(0.0, last);
-        let low = pos.floor();
-        (low as usize, (low + 1.0).min(last) as usize, pos - low)
-    };
-    // Reuse horizontal samples across rows with bounded stack space.
-    let mut columns = [(0usize, 0usize, 0.0f32); 128];
-    for start in (x0 as usize..x1 as usize).step_by(columns.len()) {
-        let end = (start + columns.len()).min(x1 as usize);
-        let block = &mut columns[..end - start];
-        for (slot, px) in block.iter_mut().zip(start..end) {
-            *slot = axis(px, dst_x, dst_w, sw);
-        }
-        for py in y0 as usize..y1 as usize {
-            let (ya, yb, ty) = axis(py, dst_y, dst_h, sh);
-            let top = &source[ya * sw..(ya + 1) * sw];
-            let bottom = &source[yb * sw..(yb + 1) * sw];
-            let offset = py * cw as usize;
-            let row = &mut dest[offset + start..offset + end];
-            for (pixel, &(xa, xb, tx)) in row.iter_mut().zip(block.iter()) {
-                let (a, b, c, d) = (top[xa], top[xb], bottom[xa], bottom[xb]);
-                if a == [0; 4] && b == [0; 4] && c == [0; 4] && d == [0; 4] {
-                    continue;
-                }
-                let sample = |ch: usize| {
-                    let u = a[ch] as f32 * (1.0 - tx) + b[ch] as f32 * tx;
-                    let v = c[ch] as f32 * (1.0 - tx) + d[ch] as f32 * tx;
-                    (u * (1.0 - ty) + v * ty) * alpha
-                };
-                match mode {
-                    LightBlend::Additive => {
-                        for ch in 0..3 {
-                            let v = pixel[ch] as f32 + sample(ch);
-                            pixel[ch] = v.round().min(255.0) as u8;
-                        }
-                    }
-                    LightBlend::Multiplicative => {
-                        let inverse = 255.0 - sample(3);
-                        for ch in 0..3 {
-                            let v = pixel[ch] as f32 * (sample(ch) + inverse) / 255.0;
-                            pixel[ch] = v.round().min(255.0) as u8;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let tile = [0, 0, pm.width() as usize, pm.height() as usize];
+    light::blend(
+        pm.data_mut(), tile, src.data(), [src.width() as usize, src.height() as usize],
+        0, [dst_x, dst_y, dst_w, dst_h], mode, alpha,
+    );
+}
+
+/// Keep the selected animation frame alive while the preview processes row bands.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+struct PendingLight {
+    src: Arc<Pixmap>,
+    rect: [f32; 4],
+    alpha: f32,
 }
 
 impl StageRenderer {
@@ -474,6 +415,7 @@ impl StageRenderer {
             anims,
             bg_image,
             frame: None,
+            pending_lights: Vec::new(),
             static_layer: None,
             static_layer_key: StaticLayerKey {
                 w: 0,
@@ -578,7 +520,7 @@ impl StageRenderer {
         p: &FrameParams,
     ) -> Pixmap {
         let mut pm = Pixmap::new(p.canvas_w, p.canvas_h).unwrap();
-        self.draw(&mut pm, notes, hidden, held, reheld, dropped, missed, p);
+        self.draw(&mut pm, notes, hidden, held, reheld, dropped, missed, p, None);
         pm
     }
 
@@ -594,19 +536,86 @@ impl StageRenderer {
         missed: &HashSet<(usize, usize)>,
         p: &FrameParams,
     ) {
+        self.render_cpu(notes, hidden, held, reheld, dropped, missed, p, false);
+    }
+
+    pub(crate) fn render_cpu(
+        &mut self,
+        notes: &NoteData,
+        hidden: &HashSet<(usize, usize)>,
+        held: &HashSet<(usize, usize)>,
+        reheld: &HashSet<(usize, usize)>,
+        dropped: &HashSet<(usize, usize)>,
+        missed: &HashSet<(usize, usize)>,
+        p: &FrameParams,
+        split: bool,
+    ) {
         let mut pm = self.frame.take().unwrap_or_else(|| {
             Pixmap::new(p.canvas_w, p.canvas_h)
                 .expect("frame buffer allocation")
         });
         debug_assert_eq!(pm.width(), p.canvas_w);
         debug_assert_eq!(pm.height(), p.canvas_h);
-        self.draw(&mut pm, notes, hidden, held, reheld, dropped, missed, p);
+        let mut lights = std::mem::take(&mut self.pending_lights);
+        lights.clear();
+        self.draw(&mut pm, notes, hidden, held, reheld, dropped, missed, p, split.then_some(&mut lights));
+        self.pending_lights = lights;
         self.frame = Some(pm);
     }
 
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn cpu_frame(&self) -> Option<&Pixmap> {
         self.frame.as_ref()
+    }
+
+    /// Each command is [RGBA pointer, width, height, x, y, w, h, alpha].
+    /// A band appends [first source row, exclusive end row] to each command.
+    /// Read the pixels before replacing the frame or freeing the session.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn light_commands(&self, band: Option<(usize, usize)>) -> Vec<f64> {
+        let tile = if let Some((start, end)) = band {
+            let Some(pm) = &self.frame else { return Vec::new() };
+            let end = end.min(pm.height() as usize);
+            if start >= end { return Vec::new(); }
+            Some([0, start, pm.width() as usize, end - start])
+        } else {
+            None
+        };
+        let mut out = Vec::with_capacity(self.pending_lights.len() * if tile.is_some() { 10 } else { 8 });
+        for light in &self.pending_lights {
+            let src = &light.src;
+            let rows = if let Some(tile) = tile {
+                let Some(rows) = light::source_rows(tile, light.rect, light.alpha, src.height() as usize)
+                    else { continue };
+                Some(rows)
+            } else {
+                None
+            };
+            out.extend([src.data().as_ptr() as usize as f64, src.width() as f64, src.height() as f64]);
+            out.extend(light.rect.map(f64::from));
+            out.push(f64::from(light.alpha));
+            if let Some([first, end]) = rows {
+                out.extend([first as f64, end as f64]);
+            }
+        }
+        out
+    }
+
+    /// Composite an unprocessed band once, in the original draw order.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn blend_cpu_rows(&mut self, start: usize, end: usize) {
+        let Some(pm) = self.frame.as_mut() else { return };
+        let end = end.min(pm.height() as usize);
+        if start >= end { return; }
+        let width = pm.width() as usize;
+        let rows = &mut pm.data_mut()[start * width * 4..end * width * 4];
+        for light in &self.pending_lights {
+            let src = &light.src;
+            light::blend(
+                rows, [0, start, width, end - start], src.data(), [src.width() as usize, src.height() as usize],
+                0, light.rect, LightBlend::Additive, light.alpha,
+            );
+        }
     }
 
     /// The never-varying stage furniture, rastered once into its own layer:
@@ -801,6 +810,7 @@ impl StageRenderer {
         dropped: &HashSet<(usize, usize)>,
         missed: &HashSet<(usize, usize)>,
         p: &FrameParams,
+        mut deferred: Option<&mut Vec<PendingLight>>,
     ) {
         // Static stage layer (background + columns + lines + side pieces +
         // hint): rebuilt only when its KEY changes (see ensure_static_layer),
@@ -1197,6 +1207,17 @@ impl StageRenderer {
         // (ClearTransforms + GotoFrame(0) parity). Same no-fallback rule
         // as the stage light. Mirror of the GPU list block.
         {
+            let tile = [0, 0, pm.width() as usize, pm.height() as usize];
+            let mut glow = |src: &Arc<Pixmap>, rect: [f32; 4], alpha: f32| {
+                if let Some(lights) = deferred.as_mut() {
+                    if light::bounds(tile, rect, alpha).is_some() {
+                        lights.push(PendingLight { src: Arc::clone(src), rect, alpha });
+                    }
+                } else {
+                    let [x, y, w, h] = rect;
+                    blend_light(pm, src, x, y, w, h, LightBlend::Additive, alpha);
+                }
+            };
             let hit_y_px = self.layout.hit_position as f32 * scale;
             let mut holding = vec![false; self.keys];
             for &(_, k) in held.iter().chain(reheld.iter()) {
@@ -1227,16 +1248,7 @@ impl StageRenderer {
                                     } else {
                                         w
                                     };
-                                    blend_light(
-                                        pm,
-                                        src,
-                                        centre_x - w / 2.0,
-                                        hit_y_px - h / 2.0,
-                                        w,
-                                        h,
-                                        LightBlend::Additive,
-                                        alpha,
-                                    );
+                                    glow(src, [centre_x - w / 2.0, hit_y_px - h / 2.0, w, h], alpha);
                                 }
                             }
                         }
@@ -1270,16 +1282,7 @@ impl StageRenderer {
                             } else {
                                 w
                             };
-                            blend_light(
-                                pm,
-                                src,
-                                centre_x - w / 2.0,
-                                hit_y_px - h / 2.0,
-                                w,
-                                h,
-                                LightBlend::Additive,
-                                alpha,
-                            );
+                            glow(src, [centre_x - w / 2.0, hit_y_px - h / 2.0, w, h], alpha);
                         }
                     }
                 }
@@ -1655,12 +1658,18 @@ fn draw_hold_body(
     let Some(sub) = scratch.as_mut() else {
         return;
     };
-    // The blit and optional tint only read this hold's rows. A later
-    // taller hold will clear its own rows before compositing into them.
-    let n = want_h as usize * sub.width() as usize * 4;
-    sub.data_mut()[..n].fill(0);
+    // Restrict rasterisation as well as clearing to the rows we blit.
+    // A tall tile can otherwise paint a previous hold's entire scratch.
+    let stride = sub.width();
+    let n = want_h as usize * stride as usize * 4;
+    let Some(mut region) = tiny_skia::PixmapMut::from_bytes(&mut sub.data_mut()[..n], stride, want_h)
+    else {
+        return;
+    };
+    region.data_mut().fill(0);
+    let mut tile = |y, h| draw_scaled_pixels(&mut region, src, 0.0, y, w, h);
     match style {
-        0 => draw_texture_scaled(sub, t, 0.0, 0.0, w, scratch_h),
+        0 => tile(0.0, scratch_h),
         1 => {
             // Tile 0's top at the (unclipped) tail end; step back up first
             // so the cap-overlap sliver above the anchor stays tiled.
@@ -1675,7 +1684,7 @@ fn draw_hold_body(
                 y += tile_h;
             }
             while y < scratch_h {
-                draw_texture_scaled(sub, t, 0.0, y, w, tile_h);
+                tile(y, tile_h);
                 y += tile_h;
             }
         }
@@ -1687,36 +1696,54 @@ fn draw_hold_body(
                 lower -= tile_h;
             }
             while lower > 0.0 {
-                draw_texture_scaled(sub, t, 0.0, lower - tile_h, w, tile_h);
+                tile(lower - tile_h, tile_h);
                 lower -= tile_h;
             }
         }
     }
-    let paint = PixmapPaint::default();
-    // Blit ONLY this hold's rows: the pooled scratch may be taller (a
-    // previous longer body grew it), and a troll tile (tile_h >> the pool)
-    // paints the WHOLE pool while rastering — rows past scratch_h would
-    // smear this body far below its head.
     if gray {
         // miss 灰化：body 全体 DarkGray 乘（premultiplied RGB×k，α 不动）。
-        for px in sub.data_mut()[..n].chunks_exact_mut(4) {
+        for px in region.data_mut().chunks_exact_mut(4) {
             px[0] = (px[0] as f32 * MISS_GRAY) as u8;
             px[1] = (px[1] as f32 * MISS_GRAY) as u8;
             px[2] = (px[2] as f32 * MISS_GRAY) as u8;
         }
     }
-    let Some(sub_ref) = tiny_skia::PixmapRef::from_bytes(sub.data(), sub.width(), want_h)
-    else {
-        return;
+    blit_hold_body(pm, region.as_ref(), x, clip_top);
+}
+
+/// Nearest-neighbour translation of the already scaled, premultiplied body.
+fn blit_hold_body(pm: &mut Pixmap, src: tiny_skia::PixmapRef<'_>, x: f32, y: f32) {
+    // Stay within 4K coordinates and leave 1/32 px around half-pixel
+    // boundaries for raster edge rounding. Delegate clipping as well.
+    let inside = |pos: f32, length: u32, limit: u32| {
+        pos >= 0.0 && pos + length as f32 <= limit.min(4096) as f32
+            && (pos.round() - pos).abs() <= 0.5 - 1.0 / 32.0
     };
-    pm.draw_pixmap(
-        0,
-        0,
-        sub_ref,
-        &paint,
-        Transform::from_translate(x, clip_top),
-        None,
-    );
+    if !inside(x, src.width(), pm.width()) || !inside(y, src.height(), pm.height()) {
+        pm.draw_pixmap(0, 0, src, &PixmapPaint::default(), Transform::from_translate(x, y), None);
+        return;
+    }
+    let (x, y) = (x.round() as usize, y.round() as usize);
+    let stride = pm.width() as usize;
+    let w = src.width() as usize;
+    let (dest, _) = pm.data_mut().as_chunks_mut::<4>();
+    let (source, _) = src.data().as_chunks::<4>();
+    for (row, pixels) in dest[y * stride..].chunks_exact_mut(stride).zip(source.chunks_exact(w)) {
+        for (d, s) in row[x..x + w].iter_mut().zip(pixels) {
+            // SourceOver: scale two destination channels per word by
+            // (255 - alpha) / 255, rounded to nearest in each 16-bit lane.
+            let inverse = 255 - u32::from(s[3]);
+            let pair = |value: u32| {
+                const MASK: u32 = 0x00ff_00ff;
+                let n = (value & MASK) * inverse + 0x0080_0080;
+                ((n + ((n >> 8) & MASK)) >> 8) & MASK
+            };
+            let old = u32::from_le_bytes(*d);
+            // Premultiplied channels never carry into the next byte.
+            *d = (u32::from_le_bytes(*s) + (pair(old) | (pair(old >> 8) << 8))).to_le_bytes();
+        }
+    }
 }
 
 fn draw_texture_scaled(
@@ -1737,6 +1764,10 @@ fn draw_texture_scaled(
     if w <= 0.0 || h <= 0.0 {
         return;
     }
+    draw_scaled_pixels(&mut pm.as_mut(), src, x, y, w, h);
+}
+
+fn draw_scaled_pixels(pm: &mut tiny_skia::PixmapMut<'_>, src: &Pixmap, x: f32, y: f32, w: f32, h: f32) {
     let sx = w / src.width() as f32;
     let sy = h / src.height() as f32;
     let paint = PixmapPaint::default();
@@ -1969,6 +2000,59 @@ mod tests {
     }
 
     #[test]
+    fn cpu_light_tiles_match_overlapping_clipped_lights() {
+        let src = [
+            0, 0, 0, 0,  127, 16, 40, 128,  255, 0, 213, 255,
+            6, 5, 1, 6,  24, 31, 60, 64,  100, 180, 65, 216,
+        ];
+        let draw = |tile: [usize; 4]| {
+            let mut pixels = [21, 92, 141, 255].repeat(tile[2] * tile[3]);
+            for (rect, alpha) in [
+                ([-10.25, -7.125, 301.5, 16.0], 0.73),
+                ([126.5, 4.75, 237.75, 11.25], 0.5),
+                ([309.0, 9.5, 4.0, 2.25], 1.0),
+            ] {
+                light::blend(&mut pixels, tile, &src, [3, 2], 0, rect, LightBlend::Additive, alpha);
+            }
+            pixels
+        };
+        let full = draw([0, 0, 321, 13]);
+        for [left, top, width, height] in [[17, 2, 267, 6], [101, 8, 220, 5], [0, 0, 1, 1]] {
+            let tile = draw([left, top, width, height]);
+            for (y, row) in tile.chunks_exact(width * 4).enumerate() {
+                let offset = ((top + y) * 321 + left) * 4;
+                assert_eq!(row, &full[offset..offset + row.len()]);
+            }
+        }
+    }
+
+    #[test]
+    fn cpu_light_source_bands_include_bilinear_neighbours() {
+        let src: Vec<u8> = (0..37 * 5).flat_map(|i| [i, 255 - i, i / 2, 255]).collect();
+        let mode = LightBlend::Additive;
+        for rect in [
+            [1.25, -3.75, 9.5, 54.25],
+            [-1.75, 2.125, 14.0, 5.75],
+            [1.5, 33.5, 10.0, 37.0],
+        ] {
+            let mut full = vec![0; 13 * 77 * 4];
+            light::blend(&mut full, [0, 0, 13, 77], &src, [5, 37], 0, rect, mode, 0.73);
+            for height in [1, 7, 11] {
+                for top in (0..77).step_by(height) {
+                    let tile = [0, top, 13, height];
+                    let mut pixels = vec![0; 13 * height * 4];
+                    if let Some([first, end]) = light::source_rows(tile, rect, 0.73, 37) {
+                        assert!(first < end && end <= 37);
+                        let bytes = &src[first * 20..end * 20];
+                        light::blend(&mut pixels, tile, bytes, [5, 37], first, rect, mode, 0.73);
+                    }
+                    assert_eq!(pixels, &full[top * 52..(top + height) * 52]);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn single_texel_light_rounds_half_up_and_saturates() {
         let mut src = Pixmap::new(1, 1).unwrap();
         src.data_mut().copy_from_slice(&[1, 3, 7, 7]);
@@ -2012,6 +2096,75 @@ mod tests {
                     assert_eq!(got.data(), expected.data(), "x={x}, y={bottom}, flip={flipped}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn hold_blit_matches_tiny_skia_for_every_alpha_and_destination_value() {
+        let mut src = Pixmap::new(256, 256).unwrap();
+        let mut dst = Pixmap::new(256, 256).unwrap();
+        for (i, (s, d)) in src.data_mut().chunks_exact_mut(4).zip(dst.data_mut().chunks_exact_mut(4)).enumerate() {
+            let (a, v) = (i as u8, (i >> 8) as u8);
+            s.copy_from_slice(&[0, a / 2, a, a]);
+            d.copy_from_slice(&[v, v, v, v]);
+        }
+        let mut expected = dst.clone();
+        expected.draw_pixmap(0, 0, src.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        blit_hold_body(&mut dst, src.as_ref(), 0.0, 0.0);
+        assert!(dst.data() == expected.data());
+    }
+
+    #[test]
+    fn hold_blit_matches_tiny_skia_at_subpixel_and_clipped_edges() {
+        for w in [1, 7, 8, 15, 16, 17, 150] {
+            let mut src = Pixmap::new(w, 5).unwrap();
+            for (i, s) in src.data_mut().chunks_exact_mut(4).enumerate() {
+                let a = (i * 93) as u8;
+                s.copy_from_slice(&[a / 2, a, a / 3, a]);
+            }
+            let mut expected = Pixmap::new(w + 4, 9).unwrap();
+            let mut dst = expected.clone();
+            for offset in (0..=128).map(|i| 1.0 + i as f32 / 128.0)
+                .chain([-2.25, -0.1, 1.4999, 1.5001, 4.2, 5.0])
+            {
+                for (x, y) in [(offset, 1.25), (1.75, offset)] {
+                    expected.fill(Color::from_rgba8(181, 40, 239, 173));
+                    dst.data_mut().copy_from_slice(expected.data());
+                    expected.draw_pixmap(0, 0, src.as_ref(), &PixmapPaint::default(), Transform::from_translate(x, y), None);
+                    blit_hold_body(&mut dst, src.as_ref(), x, y);
+                    assert!(dst.data() == expected.data(), "width={w}, x={x}, y={y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tall_hold_tile_only_paints_the_current_rows_and_preserves_sampling() {
+        let mut tile = Pixmap::new(4, 4000).unwrap();
+        for (i, px) in tile.data_mut().chunks_exact_mut(4).enumerate() {
+            px.copy_from_slice(&[(i % 180) as u8, 60, 20, 180]);
+        }
+        let tex = build_texture(&ElementKind::NoteBody { column: 0 }, "body.png", Some(Arc::new(tile)));
+        let mut pool = Pixmap::new(16, 80).unwrap();
+        pool.fill(Color::WHITE);
+        let mut pool = Some(pool);
+        for (height, gray) in [(38.75f32, false), (5.25, true), (22.5, true)] {
+            let mut dst = Pixmap::new(32, 48).unwrap();
+            let mut expected = dst.clone();
+            let mut full = Pixmap::new(16, 80).unwrap();
+            let y = 1.25;
+            draw_hold_body(&mut dst, &tex, 3.75, 13.5, y, y + height, -536.5, y + height, 1, &mut pool, gray);
+            assert!(pool.as_ref().unwrap().data()[40 * 16 * 4..].iter().all(|&v| v == 255));
+            // Original full-height raster, followed by a visible-only blit.
+            draw_texture_scaled(&mut full, &tex, 0.0, -536.5 - y, 13.5, 13500.0);
+            if gray {
+                for px in full.data_mut().chunks_exact_mut(4) {
+                    px.copy_from_slice(&gray_rgba([px[0], px[1], px[2], px[3]]));
+                }
+            }
+            let visible = tiny_skia::PixmapRef::from_bytes(full.data(), 16, height.ceil() as u32).unwrap();
+            expected.draw_pixmap(0, 0, visible, &PixmapPaint::default(), Transform::from_translate(3.75, y), None);
+            assert!(dst.data() == expected.data(), "height={height}");
         }
     }
 

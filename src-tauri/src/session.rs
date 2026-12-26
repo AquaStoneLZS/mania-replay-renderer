@@ -1141,6 +1141,29 @@ impl RenderSession {
     /// Render the CPU frame into the canvas owned by the stage renderer.
     #[cfg(any(target_arch = "wasm32", test))]
     pub fn frame_prepare(&mut self, now_ms: f32) {
+        self.prepare_cpu(now_ms, false);
+    }
+
+    /// Only gameplay can defer additive lights. Scene fallback frames stay complete.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn frame_prepare_split(&mut self, now_ms: f32) -> Vec<f64> {
+        let split = (self.play_start_ms..self.duration_ms).contains(&now_ms);
+        self.prepare_cpu(now_ms, split);
+        self.renderer.light_commands(None)
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn cpu_light_band(&self, start: usize, end: usize) -> Vec<f64> {
+        self.renderer.light_commands(Some((start, end)))
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn blend_cpu_rows(&mut self, start: usize, end: usize) {
+        self.renderer.blend_cpu_rows(start, end);
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn prepare_cpu(&mut self, now_ms: f32, split: bool) {
         // CPU 管线：场景缺席（hub 同款纪律）——钳进游玩段冻结，
         // 前端会挂"场景仅 GPU 管线"提示。
         let params = self.advance(now_ms.clamp(self.play_start_ms, self.duration_ms));
@@ -1154,7 +1177,7 @@ impl RenderSession {
             sets_missed,
             ..
         } = self;
-        renderer.render_into(
+        renderer.render_cpu(
             notes,
             sets_hidden,
             sets_held,
@@ -1162,6 +1185,7 @@ impl RenderSession {
             sets_dropped,
             sets_missed,
             &params,
+            split,
         );
     }
 
@@ -2608,11 +2632,64 @@ fn stable_scroll_setting(chosen: Option<f64>, from_replay: f32) -> f32 {
 
 #[cfg(test)]
 fn replay_session() -> RenderSession {
+    replay_session_with_images(HashMap::new())
+}
+
+#[cfg(test)]
+fn replay_session_with_images(images: HashMap<String, Vec<u8>>) -> RenderSession {
     let replay = include_bytes!(
         "../tests/fixtures/Lylcaruis - Cardboard Box - He He He [SPEEEDDD!!!] (2023-09-29) OsuMania.osr"
     );
     let chart = include_str!("../tests/fixtures/Cardboard Box - He He He (DannyPX) [SPEEEDDD!!!].osu");
-    RenderSession::from_replay(replay, chart, HashMap::new(), "").unwrap()
+    RenderSession::from_replay(replay, chart, images, "").unwrap()
+}
+
+#[test]
+fn cpu_light_bands_preserve_replay_pixels_and_judgements() {
+    let session = || replay_session_with_images(HashMap::from([
+        ("lightingN@2x.png".into(), include_bytes!("../assets/default-skin/lightingN@2x.png").to_vec()),
+        ("lightingL-0@2x.png".into(), include_bytes!("../assets/default-skin/lightingL-0@2x.png").to_vec()),
+    ]));
+    let mut reference = session();
+    let mut split = session();
+    for (now, count) in [(15_000.0, 1), (15_510.0, 2), (14_900.0, 4)] {
+        reference.frame_prepare(now);
+        let expected = reference.cpu_frame().unwrap().data();
+        let commands = split.frame_prepare_split(now);
+        assert!(!commands.is_empty(), "expected active lights at {now} ms");
+        assert_eq!(commands.len() % 8, 0);
+        assert!(split.cpu_frame().unwrap().data() != expected);
+        let height = split.cpu_frame().unwrap().height() as usize;
+        assert!(split.cpu_light_band(height, usize::MAX).is_empty());
+        let visible = split.cpu_light_band(0, height);
+        assert_eq!(visible.len(), commands.len() / 8 * 10);
+        for (band, full) in visible.chunks_exact(10).zip(commands.chunks_exact(8)) {
+            assert_eq!(&band[..8], full);
+            assert!(0.0 <= band[8] && band[8] < band[9] && band[9] <= band[2]);
+        }
+        for band in (0..count).rev() {
+            split.blend_cpu_rows(height * band / count, height * (band + 1) / count);
+        }
+        assert!(split.cpu_frame().unwrap().data() == expected, "{count} bands at {now} ms");
+        assert_eq!(split.render_state(), reference.render_state());
+    }
+
+    // Abandon a partially completed frame. A synchronous rewind must start clean.
+    reference.frame_prepare(15_510.0);
+    assert!(!split.frame_prepare_split(15_510.0).is_empty());
+    split.blend_cpu_rows(900, 960);
+    reference.frame_prepare(15_000.0);
+    split.frame_prepare(15_000.0);
+    split.blend_cpu_rows(0, usize::MAX);
+    assert!(split.cpu_frame().unwrap().data() == reference.cpu_frame().unwrap().data());
+    assert_eq!(split.render_state(), reference.render_state());
+
+    for now in [split.play_start_ms - 1.0, split.duration_ms] {
+        reference.frame_prepare(now);
+        assert!(split.frame_prepare_split(now).is_empty());
+        assert!(split.cpu_frame().unwrap().data() == reference.cpu_frame().unwrap().data());
+        assert_eq!(split.render_state(), reference.render_state());
+    }
 }
 
 #[test]

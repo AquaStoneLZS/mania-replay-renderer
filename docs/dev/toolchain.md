@@ -8,7 +8,7 @@
 |---|---|
 | Rust（stable，`x86_64-pc-windows-msvc`） | 编译后端与预览用的 WASM |
 | MSVC C++ 生成工具 | Rust msvc 工具链的链接器来源，装好后不用再管 |
-| [wasm-pack](https://rustwasm.github.io/wasm-pack/) | 先把预览的 WASM 模块编出来（`src/wasm/`） |
+| [wasm-pack](https://rustwasm.github.io/wasm-pack/) | 编译预览主模块并生成 JavaScript 绑定 |
 | WebView2 运行时 | 前端内核 |
 | UPX、随包的 FFmpeg | 只在打包发布包时需要，见 §4、§5 |
 
@@ -26,7 +26,7 @@
 
 ## 3. 构建与打包
 
-入口是根目录的 `build-all.cmd`，它先跑 wasm-pack 再跑 cargo。改了 `src-tauri/src/` 下的代码后不要只跑 `cargo build`：预览的 WASM 模块是嵌在前端里的，那样会嵌进过期的 WASM。
+入口是根目录的 `build-all.cmd`。脚本先用 wasm-pack 编译预览主模块，再用 rustc 将 [CPU 光效计算内核](../../src-tauri/src/render/light_worker.rs) 单独编译为 `src/wasm/cpu_light.wasm`，供 Web Worker 加载。两者均使用 `wasm32-unknown-unknown` 目标和 SIMD。最后由 Cargo 构建主程序，Tauri 将两个 WASM 模块随前端一起嵌入。改动 `src-tauri/src/` 后只跑 `cargo build` 会嵌入过期的 WASM。
 
 | 档位 | 做什么 |
 |---|---|

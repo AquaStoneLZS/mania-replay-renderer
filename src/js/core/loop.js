@@ -10,6 +10,7 @@ import { convertFileSrc, errorMessage, invoke, unwrap } from './ipc.js';
 import { sessionRebuildActive, waitSessionIdle } from './session-gate.js';
 import { createSoundCache } from './sound-cache.js';
 import { drawCpuFrame } from './cpu-frame.js';
+import { CpuLights } from './cpu-lights.js';
 import { PreviewPerf, perfLines } from './preview-perf.js';
 import {
   SELECT_MS, SELECT_EXIT_MS, RESULTS_MS, APPLAUSE_AT_MS, sceneOf, clampToTimeline, playedMs, chartAtPlayed, setSelectMs,
@@ -81,6 +82,7 @@ export function warmSceneFonts() {
 }
 
 export function setSession(next, scrollOverride = null) {
+  cancelCpuFrame();
   eng.playRequest = null;
   resumeToken = null;
   if (scrollOverride !== null) next.setScrollSetting(scrollOverride);
@@ -451,8 +453,15 @@ const eng = {
 
 // --- frame rendering ---------------------------------------------------------
 
-function renderCpu(ms) {
-  preview.framePrepare(ms);
+const cpuLights = new CpuLights();
+let pendingCpuFrame = null;
+
+function cancelCpuFrame() {
+  pendingCpuFrame = null;
+  cpuLights.cancel();
+}
+
+function presentCpu() {
   const prepared = performance.now();
   eng.cpuCtx ??= cpuCanvas.getContext('2d');
   drawCpuFrame(eng.cpuCtx, preview, wasmMemory);
@@ -460,6 +469,7 @@ function renderCpu(ms) {
 }
 
 function renderNow(ms, playbackFrame = false) {
+  cancelCpuFrame();
   const s = store.get();
   if (!s.open) return;
   // 场景帧：sceneOf ≠ play → 选曲/结算——场景时钟即画面时钟，
@@ -502,7 +512,8 @@ function renderNow(ms, playbackFrame = false) {
         eng.sceneHintShown = true;
         store.setStatus(window.I18N.t('pipeline.sceneGpuOnly'));
       }
-      t1 = renderCpu(ms);
+      preview.framePrepare(ms);
+      t1 = presentCpu();
     }
     if (playbackFrame) perfSample(t0, t1, performance.now());
     eng.lastRenderedMs = ms;
@@ -548,7 +559,23 @@ function renderNow(ms, playbackFrame = false) {
     if (playbackFrame) perfSample(t0, t1, performance.now());
   } else {
     const t0 = performance.now();
-    const t1 = renderCpu(renderAt);
+    if (playbackFrame && s.playing && !s.scrubbing && !sessionRebuildActive()) {
+      const pending = cpuLights.prepare(preview, wasmMemory, renderAt);
+      if (pending) {
+        pendingCpuFrame = pending;
+        return pending.then(valid => {
+          if (!valid || pendingCpuFrame !== pending) return;
+          pendingCpuFrame = null;
+          const t1 = presentCpu();
+          perfSample(t0, t1, performance.now());
+          eng.lastRequestedContentMs = renderAt;
+          eng.lastRenderedMs = ms;
+        });
+      }
+    } else {
+      preview.framePrepare(renderAt);
+    }
+    const t1 = presentCpu();
     if (playbackFrame) perfSample(t0, t1, performance.now());
   }
   eng.lastRequestedContentMs = s.playing ? renderAt : null;
@@ -694,6 +721,7 @@ let nextPerfUpdate = 0;
 let perfPipeline, perfRenderMode, perfScoreMode;
 
 function resetPerf() {
+  cancelCpuFrame();
   eng.perf.reset();
   nextPerfUpdate = 0;
   updatePerfHud();
@@ -895,8 +923,16 @@ function tick(ms) {
     return;
   }
   // Only rAF playback frames contribute to cadence, never one-off repaints.
-  renderNow(now, true);
-  eng.rafId = requestAnimationFrame(tick);
+  const pending = renderNow(now, true);
+  if (!pending) {
+    eng.rafId = requestAnimationFrame(tick);
+  } else {
+    // A stop/restart owns a different rAF. Never revive the old loop.
+    const id = eng.rafId;
+    pending.then(() => {
+      if (eng.rafId === id && s.playing) eng.rafId = requestAnimationFrame(tick);
+    });
+  }
 }
 
 // --- 场景段共享 -------------------------------------------------------
@@ -1749,6 +1785,7 @@ export default {
     }
     syncCanvases(s);
     if (s.pipeline !== perfPipeline || s.renderMode !== perfRenderMode || s.scoreMode !== perfScoreMode) {
+      if (s.pipeline === 'gpu') cpuLights.dispose();
       perfPipeline = s.pipeline;
       perfRenderMode = s.renderMode;
       perfScoreMode = s.scoreMode;

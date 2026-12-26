@@ -33,6 +33,12 @@ try {
     $env:CARGO_BUILD_JOBS = if ($Dist) { '2' } else { '6' }
     # WebView2 supports wasm SIMD. Keep the native build's usual codegen.
     $env:RUSTFLAGS = '-C target-feature=+simd128'
+    # wasm-pack runs wasm-opt on every .wasm in its output directory.
+    # Keep the standalone SIMD worker out of that pass on repeat builds.
+    $workerWasm = Join-Path $repo 'src/wasm/cpu_light.wasm'
+    if (Test-Path -LiteralPath $workerWasm -PathType Leaf) {
+        Remove-Item -LiteralPath $workerWasm -Force
+    }
     if ($Dist) {
         wasm-pack build --target web --out-dir ../src/wasm --out-name preview --release
     } else {
@@ -40,6 +46,12 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { throw 'WASM build failed' }
     Remove-Item Env:RUSTFLAGS
+    # Build the standalone CPU lighting worker before Tauri embeds the frontend.
+    rustc --edition=2024 --target wasm32-unknown-unknown --crate-type cdylib `
+        -C opt-level=3 -C lto=fat -C panic=abort -C target-feature=+simd128 `
+        -C link-arg=-zstack-size=65536 -C strip=symbols `
+        src/render/light_worker.rs -o $workerWasm
+    if ($LASTEXITCODE -ne 0) { throw 'CPU lighting worker WASM build failed' }
     if ($Tools) {
         cargo build --profile $cargoProfile --bins
     } else {

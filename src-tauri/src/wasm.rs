@@ -239,6 +239,21 @@ impl WasmPreview {
         self.session.frame_prepare(now_ms);
     }
 
+    #[wasm_bindgen(js_name = framePrepareSplit)]
+    pub fn frame_prepare_split(&mut self, now_ms: f32) -> Vec<f64> {
+        self.session.frame_prepare_split(now_ms)
+    }
+
+    #[wasm_bindgen(js_name = cpuLightBand)]
+    pub fn cpu_light_band(&self, start: usize, end: usize) -> Vec<f64> {
+        self.session.cpu_light_band(start, end)
+    }
+
+    #[wasm_bindgen(js_name = blendCpuRows)]
+    pub fn blend_cpu_rows(&mut self, start: usize, end: usize) {
+        self.session.blend_cpu_rows(start, end);
+    }
+
     #[wasm_bindgen(js_name = framePrepareGpu)]
     pub fn frame_prepare_gpu(&mut self, now_ms: f64) {
         let duration_ms = f64::from(self.session.duration_ms());

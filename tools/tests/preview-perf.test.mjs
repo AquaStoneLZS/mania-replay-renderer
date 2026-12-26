@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import store from '../../src/js/core/store.js';
+import { CpuLights } from '../../src/js/core/cpu-lights.js';
 
 // Drive the real playback loop with a deterministic rAF and a timed GPU sink.
 const hud = { hidden: true };
 let tick;
+let frameId = 0;
 let wall = 0;
 let clock;
 let visibilityChanged;
 globalThis.performance = { now: () => clock };
-globalThis.requestAnimationFrame = fn => { tick = fn; return 1; };
+globalThis.requestAnimationFrame = fn => { tick = fn; return ++frameId; };
 globalThis.cancelAnimationFrame = () => { tick = null; };
 globalThis.document = {
   addEventListener(type, fn) { if (type === 'visibilitychange') visibilityChanged = fn; },
@@ -109,6 +111,39 @@ test('paused redraws, scrubbing, reloads and pipeline changes cannot bridge samp
   assert.equal(perf.stats().fps, 125);
   store.set({ pipeline: 'cpu' });
   assert.equal(perf.stats().fps, null);
+});
+
+test('pending CPU frames cannot present after reload or restart a second playback loop', async t => {
+  let complete;
+  t.mock.method(CpuLights.prototype, 'prepare', () => new Promise(resolve => { complete = resolve; }));
+  store.set({ pipeline: 'cpu' });
+  const initial = frameId;
+  frame(0);
+  assert.equal(frameId, initial);
+  open();
+  complete(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(frameId, initial + 1);
+  assert.equal(perf.stats().wasmMs, null);
+
+  frame(10);
+  transport.stop();
+  await play();
+  assert.equal(frameId, initial + 2);
+  complete(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(frameId, initial + 2);
+  assert.equal(perf.stats().wasmMs, null);
+
+  frame(10);
+  store.set({ pipeline: 'gpu' });
+  complete(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(frameId, initial + 3);
+  frame(10);
+  assert.equal(perf.stats().count, 0);
+  frame(10);
+  assert.equal(perf.stats().wasmMs, 2);
 });
 
 test('mode changes, hidden windows and buffering start fresh intervals', () => {
