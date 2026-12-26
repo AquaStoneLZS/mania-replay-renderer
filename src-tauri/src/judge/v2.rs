@@ -22,7 +22,7 @@
 
 use super::{
     EventInner, GameplayEvent, HitFlag, HoldStateInternal, ManiaJudge, NoteCell, NoteData,
-    Processor, DEFAULT_JUDGEMENT,
+    Processor, DEFAULT_JUDGEMENT, MAX_KEYS,
 };
 
 /// note 的判定字段（stable note 字段的镜像）。
@@ -67,6 +67,28 @@ struct Obj {
     head_auto_missed: bool,
 }
 
+impl Obj {
+    fn new(start: i64, end: i64, col: usize, ln: bool, head_row: usize, tail_row: usize) -> Self {
+        Self {
+            start,
+            end,
+            col,
+            ln,
+            head_row,
+            tail_row,
+            judged: false,
+            held: false,
+            press: 0,
+            release: 0,
+            grade: Grade::None,
+            head_judged: false,
+            drop_flag: false,
+            dimmed: false,
+            head_auto_missed: false,
+        }
+    }
+}
+
 pub(super) struct Engine {
     objs: Vec<Obj>,
     starts: Vec<i64>,
@@ -100,23 +122,7 @@ impl Engine {
                     _ => continue,
                 };
                 let end = if ln { notes.rows[tail_row].time as i64 } else { start };
-                objs.push(Obj {
-                    start,
-                    end,
-                    col: k,
-                    ln,
-                    head_row: ri,
-                    tail_row,
-                    judged: false,
-                    held: false,
-                    press: 0,
-                    release: 0,
-                    grade: Grade::None,
-                    head_judged: false,
-                    drop_flag: false,
-                    dimmed: false,
-                    head_auto_missed: false,
-                });
+                objs.push(Obj::new(start, end, k, ln, ri, tail_row));
             }
         }
         objs.sort_by_key(|o| (o.start, o.col));
@@ -161,6 +167,14 @@ impl Engine {
             w,
             gate,
             keys: notes.keys,
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.pos = 0;
+        self.mask = 0;
+        for o in &mut self.objs {
+            *o = Obj::new(o.start, o.end, o.col, o.ln, o.head_row, o.tail_row);
         }
     }
 
@@ -209,30 +223,33 @@ impl Engine {
 
         // V2 每列预选：倒序扫，取最早的未来 note；遇到已开始的未判 note
         // 按 lim 决定是否改选它；遇到已判 note 停止。
-        let mut pick: Vec<Option<usize>> = vec![None; self.keys];
-        let mut stop = vec![false; self.keys];
-        for i in (lo..=hi).rev() {
-            let o = &self.objs[i];
-            let c = o.col;
-            if stop[c] {
-                continue;
-            }
-            if o.judged {
-                stop[c] = true;
-            } else if pick[c].is_none() || now < o.start {
-                pick[c] = Some(i);
-            } else {
-                let chosen = self.objs[pick[c].unwrap_or(i)].start;
-                let w50 = self.w[W50];
-                let lim = (o.start + w50).min(chosen - 1) + (chosen - o.start - w50 - w50).max(0);
-                if now <= lim {
-                    pick[c] = Some(i);
+        let mut pick = [None; MAX_KEYS];
+        // Only a new press reads pick. Expiry and hold logic still run on every frame.
+        if down & !was != 0 {
+            let mut stop = [false; MAX_KEYS];
+            for i in (lo..=hi).rev() {
+                let o = &self.objs[i];
+                let c = o.col;
+                if stop[c] {
+                    continue;
                 }
-                stop[c] = true;
+                if o.judged {
+                    stop[c] = true;
+                } else if pick[c].is_none() || now < o.start {
+                    pick[c] = Some(i);
+                } else {
+                    let chosen = self.objs[pick[c].unwrap_or(i)].start;
+                    let w50 = self.w[W50];
+                    let lim = (o.start + w50).min(chosen - 1) + (chosen - o.start - w50 - w50).max(0);
+                    if now <= lim {
+                        pick[c] = Some(i);
+                    }
+                    stop[c] = true;
+                }
             }
         }
 
-        let mut consumed = vec![false; self.keys];
+        let mut consumed = [false; MAX_KEYS];
         for i in lo..=hi {
             let c = self.objs[i].col;
             if self.objs[i].judged {
@@ -507,5 +524,56 @@ impl Engine {
             },
         });
         p.close_hold(c, head_row);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EventInner, ManiaJudge, Processor};
+    use crate::judge::{note_data, WindowMode, WindowSet};
+    use crate::osu::Beatmap;
+
+    #[test]
+    fn reset_v2_reuses_frames_and_matches_a_fresh_processor() {
+        let chart = Beatmap::parse(
+            "osu file format v14\n\n[General]\nMode: 3\n\n[Difficulty]\nCircleSize: 4\n\n[HitObjects]\n\
+             64,192,1000,128,0,2000:0:0:0:\n192,192,1200,128,0,1900:0:0:0:\n320,192,1400,1,0,0:0:0:0:\n",
+        ).unwrap();
+        let notes = note_data(&chart).unwrap();
+        let judge = ManiaJudge::create_with(8.0, WindowMode::NoMod, WindowSet::ScoreV2).unwrap();
+        // Same-time drop and regrab, an untouched hold and tap, and an empty-lane press.
+        let keys = [(1000, 1), (1300, 0), (1300, 1), (1500, 9), (1550, 1), (1999, 0)];
+        let fresh = || Processor::new(judge.clone(), notes.clone(), 1.0, &keys);
+        let mut p = fresh();
+        let frames = p.v2.as_ref().unwrap().frames.as_ptr();
+        p.process_entire();
+        assert!(p.events.iter().any(|e| matches!(e.inner, EventInner::DropHold)));
+        assert!(p.events.iter().any(|e| matches!(e.inner, EventInner::RegrabHold)));
+        assert!(p.events.iter().any(|e| matches!(e.inner, EventInner::GhostTap)));
+        assert_eq!(p.missed.len(), 2);
+
+        for now in [550.0, -500.0, 0.0, 299.0, 300.0, 510.0, 998.0, 1600.0] {
+            assert!(p.reset_v2());
+            let mut expected = fresh();
+            p.update(now);
+            expected.update(now);
+            let a = p.v2.as_ref().unwrap();
+            let b = expected.v2.as_ref().unwrap();
+            assert_eq!(a.frames.as_ptr(), frames);
+            assert_eq!(a.frames, b.frames);
+            assert_eq!((a.pos, a.mask), (b.pos, b.mask));
+            assert_eq!(format!("{:?}", a.objs), format!("{:?}", b.objs));
+            assert_eq!(format!("{:?}", p.events), format!("{:?}", expected.events));
+            assert_eq!(format!("{:?}", p.holds), format!("{:?}", expected.holds));
+            assert_eq!(p.pressed, expected.pressed);
+            assert_eq!(p.missed, expected.missed);
+            assert_eq!(p.hit_elapsed(now), expected.hit_elapsed(now));
+            assert_eq!(p.light_fx_elapsed(now), expected.light_fx_elapsed(now));
+            assert_eq!(p.rows.len(), expected.rows.len());
+            for (row, reference) in p.rows.iter().zip(&expected.rows) {
+                assert_eq!(row.status, reference.status);
+                assert_eq!(row.deltas, reference.deltas);
+            }
+        }
     }
 }

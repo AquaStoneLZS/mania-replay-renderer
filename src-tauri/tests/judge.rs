@@ -826,6 +826,44 @@ fn stable_v2_early_gate_is_not_rate_scaled() {
 }
 
 #[test]
+fn stable_v2_same_time_repress_picks_the_next_note_in_the_last_column() {
+    use osr_reply_loader::judge::{EventInner, WindowSet, MAX_KEYS};
+    let notes = chart_from_objects("496,192,1000,1,0,0:0:0:0:\n496,192,1001,1,0,0:0:0:0:", MAX_KEYS);
+    let judge = ManiaJudge::create_with(8.0, WindowMode::NoMod, WindowSet::ScoreV2).unwrap();
+    let last = MAX_KEYS - 1;
+    let key = 1u16 << last;
+    let mut proc = Processor::new(judge, notes, 1.0, &[(1000, key), (1000, 0), (1000, key)]);
+    // Each frame gets its own pick and consumption flags, even at the same timestamp.
+    proc.update(0.0);
+    let hits: Vec<_> = proc.events.iter().map(|ev| match ev.inner {
+        EventInner::Hit { delta, missed: false, .. } => (ev.column, delta),
+        _ => panic!("unexpected event: {ev:?}"),
+    }).collect();
+    assert_eq!(hits, [(last, 0.0), (last, -1.0)]);
+    assert_eq!(proc.light_fx_elapsed(0.0).2[last], 0.0);
+}
+
+#[test]
+fn stable_v2_mixed_key_edges_and_expiry_without_a_new_press() {
+    use osr_reply_loader::judge::WindowSet;
+    let objects = "64,192,1000,128,0,1400:0:0:0:\n192,192,1000,128,0,1600:0:0:0:\n\
+                   320,192,1400,1,0,0:0:0:0:\n448,192,1400,1,0,0:0:0:0:";
+    let judge = ManiaJudge::create_with(8.0, WindowMode::NoMod, WindowSet::ScoreV2).unwrap();
+    // Release column 0, keep holding 1 and press 2. Column 3 expires on a threshold frame.
+    let keys = [(1000, 0b0011), (1400, 0b0110), (1600, 0)];
+    let mut proc = Processor::new(judge, chart_from_objects(objects, 4), 1.0, &keys);
+    proc.process_entire();
+    let grades: Vec<_> = proc.events.iter()
+        .map(|ev| (ev.time, ev.column, proc.judge().judgement_of_event(ev)))
+        .collect();
+    assert_eq!(grades, [
+        (0.0, 0, Some(0)), (0.0, 1, Some(0)),
+        (400.0, 0, Some(0)), (400.0, 2, Some(0)),
+        (503.0, 3, Some(DEFAULT_JUDGEMENT)), (600.0, 1, Some(0)),
+    ]);
+}
+
+#[test]
 fn stable_v2_incremental_update_matches_process_entire() {
     // 预览（逐帧 update）与导出/对账（process_entire）必须是同一条判定链。
     use osr_reply_loader::judge::WindowSet;

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use crate::gpu::scoreboard_draw as board;
 use crate::intro::{Opening, SkipMode};
 use crate::judge::{
-    decode_osr_key_events, note_data, EventInner, GameplayEvent, ManiaJudge, Processor, WindowMode,
+    decode_osr_key_events, note_data, EventInner, ManiaJudge, Processor, WindowMode,
 };
 use crate::osr::Replay;
 use crate::osu::Beatmap;
@@ -974,14 +974,17 @@ impl RenderSession {
         let now_rel = now_ms - self.now_offset_ms;
         let rewind_tolerance = if rows.is_some() { 0.0 } else { crate::hub::REWIND_TOLERANCE_MS };
         if self.processor.is_none() || now_rel < self.last_now_rel - rewind_tolerance {
-            let mut proc = Processor::new(
-                self.judge.clone(),
-                self.notes.clone(),
-                self.rate,
-                &self.key_events,
-            );
-            proc.update(now_rel);
-            self.processor = Some(proc);
+            // A reset V2 processor replays its original frame schedule in the shared update below.
+            if !self.processor.as_mut().is_some_and(Processor::reset_v2) {
+                let mut proc = Processor::new(
+                    self.judge.clone(),
+                    self.notes.clone(),
+                    self.rate,
+                    &self.key_events,
+                );
+                proc.update(now_rel);
+                self.processor = Some(proc);
+            }
             // hub 随判定层一并归零重放（确定性前缀一致）——否则回拖窗口
             // 内 HUD 冻结在未来值。
             self.hub = self.hub_params.calculator();
@@ -1032,12 +1035,8 @@ impl RenderSession {
         let pressed = if idx > 0 { self.key_events[idx - 1].1 } else { 0 };
         // hub：喂判定层新增的事件 → ScoreV1/combo/acc/HP 状态推进。
         {
-            // 增量事件克隆到局部（脱离 processor 的可变借用，hub/judge
-            // 字段互不冲突）。
-            let consumed = self.hub_consumed;
             let first = processor.first_note();
-            let new_events: Vec<GameplayEvent> = processor.events[consumed..].to_vec();
-            for ev in &new_events {
+            for ev in &processor.events[self.hub_consumed..] {
                 self.meter_history.push(ev, &self.judge, self.rate);
                 match &ev.inner {
                     EventInner::Hit { .. } | EventInner::Release { .. } => {
@@ -1099,7 +1098,7 @@ impl RenderSession {
                     }
                 }
             }
-            self.hub_consumed += new_events.len();
+            self.hub_consumed = processor.events.len();
         }
         // lightingN flash clock: per-column elapsed since the last real
         // hit, on the processor's chart-relative axis (f32::MAX = none).
@@ -2586,6 +2585,49 @@ fn stable_scroll_setting(chosen: Option<f64>, from_replay: f32) -> f32 {
     chosen.map_or(from_replay, |value| value.round() as f32)
 }
 
+
+#[test]
+fn v2_rewinds_reuse_storage_and_match_forward_playback() {
+    let session = || {
+        let chart = "osu file format v14\n[General]\nMode: 3\n[Difficulty]\nCircleSize:4\nOverallDifficulty:8\n\
+                     [HitObjects]\n64,192,1000,128,0,2000:0:0:0:\n192,192,1100,1,0,0:0:0:0:\n\
+                     320,192,1200,1,0,0:0:0:0:\n448,192,2150,1,0,0:0:0:0:";
+        let mut s = RenderSession::from_auto(chart, HashMap::new(), 1.0, "").unwrap();
+        // Drop and regrab the hold around a missed tap in another column.
+        s.key_events = vec![
+            (1000, 1), (1102, 3), (1150, 1), (1300, 0), (1400, 1), (2000, 0), (2150, 8),
+        ];
+        s.set_score_mode("v2").unwrap();
+        s
+    };
+    let mut forward = session();
+    let mut seek = session();
+    for [target, resume] in [
+        [998.0, 1000.0], [1150.0, 1300.0], [1303.0, 1400.0], [1998.0, 2000.0], [2148.0, 2200.0],
+    ] {
+        seek.advance(2150.0);
+        let storage = seek.processor.as_ref().unwrap().events.as_ptr();
+        for now in [target, resume] {
+            let expected = forward.advance(now);
+            let actual = seek.advance(now);
+            let events = &seek.processor.as_ref().unwrap().events;
+            assert_eq!(events.as_ptr(), storage);
+            assert_eq!(format!("{events:?}"), format!("{:?}", forward.processor.as_ref().unwrap().events));
+            assert_eq!(actual.hub, expected.hub);
+            assert_eq!(seek.hub.curve, forward.hub.curve);
+            assert_eq!(actual.pressed, expected.pressed);
+            assert_eq!(actual.hit_elapsed_ms, expected.hit_elapsed_ms);
+            assert_eq!(actual.light_fx.since_hold_start_ms, expected.light_fx.since_hold_start_ms);
+            assert_eq!(actual.light_fx.since_hold_release_ms, expected.light_fx.since_hold_release_ms);
+            assert_eq!(actual.light_fx.since_key_release_ms, expected.light_fx.since_key_release_ms);
+            assert_eq!(seek.sets_hidden, forward.sets_hidden);
+            assert_eq!(seek.sets_held, forward.sets_held);
+            assert_eq!(seek.sets_reheld, forward.sets_reheld);
+            assert_eq!(seek.sets_dropped, forward.sets_dropped);
+            assert_eq!(seek.sets_missed, forward.sets_missed);
+        }
+    }
+}
 
 #[cfg(test)]
 mod skin_loading_tests {

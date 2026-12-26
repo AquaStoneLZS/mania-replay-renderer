@@ -1235,6 +1235,17 @@ enum HitFlag {
     ReleaseAccepted,
 }
 
+impl HitFlag {
+    fn initial(cell: NoteCell) -> Self {
+        match cell {
+            NoteCell::Normal => Self::HitRequired,
+            NoteCell::HoldHead => Self::HitHoldRequired,
+            NoteCell::HoldTail => Self::ReleaseRequired,
+            NoteCell::Nothing => Self::Nothing,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HoldStateInternal {
     Nothing,
@@ -1344,8 +1355,7 @@ pub struct Processor {
     /// Per-column chart time of the last REAL hit (tap / hold head /
     /// accepted tail release) on the `update` axis — the lightingN flash
     /// driver. Misses (expiry auto-accepts, forced drops, overholds) never
-    /// stamp it. Rebuilds naturally when the processor is recreated on a
-    /// backward seek: poll_replay replays every key event from index 0.
+    /// stamp it. Backward seeks rebuild these times by replaying from the start.
     last_hit: Vec<Option<f32>>,
     /// Per-column edges driving the light fades (same axis/rebuild rules
     /// as `last_hit`): hold start (head hit or re-grab — lazer restarts
@@ -1394,16 +1404,7 @@ impl Processor {
             .iter()
             .map(|row| RowState {
                 deltas: vec![note_late; notes.keys],
-                status: row
-                    .cells
-                    .iter()
-                    .map(|c| match c {
-                        NoteCell::Normal => HitFlag::HitRequired,
-                        NoteCell::HoldHead => HitFlag::HitHoldRequired,
-                        NoteCell::HoldTail => HitFlag::ReleaseRequired,
-                        NoteCell::Nothing => HitFlag::Nothing,
-                    })
-                    .collect(),
+                status: row.cells.iter().copied().map(HitFlag::initial).collect(),
             })
             .collect();
 
@@ -1452,6 +1453,34 @@ impl Processor {
             events: Vec::new(),
             v2,
         }
+    }
+
+    /// Rewind the same V2 replay in place, keeping its frame schedule and buffers.
+    /// Other rulesets still require a fresh processor.
+    pub(crate) fn reset_v2(&mut self) -> bool {
+        let Some(engine) = self.v2.as_mut() else { return false };
+        engine.reset();
+        for (state, row) in self.rows.iter_mut().zip(&self.notes.rows) {
+            state.deltas.fill(self.late_note_scaled);
+            for (flag, &cell) in state.status.iter_mut().zip(&row.cells) {
+                *flag = HitFlag::initial(cell);
+            }
+        }
+        for col in &mut self.holds {
+            col.clear();
+        }
+        self.expired_index = 0;
+        self.head_expired_index = 0;
+        self.ln_expired_index = 0;
+        self.key_event_pos = 0;
+        self.pressed.fill(false);
+        self.missed.clear();
+        self.last_hit.fill(None);
+        self.hold_start.fill(None);
+        self.hold_release.fill(None);
+        self.key_release.fill(None);
+        self.events.clear();
+        true
     }
 
     /// Per-column elapsed ms since the lighting-relevant edges, on the same
