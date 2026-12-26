@@ -12,7 +12,7 @@
 
 [CPU 预览](rendering.md) 直接读取绘制画布，保留静态底图和画布复用。打开回放时通常先用 CPU 画首帧，再切到 GPU。省去独立的输出缓冲后，这类会话也少保留一份 1080p 像素数据（约 7.91 MiB）。WASM 线性内存容量和进程物理内存需要分别实测。
 
-lazer 游玩帧在 CPU 和 GPU 上都由 [RenderSession::collect_lazer_play_frame](../../src-tauri/src/session.rs) 推进判定和计分、记录 HUD 历史，并按当前皮肤栈生成绘制指令。切换管线本身不触发重判。如果查询结算成绩等操作已推进计分，导致 HUD 记录少于计分器已处理的事件数，则在返回游玩时复用回拖的重建流程，恢复 HUD 动画和 V1 长条的最高连击。结算淡出期间跳过这项检查。
+lazer 游玩帧在 CPU 和 GPU 上都由 [RenderSession::collect_lazer_play_frame](../../src-tauri/src/session.rs) 推进判定和计分、记录 HUD 历史，并按当前皮肤栈生成绘制指令。切换管线本身不触发重判。若提前查询结算成绩导致 HUD 记录少于计分器已处理的事件数，返回游玩或直接跳入结算淡出段时都会复用回拖的重建流程，恢复 HUD 动画和 V1 长条的最高连击。新旧结算页的游玩界面均在 250 毫秒内淡出，期间动画继续播放，判定停在结算起点。
 
 ## 已有保障
 
@@ -115,5 +115,6 @@ Chromium 加载正式构建的 WASM，使用真实 SS 回放和 1080p 画布，�
 - Rust 全套测试基线为 686 通过、0 失败、8 忽略。[本机 lazer 谱面库测试](../../src-tauri/tests/lazer_realm.rs)区分谱包未列出的音频、磁盘缺失的回放和可用文件，核对可用样本的路径、解析结果和谱面 MD5。[内置皮肤测试](../../src-tauri/tests/lazer_skin_chain.rs)按本机资源清单核对 Retro 判定图及 Classic 回退，详见 [lazer 渲染模式](lazer-mode.md)。
 - [recent::stable 的回放扫描测试](../../src-tauri/src/recent/stable.rs) 只查 `src-tauri/tests/fixtures/` 和 `testdata/` 顶层，两处合计至少需要 3 条真实 mania 回放，子目录中的样本不计入。
 - 换肤后旧纹理已回收。固定皮肤连续播放两分钟未复现 Windows 句柄持续增长，仍需在反馈设备上长测。
-- Issue #4 的判定条和进度条由 lazer HUD 布局控制，使用 lazer 画面时[相关设置](frontend.md)禁用并提示原因，切回 stable 保留原值。[自定义 HUD](lazer-mode.md#3-皮肤链)支持按键时长条、普通判定计数器和 Argon 判定计数器。预览与导出均保留旧版结算页，不支持 `UseResultsV2`。
+- Issue #4 的判定条和进度条由 lazer HUD 布局控制，使用 lazer 画面时[相关设置](frontend.md)禁用并提示原因，切回 stable 保留原值。[自定义 HUD](lazer-mode.md#3-皮肤链)支持按键时长条、普通判定计数器和 Argon 判定计数器。
+- 复验 [lazer 结算页](lazer-mode.md#71-结算页)时，用同一条真实回放对照 GPU 预览和导出。根据本机 `game.ini` 的 `UseResultsV2` 分别检查旧版、Argon、Triangles 和 Legacy 默认首屏。开启时另测皮肤栈含自定义 `Results.json` 的旧版回退。以结算页推送时刻为零点，核对入场、评级和掌声，回拖到游玩段后再进入结算，检查成绩一致、音效没有重复。CPU 预览仍只覆盖 lazer 游玩段。
 - lazer [工具栏](../../src-tauri/src/lazer_play/select/chrome.rs)的「已运行」按 `hh:mm:ss` 显示累计时长，278 秒显示为 `00:04:38`，满 24 小时不归零。本地时钟仍遵循 12 或 24 小时制设置。

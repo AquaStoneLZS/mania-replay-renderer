@@ -15,7 +15,7 @@
 //! the beatmap's MD5).
 
 use super::{Assets, Library, Realm, ResourceDll, Settings};
-use crate::lazer_play::select::{results::{OtherScore, ResultsSpec}, spec::status};
+use crate::lazer_play::select::{results::{LegacyAssets, OtherScore, RANK_NAMES, ResultsLayout, ResultsSpec}, spec::status};
 
 /// Mods whose `Ranked` holds with default settings (mania and the shared
 /// ones); everything else (HR, RD, keys 1–3 and 10, DS, AT, CN, …) is not.
@@ -48,8 +48,10 @@ fn title_case(text: &str) -> String {
 pub(super) fn resolve(
     realm: Option<&Realm>, library: &Library, beatmap: usize, stars: f64, settings: &Settings, replay: Option<&crate::osr::Replay>,
     overlay: Option<&crate::lazer_play::replay_overlay::ReplaySpec>, culture: &str, unicode: bool,
-    tr: &impl Fn(&str, &str) -> String, assets: &mut Assets<'_>, dll: Option<&ResourceDll>,
+    tr: &impl Fn(&str, &str) -> String, assets: &mut Assets<'_>, dll: Option<&ResourceDll>, username: &str,
 ) -> ResultsSpec {
+    let layout = assets.chain.results_layout(settings.use_results_v2);
+    let loc = |key: &str, fallback: &str| tr(&format!("osu.Game.Resources.Localisation.ResultsScreen:{key}"), fallback);
     let own = &library.beatmaps[beatmap];
     let metadata = &own.metadata;
     let pick = |unicode_text: &str, text: &str| {
@@ -77,8 +79,16 @@ pub(super) fn resolve(
 
     let played_on = replay
         .and_then(|r| super::super::localisation::local_time(r.timestamp_ticks))
-        .map(|local| format!("Played on {}", super::super::localisation::played_on(local, culture, settings.prefer_24_hour_time)))
+        .map(|local| {
+            let date = super::super::localisation::played_on(local, culture, settings.prefer_24_hour_time);
+            match layout {
+                ResultsLayout::Original => format!("Played on {date}"),
+                ResultsLayout::Argon => loc("achieved_on_date", "Achieved on {0}").replace("{0}", &date),
+                ResultsLayout::Legacy => date,
+            }
+        })
         .unwrap_or_default();
+    let realm = realm.filter(|_| layout == ResultsLayout::Original);
     let exact_mods = settings.select.detail_mods_filter
         .then(|| replay_mods.iter().map(|m| m.acronym).collect::<std::collections::BTreeSet<_>>());
     // No database (lazer not run yet): no other scores, no collections.
@@ -95,7 +105,8 @@ pub(super) fn resolve(
             eprintln!("warning: lazer collections unreadable: {e}");
             false
         });
-    ResultsSpec {
+    let mut spec = ResultsSpec {
+        layout,
         title: pick(&metadata.title_unicode, &metadata.title),
         artist: pick(&metadata.artist_unicode, &metadata.artist),
         difficulty: own.difficulty_name.clone(),
@@ -103,7 +114,7 @@ pub(super) fn resolve(
         stars,
         stored_stars: own.star_rating,
         pp_dimmed: !grants || unranked_mod,
-        username: replay.map(|r| r.player_name.clone()).unwrap_or_default(),
+        username: replay.map(|_| username.to_string()).unwrap_or_default(),
         played_on,
         headers: [accuracy.to_uppercase(), combo.to_uppercase(), pp.to_uppercase()],
         titles: [title_case(&combo), title_case(&accuracy)],
@@ -113,7 +124,107 @@ pub(super) fn resolve(
         others,
         in_collection,
         favourite: set.online_id > 0,
+        ..Default::default()
+    };
+    if layout == ResultsLayout::Original {
+        return spec;
     }
+    spec.buttons = [
+        loc("ranking_footer_button_text", "Ranking"),
+        loc("more_statistics_footer_button_text", "More statistics"),
+        loc("catalogue_footer_button_text", "Catalogue"),
+        loc("watch_replay_footer_button_text", "Watch replay"),
+        loc("play_again_footer_button_text", "Play again"),
+    ];
+    if layout == ResultsLayout::Argon {
+        spec.headers[2] = loc("performance_points_header", "Performance").to_uppercase();
+        spec.mods_label = header("mods", "Mods").to_uppercase();
+        spec.ranks = RANK_NAMES.map(|name| classic_texture(assets, dll, &format!("ranking-{name}")));
+        let mut perfect = |name| {
+            let path = format!("Textures/Icons/Ranking/perfect-{name}.png");
+            assets.add(format!("res:{path}"), 2.0, || dll?.read(&path).ok().flatten())
+        };
+        spec.perfect_star = perfect("star");
+        spec.perfect_sparkle = perfect("sparkle");
+        spec.perfect_text = perfect("text");
+    } else {
+        spec.ranks = RANK_NAMES.map(|name| skin_texture(assets, &format!("ranking-{name}")));
+        let online = loc("legacy_online_ranking_button_text", "▼ Online Ranking ▼");
+        spec.legacy = Some(legacy_assets(assets, dll, replay, online));
+    }
+    spec
+}
+
+/// lazer source: osu.Game/Screens/RankingV2/{Argon/ArgonScoreRankDisplay,
+/// Legacy/LegacyRankingBackgroundOverlay}.cs, DefaultClassicSkin.
+fn classic_texture(assets: &mut Assets<'_>, dll: Option<&ResourceDll>, name: &str) -> Option<usize> {
+    let dll = dll?;
+    let folder = crate::lazer::skin::info::SkinKind::Classic.resource_folder()?;
+    [("@2x", 2.0), ("", 1.0)].into_iter().find_map(|(suffix, scale)| {
+        let path = format!("{folder}/{name}{suffix}.png");
+        assets.add(format!("res:{path}"), scale, || dll.read(&path).ok().flatten())
+    })
+}
+
+fn skin_texture(assets: &mut Assets<'_>, name: &str) -> Option<usize> {
+    let (source, texture) = assets.chain.results_sources().find_map(|(i, s)| s.texture(name).map(|t| (i, t)))?;
+    assets.source_texture(source, &texture)
+}
+
+/// lazer source: osu.Game/Screens/RankingV2/Legacy/{LegacyRankingPanel,
+/// LegacyRankingButton,LegacyRankingHealthGraph}.cs, osu.Game/Skinning/LegacySpriteText.cs.
+fn legacy_assets(assets: &mut Assets<'_>, dll: Option<&ResourceDll>, replay: Option<&crate::osr::Replay>, online: String) -> LegacyAssets {
+    use crate::lazer_play::hud::legacy::{Digits, GLYPHS};
+    let chain = assets.chain;
+    let setting = |key: &str| chain.results_sources().filter(|(_, s)| s.is_legacy())
+        .find_map(|(_, s)| s.config.settings.get(key).map(String::as_str));
+    let prefix = setting("ScorePrefix").unwrap_or("score");
+    let score = Digits {
+        glyphs: GLYPHS.map(|symbol| skin_texture(assets, &format!("{prefix}-{symbol}"))),
+        overlap: setting("ScoreOverlap").and_then(|s| s.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or_default(),
+    };
+    LegacyAssets {
+        modern: chain.results_sources().find_map(|(_, s)| s.legacy_version()).is_some_and(|v| v > 1.0),
+        score,
+        online,
+        button: ["button-left", "button", "button-right"].map(|name| skin_texture(assets, name)),
+        overlay: classic_texture(assets, dll, "ranking-background-overlay"),
+        title: skin_texture(assets, "ranking-title"),
+        panel: skin_texture(assets, "ranking-panel"),
+        graph: skin_texture(assets, "ranking-graph"),
+        perfect: skin_texture(assets, "ranking-perfect"),
+        replay: skin_texture(assets, "ranking-replay").or_else(|| skin_texture(assets, "pause-replay")),
+        elements: ["mania-hit300", "mania-hit200", "mania-hit50", "mania-hit300g", "mania-hit100", "mania-hit0",
+            "ranking-maxcombo", "ranking-accuracy"].map(|name| {
+            skin_texture(assets, name).or_else(|| skin_texture(assets, &format!("{name}-0")))
+        }),
+        health: replay.map(|r| health_graph(&r.lifebar_raw)).unwrap_or_default(),
+    }
+}
+
+/// LegacyRankingHealthGraph.getDownsampledGraph. Scan twice so even a long
+/// replay only allocates the sampled points, never a second full HP history.
+fn health_graph(raw: &str) -> Vec<[f32; 2]> {
+    let points = raw.split(',').filter_map(|point| {
+        let (t, hp) = point.trim().split_once('|')?;
+        let (t, hp) = (t.parse::<f64>().ok()?, hp.parse::<f32>().ok()?);
+        (t.is_finite() && hp.is_finite()).then_some((t, hp.clamp(0.0, 1.0)))
+    });
+    let mut iter = points.clone();
+    let Some((start, _)) = iter.next() else { return Vec::new() };
+    let (mut end, mut count) = (start, 1);
+    for (t, _) in iter {
+        end = t;
+        count += 1;
+    }
+    if end <= start || !(end - start).is_finite() {
+        return Vec::new();
+    }
+    let mut stride = 1;
+    while count / stride > 100 {
+        stride *= 2;
+    }
+    points.step_by(stride).map(|(t, hp)| [((t - start) / (end - start)).clamp(0.0, 1.0) as f32, 1.0 - hp]).collect()
 }
 
 /// The beatmap's local mania scores other than the replay's, sorted by
@@ -172,6 +283,16 @@ fn other_scores(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_graph_is_normalised_and_bounded() {
+        assert!(health_graph("1|1,1|0,").is_empty());
+        assert_eq!(health_graph("10|1,NaN|0,20|0.25,"), [[0.0, 0.0], [1.0, 0.75]]);
+        let input: String = (0..401).map(|i| format!("{i}|0.5,")).collect();
+        let graph = health_graph(&input);
+        assert_eq!(graph.len(), 101);
+        assert_eq!(graph.last(), Some(&[1.0, 0.5]));
+    }
 
     #[test]
     fn title_case_keeps_capital_words() {

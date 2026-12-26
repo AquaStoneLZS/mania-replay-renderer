@@ -41,8 +41,18 @@ pub fn settings() -> Settings {
         settings.apply_framework_ini(&text);
         settings.platform_offset = platform_offset(&text);
     }
-    let Some(dir) = install::data_dir() else { return settings };
-    if let Ok(text) = std::fs::read_to_string(dir.join("game.ini")) {
+    let Some(dir) = install::data_root() else { return settings };
+    let ini = std::fs::read_to_string(dir.join("game.ini"));
+    if !dir.join("client.realm").is_file() {
+        // Results routing is independent of the beatmap library.
+        if let Ok(text) = ini {
+            let mut local = Settings::default();
+            local.apply_game_ini(&text);
+            settings.use_results_v2 = local.use_results_v2;
+        }
+        return settings;
+    }
+    if let Ok(text) = ini {
         settings.apply_game_ini(&text);
     }
     if let Ok(realm) = Realm::open(&dir.join("client.realm")) {
@@ -191,6 +201,14 @@ pub fn scene_spec(
     scene_spec_with_profile(chart_path, stack, store, replay, 1.0, &Default::default())
 }
 
+/// Resolve the visible name independently of the optional avatar. Stored
+/// score lookups still receive the original replay, never this display name.
+pub(super) fn display_name<'a>(profile: &'a crate::songselect_data::Profile, replay: Option<&'a crate::osr::Replay>) -> &'a str {
+    profile.name.as_deref().map(str::trim).filter(|name| !name.is_empty())
+        .or_else(|| replay.map(|r| r.player_name.as_str()).filter(|name| !name.trim().is_empty()))
+        .unwrap_or("Guest")
+}
+
 /// `auto_rate`: the rate of an Auto play (no `replay`), which song select
 /// applies to its beatmap info and audition as it does a replay's.
 pub fn scene_spec_with_profile(
@@ -292,9 +310,10 @@ pub fn scene_spec_with_profile(
     let mut spec = SceneSpec::new(stage, settings);
     spec.hud = hud;
     let parsed = replay.and_then(|path| std::fs::read(path).ok()).and_then(|bytes| crate::osr::Replay::parse(&bytes).ok());
+    let username = display_name(profile, parsed.as_ref());
     if show_board {
         let local = spec.settings.beatmap_detail_tab == BeatmapDetailTab::Local;
-        spec.leaderboard = Some(leaderboard(&mut assets, resources.as_deref(), &md5, local, parsed.as_ref()));
+        spec.leaderboard = Some(leaderboard(&mut assets, resources.as_deref(), &md5, local, parsed.as_ref(), username));
     }
     if modern {
         spec.modern_hud = Some(modern_hud(&mut assets, resources.as_deref()));
@@ -322,7 +341,7 @@ pub fn scene_spec_with_profile(
     spec.beatmap_offset = beatmap_offset(&md5);
     spec.select = super::select::select_spec(
         install::data_root().as_deref(), &mut assets, &spec.settings, &md5, &chart, &set_files(&files), parsed.as_ref(), auto_rate, &spec.culture, resources.as_deref(), spec.replay.as_ref(),
-        spec.beatmap_offset, super::select::epilepsy_warning(chart_text), profile,
+        spec.beatmap_offset, super::select::epilepsy_warning(chart_text), username, profile.avatar.as_deref(),
     );
     if let Some(dll) = &resources {
         let framework = install::app_dir().and_then(|dir| ResourceDll::open_assembly(&dir.join("osu.Framework.dll"), "osu.Framework").ok());
@@ -462,7 +481,7 @@ fn modern_hud(assets: &mut Assets<'_>, dll: Option<&ResourceDll>) -> crate::laze
 /// Lazer source: osu.Game/Screens/Play/Leaderboards/SoloGameplayLeaderboardProvider.cs
 /// and osu.Game/Users/Drawables/DrawableAvatar.cs.
 fn leaderboard(
-    assets: &mut Assets<'_>, dll: Option<&ResourceDll>, md5: &str, local: bool, replay: Option<&crate::osr::Replay>,
+    assets: &mut Assets<'_>, dll: Option<&ResourceDll>, md5: &str, local: bool, replay: Option<&crate::osr::Replay>, username: &str,
 ) -> crate::lazer_play::hud::leaderboard::Leaderboard {
     let scores = if local {
         install::data_dir().and_then(|dir| {
@@ -479,7 +498,8 @@ fn leaderboard(
     };
     let path = "Textures/Online/avatar-guest.png";
     let guest_avatar = dll.and_then(|dll| assets.add(format!("res:{path}"), 1.0, || dll.read(path).ok().flatten()));
-    crate::lazer_play::hud::leaderboard::Leaderboard { scores, guest_avatar }
+    let display_name = replay.map(|_| username.to_owned());
+    crate::lazer_play::hud::leaderboard::Leaderboard { scores, guest_avatar, display_name }
 }
 
 /// Lazer source: osu.Game/Skinning/SkinnableContainer.cs, Reload.
@@ -775,7 +795,7 @@ impl<'a> Assets<'a> {
         Some(i)
     }
 
-    fn source_texture(&mut self, source: usize, texture: &Texture) -> Option<usize> {
+    pub(super) fn source_texture(&mut self, source: usize, texture: &Texture) -> Option<usize> {
         let chain = self.chain;
         let source = &chain.sources()[source];
         self.add(file_key(&texture.file), texture.scale, || source.read(&texture.file))
@@ -911,6 +931,33 @@ pub fn stage_spec(chain: &SkinChain) -> StageSpec {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_display_name_does_not_change_the_stored_identity_or_require_song_select() {
+        let mut replay = crate::osr::Replay::parse(include_bytes!(
+            "../../tests/fixtures/Lylcaruis - Cardboard Box - He He He [SPEEEDDD!!!] (2023-09-29) OsuMania.osr"
+        )).unwrap();
+        let profile = crate::songselect_data::Profile { name: Some("  昵称  ".into()), ..Default::default() };
+        let original = replay.player_name.clone();
+        let name = display_name(&profile, Some(&replay));
+        assert_eq!(name, "昵称");
+        let chain = SkinChain::new(4, None, Vec::new(), None);
+        let mut assets = Assets::new(&chain);
+        let mut scene = SceneSpec::new(StageSpec::unskinned(4), Settings::default());
+        scene.leaderboard = Some(leaderboard(&mut assets, None, "", false, Some(&replay), name));
+        assert_eq!(scene.leaderboard.as_ref().unwrap().display_name.as_deref(), Some("昵称"));
+        assert!(scene.select.is_none());
+        assert!(crate::lazer_play::overlay_texts(&scene).iter().any(|(font, s)| {
+            *font == FontUsage::torus("SemiBold") && s.contains("昵称")
+        }));
+        assert_eq!(super::super::leaderboard::replay_key(&replay).0, original);
+        assert_eq!(display_name(&Default::default(), Some(&replay)), original);
+        assert!(leaderboard(&mut assets, None, "", false, None, name).display_name.is_none());
+        replay.player_name.clear();
+        assert_eq!(display_name(&Default::default(), Some(&replay)), "Guest");
+    }
+
     #[test]
     #[cfg(windows)]
     fn platform_offset_follows_experimental_wasapi() {

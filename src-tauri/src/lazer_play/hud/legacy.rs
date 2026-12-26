@@ -59,15 +59,15 @@ pub struct Frame<'a> {
 }
 
 #[derive(Default)]
-struct Line {
-    glyphs: Vec<(Tex, f32)>,
-    size: [f32; 2],
+pub(crate) struct Line {
+    pub(crate) glyphs: Vec<(Tex, f32)>,
+    pub(crate) size: [f32; 2],
 }
 
 /// lazer 源码: LegacySpriteText.cs and osu.Framework/Text/TextBuilder.cs.
 /// The legacy font reference is '5'. Punctuation keeps its own width.
 impl Digits {
-    fn layout(&self, text: &str, fixed: bool, assets: &Assets) -> Line {
+    pub(crate) fn layout(&self, text: &str, fixed: bool, assets: &Assets) -> Line {
         let texture = |slot: usize| self.glyphs[slot].and_then(|index| assets.get(index));
         let fixed_width = texture(5).map_or(0.0, |tex| tex.width);
         let mut line = Line::default();
@@ -97,7 +97,7 @@ impl Digits {
 }
 
 impl Line {
-    fn draw(&self, canvas: &mut Canvas<'_>, transform: Affine, colour: [f32; 4], blend: SpriteBlend) {
+    pub(crate) fn draw(&self, canvas: &mut Canvas<'_>, transform: Affine, colour: [f32; 4], blend: SpriteBlend) {
         for &(tex, x) in &self.glyphs {
             canvas.sprite(transform, [x, 0.0, tex.width, tex.height], tex, colour, blend);
         }

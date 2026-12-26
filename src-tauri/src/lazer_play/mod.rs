@@ -43,7 +43,7 @@ pub fn overlay_texts(spec: &SceneSpec) -> Vec<(assets::FontUsage, String)> {
     // `OsuFont.GetFont(size: 17)`: Torus has no Medium, so Regular.
     let regular = FontUsage::torus("Regular");
     let values = strings::RANKS.iter().map(|&r| spec.text(r)).fold(String::from("0123456789.%-"), |s, r| s + r);
-    vec![
+    let mut texts = vec![
         (bold, "SKIP".into()),
         (bold, spec.text(strings::CURRENT_PROGRESS).to_uppercase()),
         (regular, spec.text(strings::ACCURACY).into()),
@@ -51,7 +51,10 @@ pub fn overlay_texts(spec: &SceneSpec) -> Vec<(assets::FontUsage, String)> {
         (bold, values),
         // `OsuFont.Numeric`.
         (FontUsage { family: "Venera", weight: "Bold" }, "0123456789".into()),
-    ]
-    .into_iter()
-    .collect()
+    ];
+    // Gameplay can have a leaderboard without a song select scene.
+    if let Some(name) = spec.leaderboard.as_ref().and_then(|board| board.display_name.as_deref()) {
+        texts.push((FontUsage::torus("SemiBold"), format!("{name}…?")));
+    }
+    texts
 }

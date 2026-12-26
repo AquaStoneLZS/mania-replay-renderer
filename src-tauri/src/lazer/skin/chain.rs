@@ -362,6 +362,30 @@ impl SkinChain {
         }
     }
 
+    /// The results screen is outside the player's beatmap skin provider.
+    pub fn results_sources(&self) -> impl Iterator<Item = (usize, &SkinSource)> {
+        self.sources.iter().enumerate().skip(self.beatmap_sources)
+    }
+
+    /// lazer source: osu.Game/Skinning/{SkinnableContainer,LegacySkin,
+    /// ArgonSkin,TrianglesSkin}.cs. The global results layout is separate
+    /// from gameplay HUD components. Custom layouts are not emulated.
+    pub fn results_layout(&self, enabled: bool) -> crate::lazer_play::select::results::ResultsLayout {
+        use crate::lazer_play::select::results::ResultsLayout;
+        if !enabled {
+            return ResultsLayout::Original;
+        }
+        if self.results_sources().any(|(_, source)| source.has_layout(Target::Results)) {
+            eprintln!("warning: custom lazer Results.json is unsupported, using the original results screen");
+            return ResultsLayout::Original;
+        }
+        if self.results_sources().next().is_some_and(|(_, source)| source.is_legacy()) {
+            ResultsLayout::Legacy
+        } else {
+            ResultsLayout::Argon
+        }
+    }
+
     /// A user layout (`UserSkinComponentLookup`, which every transformer
     /// passes to its skin): the first source whose `{target}.json` has an
     /// entry for the ruleset (`None` = global).
@@ -558,11 +582,27 @@ mod tests {
     }
 
     #[test]
+    fn results_follow_the_global_skin_and_fall_back_for_any_custom_results_file() {
+        use crate::lazer_play::select::results::ResultsLayout;
+        use SkinKind::*;
+        for kind in [Classic, Retro, Legacy, Argon, ArgonPro, Triangles] {
+            let skin = layer(kind, vec![("MainHUDComponents.json".into(), PathBuf::new())]);
+            let chain = SkinChain::new(4, None, vec![skin], None);
+            assert_eq!(chain.results_layout(false), ResultsLayout::Original);
+            assert_eq!(chain.results_layout(true), if kind.is_legacy() { ResultsLayout::Legacy } else { ResultsLayout::Argon });
+        }
+        let custom = layer(Legacy, vec![("results.JSON".into(), PathBuf::new())]);
+        let chain = SkinChain::new(4, None, vec![builtin(Argon), custom], None);
+        assert_eq!(chain.results_layout(true), ResultsLayout::Original);
+    }
+
+    #[test]
     fn beatmap_resources_insert_classic_under_non_legacy_skins() {
         let d = dir("beatmap");
         let set = files(&d, &[("mania-key1.png", ""), ("a.osu", "[General]\n")]);
         let chain = SkinChain::new(4, Some(SkinSource::beatmap(set.clone(), "a.osu")), vec![builtin(SkinKind::Argon)], None);
         assert_eq!(chain.sources()[1].kind, SourceKind::Skin(SkinKind::Classic));
+        assert_eq!(chain.results_layout(true), crate::lazer_play::select::results::ResultsLayout::Argon);
         let chain = SkinChain::new(4, Some(SkinSource::beatmap(set, "a.osu")), vec![layer(SkinKind::Legacy, Vec::new())], None);
         assert_eq!(chain.sources()[1].kind, SourceKind::Skin(SkinKind::Legacy));
         // Beatmap skins never provide mania components, only judgements.

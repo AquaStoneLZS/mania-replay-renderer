@@ -183,14 +183,17 @@ pub(crate) fn draw_select(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_results(
     canvas: &mut Canvas<'_>, layers: &mut Vec<BlurLayer>, tex: Tex, viewport: HudViewport, pixel_ratio: f32,
-    settings: &Settings, storyboard_replaces: bool, r: f64, update_hz: f64,
+    settings: &Settings, storyboard_replaces: bool, r: f64, update_hz: f64, layout: super::select::results::ResultsLayout,
 ) {
     use super::select::timeline::progress;
     let user = 1.0 - dim_level(settings, true, storyboard_replaces);
-    let screen = 1.0 - 0.5 * progress(r, 250.0, Easing::None);
+    // lazer source: osu.Game/Screens/RankingV2/SoloResultsScreenV2.cs
+    // keeps the shared beatmap background without Ranking/ResultsScreen's extra fade and blur.
+    let extra = if layout == super::select::results::ResultsLayout::Original { r } else { 0.0 };
+    let screen = 1.0 - 0.5 * progress(extra, 250.0, Easing::None);
     let g = user * screen;
     let user_sigma = settings.blur_level as f32 * USER_BLUR_FACTOR;
-    let sigma = user_sigma + super::select::results::BACKGROUND_BLUR * progress(r, BACKGROUND_FADE_DURATION, Easing::OutQuint);
+    let sigma = user_sigma + super::select::results::BACKGROUND_BLUR * progress(extra, BACKGROUND_FADE_DURATION, Easing::OutQuint);
     let parallax = damped(PARALLAX_AMOUNT * settings.menu_parallax_scale as f32, 0.02 * settings.menu_parallax_scale as f32, r, update_hz);
     draw_image(canvas, layers, tex, viewport, pixel_ratio, sigma, parallax, [g, g, g, 1.0], BLUR_SLOT);
 }
@@ -273,11 +276,16 @@ mod tests {
         assert_eq!(play_at(completed), 0.0);
         assert!((play_at(completed + BACKGROUND_FADE_DURATION) - 0.3).abs() < 1e-6);
         let push = super::super::select::results::RESULTS_DISPLAY_DELAY + super::super::select::results::PREPARE_REPEAT;
-        let results_at = |settings: &Settings, r: f64| {
+        use super::super::select::results::ResultsLayout;
+        let results_for = |settings: &Settings, r: f64, layout| {
             let (mut out, mut layers) = (Vec::new(), Vec::new());
-            draw_results(&mut Canvas::new(&mut out, 0), &mut layers, tex, viewport, 1.0, settings, false, r, 60.0);
+            draw_results(&mut Canvas::new(&mut out, 0), &mut layers, tex, viewport, 1.0, settings, false, r, 60.0, layout);
             (out.last().unwrap().colours[0][0], layers.last().map(|l: &BlurLayer| l.sigma[0]))
         };
+        let results_at = |s: &Settings, r| results_for(s, r, ResultsLayout::Original);
+        for layout in [ResultsLayout::Argon, ResultsLayout::Legacy] {
+            assert_eq!(results_for(&settings, 800.0, layout), results_at(&settings, 0.0));
+        }
         let (grey, _) = results_at(&settings, 0.0);
         assert!((grey - 0.3).abs() < 1e-6);
         assert_eq!(grey, play_at(completed + push - 1.0));

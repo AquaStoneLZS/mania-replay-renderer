@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 use crate::{
     framework::{easing::{Easing, value_at}, text::TextStyle, transforms::Track},
     gpu::{SpriteBlend, quad::{Affine, Container, Quad, Shape}},
-    lazer_play::{assets::{Assets, Font, draw_text, measure}, stage::{Canvas, clip_quad, colour}},
+    lazer_play::{assets::{Assets, Font, FontUsage, draw_text, measure}, stage::{Canvas, clip_quad, colour}},
 };
 
 use super::{HudEvent, HudViewport, Placement, legacy::Frame};
@@ -42,6 +42,9 @@ pub struct Score {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Leaderboard {
+    /// Only the tracked replay row. Auto and older scenes use the session name.
+    #[serde(default)]
+    pub display_name: Option<String>,
     pub scores: Vec<Score>,
     pub guest_avatar: Option<usize>,
 }
@@ -258,7 +261,8 @@ impl Leaderboard {
         } else {
             (expanded_width, 1.0)
         };
-        let active = Score { username: frame.player.to_string(), total, accuracy, combo };
+        let name = self.display_name.as_deref().unwrap_or(frame.player);
+        let active = Score { username: String::new(), total, accuracy, combo };
         for (i, data) in self.scores.iter().chain(std::iter::once(&active)).enumerate() {
             let (index, position, extension) = row_animation(&history, i, tracked);
             let y = position.at(chart_time, LAYOUT_DURATION, Easing::OutQuint);
@@ -269,7 +273,7 @@ impl Leaderboard {
             let extended = extension.at(chart_time, PANEL_DURATION, Easing::OutElastic);
             let fade = row_fade(y, size[1], tracked + 1, scroll);
             let row_start = canvas.out.len();
-            draw_row(canvas, assets, avatar, data, index, i == tracked, [right, components], top, extended, elapsed);
+            draw_row(canvas, assets, avatar, data, index, (i == tracked).then_some(name), [right, components], top, extended, elapsed);
             let mut end = row_start;
             for k in row_start..canvas.out.len() {
                 let mut quad = canvas.out[k];
@@ -329,11 +333,11 @@ fn clip_row(quad: Quad, height: f32) -> Option<Quad> {
 #[allow(clippy::too_many_arguments)]
 fn draw_row(
     canvas: &mut Canvas<'_>, assets: &Assets, avatar: Option<crate::lazer_play::assets::Tex>,
-    data: &Score, index: usize, tracked: bool, [right, components]: [f32; 2], y: f32, extension: f32, elapsed: f64,
+    data: &Score, index: usize, tracked: Option<&str>, [right, components]: [f32; 2], y: f32, extension: f32, elapsed: f64,
 ) {
     let left = LEFT_WIDTH + extension;
     let panel = Affine { c: -SHEAR, ..Affine::rect(X_OFFSET + EXTENSION - extension, y, 1.0, 1.0) };
-    let base = colour(if index == 0 { [153, 235, 71, 255] } else if tracked { [235, 194, 71, 255] } else { [46, 87, 107, 255] });
+    let base = colour(if index == 0 { [153, 235, 71, 255] } else if tracked.is_some() { [235, 194, 71, 255] } else { [46, 87, 107, 255] });
     let tinted = |a| [base[0], base[1], base[2], a];
     let mut background = Container::new([0.0, 0.0, left + right, HEIGHT], panel);
     background.corner_radius = 10.0;
@@ -381,12 +385,23 @@ fn draw_row(
                     }
                 }
             }
-            if let Some(font) = semibold {
-                let name = truncate(font, &data.username, 14.0, label_space[0]);
+            let name = tracked.unwrap_or(&data.username);
+            let style = TextStyle { size: 14.0, ..Default::default() };
+            if tracked.is_some() && !assets.text.is_empty() && semibold.is_none_or(|f| name.chars().any(|ch| f.font.glyph(ch).is_none())) {
+                // Only the active replay row requests the fallback font pages.
+                let usage = FontUsage::torus("SemiBold");
+                let name = truncate(name, label_space[0], |s| assets.layout_text(usage, s, style).bounds[0]);
+                let at = panel.compose(&Affine { c: SHEAR, ..Affine::rect(text_left, 5.0, 1.0, 1.0) });
+                let shadow = at.compose(&Affine::rect(0.0, 0.06 * style.size, 1.0, 1.0));
+                assets.draw_lazer_text(canvas, usage, shadow, &name, style, [0.0, 0.0, 0.0, 0.2], SpriteBlend::Normal);
+                assets.draw_lazer_text(canvas, usage, at, &name, style, [1.0; 4], SpriteBlend::Normal);
+            } else if let Some(font) = semibold {
+                let name = truncate(name, label_space[0], |s| measure(font, s, style)[0]);
                 row_text(canvas, font, panel, [text_left, 5.0], &name, 14.0);
             }
             if let Some(font) = &assets.torus_regular {
-                let total = truncate(font, &grouped(data.total), 16.0, label_space[1]);
+                let digits = grouped(data.total);
+                let total = truncate(&digits, label_space[1], |s| measure(font, s, TextStyle { size: 16.0, ..Default::default() })[0]);
                 row_text(canvas, font, panel, [text_left, HEIGHT - 5.0 - 16.0], &total, 16.0);
             }
         });
@@ -423,18 +438,25 @@ fn row_text(canvas: &mut Canvas<'_>, font: &Font, panel: Affine, [x, y]: [f32; 2
 }
 
 /// Lazer source: osu.Framework/Text/TruncatingTextBuilder.cs.
-fn truncate(font: &Font, text: &str, size: f32, width: f32) -> String {
-    let style = TextStyle { size, ..Default::default() };
-    if measure(font, text, style)[0] <= width {
-        return text.to_string();
+fn truncate(text: &str, width: f32, measure_width: impl Fn(&str) -> f32) -> std::borrow::Cow<'_, str> {
+    if measure_width(text) <= width {
+        return text.into();
     }
-    for (index, _) in text.char_indices().rev() {
-        let candidate = format!("{}…", &text[..index]);
-        if measure(font, &candidate, style)[0] <= width {
-            return candidate;
+    let mut candidate = String::from("…");
+    if measure_width(&candidate) > width {
+        return "".into();
+    }
+    for (index, ch) in text.char_indices() {
+        candidate.pop();
+        candidate.push(ch);
+        candidate.push('…');
+        if measure_width(&candidate) > width {
+            candidate.truncate(index);
+            candidate.push('…');
+            break;
         }
     }
-    String::new()
+    candidate.into()
 }
 
 /// The standardised and Classic numbers are the same for mania
@@ -477,6 +499,33 @@ fn rank_text(rank: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_boards_have_no_name_override_and_only_the_active_row_uses_the_fallback_font() {
+        use crate::{framework::bmfont::BmFont, lazer_play::assets::Tex};
+        let board: Leaderboard = serde_json::from_str(r#"{"scores":[],"guest_avatar":null}"#).unwrap();
+        assert!(board.display_name.is_none());
+
+        let mut bytes = b"BMF\x03\x04\x14\0\0\0".to_vec();
+        let mut glyph = [0u8; 20];
+        glyph[..4].copy_from_slice(&('名' as u32).to_le_bytes());
+        glyph[8] = 80;
+        glyph[10] = 90;
+        glyph[16] = 100;
+        bytes.extend(glyph);
+        let mut assets = Assets::default();
+        assets.text.push(("Noto-Regular".into(), Font {
+            font: BmFont::parse(&bytes).unwrap(),
+            pages: vec![Some(Tex { slot: 42, width: 100.0, height: 100.0 })],
+        }));
+        let score = Score { username: "Other".into(), ..Default::default() };
+        for (tracked, count) in [(None, 0), (Some("名"), 2)] {
+            let mut quads = Vec::new();
+            draw_row(&mut Canvas::new(&mut quads, 0), &assets, None, &score, 1, tracked, [180.0, 1.0], 0.0, 0.0, 500.0);
+            assert_eq!(quads.iter().filter(|q| q.tex == 42).count(), count);
+        }
+        assert_eq!(score.username, "Other");
+    }
 
     #[test]
     fn tracked_score_only_passes_strictly_lower_scores() {

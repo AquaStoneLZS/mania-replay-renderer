@@ -7,14 +7,15 @@ use crate::lazer_play::{
     timing::ControlPoints,
 };
 use crate::osr::Replay;
-use crate::songselect_data::{Profile, cover_png, output_px};
+use crate::songselect_data::{cover_png, output_px};
 use std::path::Path;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve(
     library: &Library, beatmap: usize, presented: &Presented, dir: &Path, chart: &crate::osu::Beatmap,
     replay: Option<&Replay>, rate: f64, overlay: Option<&ReplaySpec>, settings: &Settings,
-    tr: &impl Fn(&str, &str) -> String, assets: &mut Assets<'_>, dll: Option<&ResourceDll>, loader_ms: f64, profile: &Profile,
+    tr: &impl Fn(&str, &str) -> String, assets: &mut Assets<'_>, dll: Option<&ResourceDll>, loader_ms: f64,
+    username: &str, avatar_path: Option<&Path>,
 ) -> (Chrome, Option<f64>) {
     let own = &library.beatmaps[beatmap];
     let song = |key, fallback| tr(&format!("osu.Game.Resources.Localisation.SongSelect:{key}"), fallback);
@@ -97,14 +98,9 @@ pub(super) fn resolve(
     let ticks = 621_355_968_000_000_000 + seconds as i64 * 10_000_000;
     let [_, _, _, hours, minutes] = crate::lazer::localisation::local_time(ticks).unwrap_or_default();
     let avatar_px = output_px((64, 64));
-    let avatar = profile.avatar.as_deref().and_then(|path| {
+    let avatar = avatar_path.and_then(|path| {
         assets.add(format!("profile-avatar:{}", path.display()), 1.0, || cover_png(path, avatar_px))
     });
-    let fallback = match replay {
-        Some(replay) if avatar.is_some() => replay.player_name.as_str(),
-        _ => "Guest",
-    };
-    let username = profile.name.as_deref().map(str::trim).filter(|name| !name.is_empty()).unwrap_or(fallback);
     let toolbar = Toolbar {
         left: ["settings", "home"].map(|name| icon(assets, name)),
         rulesets: ["RulesetOsu", "RulesetTaiko", "RulesetCatch", "RulesetMania"].map(|name| icon(assets, name)),

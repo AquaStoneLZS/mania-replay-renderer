@@ -289,7 +289,7 @@ impl LazerPlay {
         let mut canvas = Canvas::new(out, white);
         match self.spec.background.and_then(|i| self.assets.get(i)) {
             Some(tex) => super::background::draw_results(&mut canvas, layers, tex, viewport, pixel_ratio, &self.spec.settings,
-                self.spec.storyboard.replaces_background, r, select.carousel.update_hz),
+                self.spec.storyboard.replaces_background, r, select.carousel.update_hz, results.layout),
             None => canvas.rect(viewport.to_screen, [0.0, 0.0, viewport.size[0], viewport.size[1]], [0.0, 0.0, 0.0, 1.0], SpriteBlend::Normal),
         }
         // The suspended player, fading out under the results screen.

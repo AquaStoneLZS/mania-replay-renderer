@@ -118,7 +118,7 @@ pub fn badge_times(accuracy: f64, rank: usize, silver: bool) -> Vec<(usize, f64)
         .collect()
 }
 
-fn rotation(degrees: f32) -> Affine {
+pub(super) fn rotation(degrees: f32) -> Affine {
     let (s, c) = degrees.to_radians().sin_cos();
     Affine { a: c, b: s, c: -s, d: c, tx: 0.0, ty: 0.0 }
 }

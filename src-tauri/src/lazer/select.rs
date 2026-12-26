@@ -48,7 +48,7 @@ pub fn select_spec(
     assets: &mut Assets<'_>, settings: &Settings, md5: &str, chart: &crate::osu::Beatmap, set_files: &[(String, std::path::PathBuf)],
     replay: Option<&crate::osr::Replay>, auto_rate: f64,
     culture: &str, dll: Option<&ResourceDll>, replay_overlay: Option<&crate::lazer_play::replay_overlay::ReplaySpec>,
-    beatmap_offset: f64, epilepsy: bool, profile: &crate::songselect_data::Profile,
+    beatmap_offset: f64, epilepsy: bool, username: &str, avatar_path: Option<&std::path::Path>,
 ) -> Option<SelectSpec> {
     let (rate, mods) = replay.map_or((auto_rate, 0), |r| (f64::from(r.rate()), r.mods));
     let dir = data_dir?.to_path_buf();
@@ -259,11 +259,11 @@ pub fn select_spec(
         loader.stars = own.stars;
     }
     let results = results::resolve(
-        realm, &library, beatmap, loader.stars, settings, replay, replay_overlay, culture, unicode, &tr, assets, dll,
+        realm, &library, beatmap, loader.stars, settings, replay, replay_overlay, culture, unicode, &tr, assets, dll, username,
     );
     // The logo's visualiser runs on through the loader.
     let (chrome, preview_ms) = chrome::resolve(
-        &library, beatmap, &presented, &dir, chart, replay, rate, replay_overlay, settings, &tr, assets, dll, loader.push(), profile,
+        &library, beatmap, &presented, &dir, chart, replay, rate, replay_overlay, settings, &tr, assets, dll, loader.push(), username, avatar_path,
     );
     Some(SelectSpec {
         carousel: CarouselSpec {
@@ -288,8 +288,8 @@ pub fn select_spec(
         detail_mods_filter: settings.select.detail_mods_filter,
         chrome: Some(chrome),
         loader: Some(loader),
+        sounds: ui_sounds(assets, results.layout),
         results: Some(results),
-        sounds: ui_sounds(assets),
     })
 }
 
@@ -297,33 +297,50 @@ pub fn select_spec(
 /// the accuracy circle's and the applause are skinnable (the user's skin
 /// chain, outside the beatmap's). Lazer source: see `lazer_play::select::sounds`
 /// and osu.Game/Screens/Ranking/ResultsScreen.cs (`PlayApplause`: the legacy
-/// `applause` first from rank B).
-fn ui_sounds(assets: &mut Assets<'_>) -> crate::lazer_play::select::sounds::UiSounds {
+/// `applause` first from rank B), osu.Game/Screens/RankingV2/SkinnableApplauseSample.cs
+/// and Argon/{ArgonScoreRankDisplay,ArgonTotalScorePanel,ArgonScoreStatisticsGrid}.cs.
+fn ui_sounds(
+    assets: &mut Assets<'_>, layout: crate::lazer_play::select::results::ResultsLayout,
+) -> crate::lazer_play::select::sounds::UiSounds {
     use super::skin::chain::SampleRequest;
+    use crate::lazer_play::select::{results::ResultsLayout, sounds::UiSounds};
     let mut skinned = |names: &[&str]| assets.sound(SampleRequest::Names(names), false);
-    let swoosh_up = skinned(&["Results/swoosh-up"]);
-    let score_tick = skinned(&["Results/score-tick"]);
-    let badge_dink = skinned(&["Results/badge-dink"]);
-    let badge_dink_max = skinned(&["Results/badge-dink-max"]);
-    let rank_impact = ["fail-d", "fail", "pass", "pass-ss"].map(|kind| skinned(&[&format!("Results/rank-impact-{kind}")]));
-    // D … XH.
-    let applause = ["d", "c", "b", "a", "s", "s", "s", "s"].iter().enumerate().map(|(rank, kind)| {
-        let named = format!("Results/applause-{kind}");
-        if rank >= 2 { skinned(&["applause", &named]) } else { skinned(&[&named]) }
-    }).collect::<Vec<_>>();
-    crate::lazer_play::select::sounds::UiSounds {
-        select_difficulty: assets.resource_sound("SongSelect/select-difficulty"),
-        confirm_selection: assets.resource_sound("SongSelect/confirm-selection"),
-        leaderboard_score: assets.resource_sound("SongSelect/leaderboard-score"),
-        overlay_pop_in: assets.resource_sound("UI/overlay-pop-in"),
-        panel_top_appear: assets.resource_sound("Results/score-panel-top-appear"),
-        swoosh_up,
-        score_tick,
-        badge_dink,
-        badge_dink_max,
-        rank_impact,
-        applause: applause.try_into().unwrap_or_default(),
+    let mut sounds = UiSounds::default();
+    if layout != ResultsLayout::Legacy {
+        sounds.swoosh_up = skinned(&["Results/swoosh-up"]);
+        sounds.score_tick = skinned(&["Results/score-tick"]);
+        sounds.badge_dink = skinned(&["Results/badge-dink"]);
+        sounds.badge_dink_max = skinned(&["Results/badge-dink-max"]);
+        for (i, kind) in ["fail-d", "fail", "pass", "pass-ss"].into_iter().enumerate() {
+            if i != 0 || layout == ResultsLayout::Original {
+                sounds.rank_impact[i] = skinned(&[&format!("Results/rank-impact-{kind}")]);
+            }
+        }
     }
+    // D … XH.
+    for (rank, kind) in ["d", "c", "b", "a", "s"].into_iter().enumerate() {
+        let named = format!("Results/applause-{kind}");
+        sounds.applause[rank] = if rank >= 2 { skinned(&["applause", &named]) } else { skinned(&[&named]) };
+    }
+    let s = sounds.applause[4];
+    sounds.applause[5..].fill(s);
+    sounds.select_difficulty = assets.resource_sound("SongSelect/select-difficulty");
+    sounds.confirm_selection = assets.resource_sound("SongSelect/confirm-selection");
+    sounds.leaderboard_score = assets.resource_sound("SongSelect/leaderboard-score");
+    match layout {
+        ResultsLayout::Original => {
+            sounds.overlay_pop_in = assets.resource_sound("UI/overlay-pop-in");
+            sounds.panel_top_appear = assets.resource_sound("Results/score-panel-top-appear");
+        }
+        ResultsLayout::Argon => {
+            sounds.rank_swoosh_in = assets.resource_sound("Results/V2/rank-swoosh-in");
+            sounds.total_score_tick = assets.resource_sound("Results/V2/score-tick");
+            sounds.perfect = assets.resource_sound("UI/bss-complete");
+            sounds.item_swap = assets.resource_sound("UI/item-swap");
+        }
+        ResultsLayout::Legacy => {}
+    }
+    sounds
 }
 
 /// Lazer source: osu.Game/Extensions/TimeDisplayExtensions.cs.
@@ -1041,14 +1058,32 @@ mod tests {
         let chain = super::super::skin::chain::SkinChain::new(4, None, Vec::new(), None);
         let files = vec![("map.osu".to_string(), chart_path)];
         let settings = Settings::default();
-        let profile = Default::default();
-        let mut select = |data: Option<&std::path::Path>| {
+        let data = root.join("lazer-data");
+        let select = |replay: Option<&crate::osr::Replay>, name: &str, v2| {
             let mut assets = Assets::new(&chain);
-            select_spec(data, &mut assets, &settings, &md5, &chart, &files, None, 1.0, "en", None, None, 0.0, false, &profile)
+            let settings = Settings { use_results_v2: v2, ..settings.clone() };
+            let profile = crate::songselect_data::Profile { name: Some(name.into()), ..Default::default() };
+            let username = super::super::play::display_name(&profile, replay);
+            select_spec(Some(&data), &mut assets, &settings, &md5, &chart, &files, replay, 1.0, "en", None, None,
+                0.0, false, username, None).expect("the replayed chart is listed")
         };
         // lazer installed but never run: no `client.realm` in its data folder.
-        let spec = select(Some(&root.join("lazer-data"))).expect("the replayed chart is listed");
+        let spec = select(None, "", false);
         assert!(spec.carousel.items.iter().any(|item| matches!(item, PanelSpec::Beatmap(_))));
+        assert_eq!(spec.chrome.unwrap().toolbar.username, "Guest");
+        assert!(spec.results.unwrap().username.is_empty());
+        let replay = crate::osr::Replay::parse(include_bytes!(
+            "../../tests/fixtures/Lylcaruis - Cardboard Box - He He He [SPEEEDDD!!!] (2023-09-29) OsuMania.osr"
+        )).unwrap();
+        for v2 in [false, true] {
+            for (profile, expected) in [("   ", replay.player_name.as_str()), ("  自定义  ", "自定义")] {
+                let spec = select(Some(&replay), profile, v2);
+                let toolbar = spec.chrome.unwrap().toolbar;
+                assert_eq!(toolbar.avatar, None);
+                assert_eq!(toolbar.username, expected);
+                assert_eq!(spec.results.unwrap().username, expected);
+            }
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

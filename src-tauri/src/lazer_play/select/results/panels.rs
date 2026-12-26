@@ -178,13 +178,13 @@ pub(super) fn draw_expanded(
 /// `ExpandedPanelTopContent`: the avatar (80, corner 20) over the
 /// username, centred on the top layer's top edge.
 fn draw_expanded_top(pen: &mut Pen<'_, '_>, ctx: &Ctx<'_>, ui: Affine, anchor: [f32; 2], r: f64) {
-    let name = &ctx.results.username;
-    let [_, name_h] = pen.measure(SEMIBOLD, name, style(16.0));
+    let name = truncate(pen, SEMIBOLD, &ctx.results.username, style(16.0), EXPANDED_WIDTH - 2.0 * PADDING);
+    let [_, name_h] = pen.measure(SEMIBOLD, &name, style(16.0));
     let height = 80.0 + name_h;
     let y = anchor[1] - height / 2.0;
     let frame = layer(ui, [anchor[0] - 40.0, y, 80.0, 80.0]);
     avatar(pen, ctx, &frame, r);
-    centred(pen, ui, anchor[0], y + 80.0, SEMIBOLD, name, style(16.0), WHITE);
+    centred(pen, ui, anchor[0], y + 80.0, SEMIBOLD, &name, style(16.0), WHITE);
 }
 
 fn draw_expanded_middle(

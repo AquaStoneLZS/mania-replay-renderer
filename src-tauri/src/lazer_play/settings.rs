@@ -54,6 +54,8 @@ pub struct Settings {
     /// `Prefer24HourTime`. lazer defaults it from the system culture's
     /// short time pattern; a missing key is taken as 24-hour here.
     pub prefer_24_hour_time: bool,
+    /// lazer source: osu.Game/Screens/Play/ReplayPlayer.cs.
+    pub use_results_v2: bool,
     /// `PositionalHitsoundsLevel` (0–1).
     pub positional_hitsounds_level: f64,
     /// framework.ini `VolumeMusic` and `VolumeEffect` (0–1).
@@ -128,6 +130,7 @@ impl Default for Settings {
             combo_colour_normalisation: 0.2,
             mouse_disable_buttons: false,
             prefer_24_hour_time: true,
+            use_results_v2: false,
             positional_hitsounds_level: 0.2,
             volume_music: 1.0,
             volume_effect: 1.0,
@@ -212,6 +215,7 @@ impl Settings {
                         "BeatmapHitsounds" => self.beatmap_hitsounds = b,
                         "MouseDisableButtons" => self.mouse_disable_buttons = b,
                         "Prefer24HourTime" => self.prefer_24_hour_time = b,
+                        "UseResultsV2" => self.use_results_v2 = b,
                         "ShowConvertedBeatmaps" => self.select.show_converted_beatmaps = b,
                         "SongSelectBackgroundBlur" => self.select.background_blur = b,
                         "BeatmapDetailModsFilter" => self.select.detail_mods_filter = b,
@@ -274,6 +278,16 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn results_v2_is_opt_in() {
+        let mut settings = Settings::default();
+        assert!(!settings.use_results_v2);
+        settings.apply_game_ini("UseResultsV2 = True\nUseResultsV2 = invalid");
+        assert!(settings.use_results_v2);
+        settings.apply_game_ini("UseResultsV2 = False");
+        assert!(!settings.use_results_v2);
+    }
 
     #[test]
     fn game_ini_overrides_defaults_within_range() {

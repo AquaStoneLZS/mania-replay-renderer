@@ -173,6 +173,10 @@ impl SkinSource {
         self.read(&self.file(name)?)
     }
 
+    pub(super) fn has_layout(&self, target: Target) -> bool {
+        self.file(target.file_name()).is_some()
+    }
+
     /// The layout for one target (`{target}.json` through the skin's
     /// store); `None` when the file is missing or lazer skips it.
     pub fn layout(&self, target: Target, types: &dyn Types) -> Option<Layout> {

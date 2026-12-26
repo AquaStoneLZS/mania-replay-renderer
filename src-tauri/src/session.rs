@@ -1989,13 +1989,17 @@ impl RenderSession {
     /// Both pipelines use the same gameplay commands. The results fade
     /// requests only the player's layers, without the background stack.
     fn collect_lazer_play_frame(&mut self, now_ms: f32, background: bool) -> FrameParams {
-        // A final-score query can consume judgements without recording HUD
-        // events. Restore that history on return to play, outside the fade.
-        if background && self.lazer.hud_events.len() < self.hub_consumed {
+        // A final-score query consumes judgements without recording HUD
+        // events. The suspended player still needs them during its fade.
+        if self.lazer.hud_events.len() < self.hub_consumed {
             self.last_now_rel = f32::INFINITY;
         }
         let rows = self.lazer.scene.as_ref().map_or((0, 0), |scene| scene.visible_rows(&self.notes, f64::from(now_ms)));
-        let params = self.advance_rows(now_ms, Some(rows));
+        // Keep animating at now_ms, but stop judging at the results push.
+        // Otherwise lazer_final rewinds from each fade frame to the push
+        // and discards the HUD history we just built.
+        let judge_ms = if background { now_ms } else { self.duration_ms() };
+        let params = self.advance_rows(judge_ms, Some(rows));
         self.index_lazer_holds();
         let late_window = self.processor.as_ref().map_or(0.0, |p| f64::from(p.late_note_window()));
         let (skip, start, rate) = (self.skip, f64::from(self.play_start_ms), f64::from(self.rate));
@@ -2384,9 +2388,11 @@ impl RenderSession {
             .into_iter().map(|c| to_chart(opening, c)).collect();
         if let Some(push) = self.lazer_results_push() {
             let (sounds, update_hz) = (select.sounds.clone(), select.carousel.update_hz);
+            let (layout, has_mods) = select.results.as_ref().map(|r| (r.layout, !r.mods.is_empty())).unwrap_or_default();
             let silver = self.mods.has(crate::mods::bits::HIDDEN | crate::mods::bits::FLASHLIGHT | crate::mods::bits::FADE_IN);
             let fin = self.lazer_final();
-            cues.extend(sounds::results_cues(&sounds, &fin, silver, update_hz).into_iter().map(|c| to_chart(f64::from(push), c)));
+            cues.extend(sounds::results_cues(&sounds, &fin, silver, update_hz, layout, has_mods)
+                .into_iter().map(|c| to_chart(f64::from(push), c)));
         }
         cues.sort_by(|a, b| a.time.total_cmp(&b.time));
         cues
@@ -2396,7 +2402,10 @@ impl RenderSession {
     /// end of the play.
     fn lazer_final(&mut self) -> crate::lazer_play::select::results::Final {
         use crate::mods::bits::{FADE_IN, FLASHLIGHT, HIDDEN};
-        self.advance(self.duration_ms());
+        let end = self.duration_ms();
+        if self.processor.is_none() || self.last_now_rel != end - self.now_offset_ms {
+            self.advance(end);
+        }
         let snap = self.hub.snapshot();
         let rank = crate::lazer_play::break_overlay::rank(snap.acc, &snap.counts, self.mods.has(HIDDEN | FLASHLIGHT | FADE_IN));
         let stars = self.lazer_select().and_then(|s| s.results.as_ref()).map_or(0.0, |r| r.stars);
@@ -3083,6 +3092,50 @@ fn lazer_cpu_waits_for_the_scene_and_freezes_at_lazer_boundaries() {
     s.lazer_final();
     assert!(s.lazer.hud_events.len() < s.hub_consumed);
     check(&mut s, end, 1000.0);
+}
+
+#[test]
+fn lazer_results_fade_restores_the_player_hud_after_ui_audio() {
+    use crate::lazer_play::{SceneSpec, select::{SelectSpec, results::{ResultsLayout, ResultsSpec}}, spec::StageSpec};
+
+    let session = |mode: &str, layout| {
+        let mut s = replay_session();
+        s.set_score_mode(mode).unwrap();
+        s.set_render_mode(RenderMode::Lazer);
+        let mut scene = SceneSpec::new(StageSpec::unskinned(4), Default::default());
+        let legacy = (layout == ResultsLayout::Legacy).then(Default::default);
+        let results = ResultsSpec { layout, legacy, ..Default::default() };
+        scene.select = Some(SelectSpec { results: Some(results), rate: f64::from(s.rate), ..Default::default() });
+        s.set_lazer_scene(scene).unwrap();
+        s
+    };
+    for (mode, layout) in [("v1", ResultsLayout::Original), ("v2", ResultsLayout::Argon), ("lazer", ResultsLayout::Legacy)] {
+        let mut forward = session(mode, layout);
+        forward.prepare_gpu(SceneFrame::Play(forward.duration_ms()));
+        let expected = forward.lazer.hud_events.last().unwrap().values.clone();
+        assert!(expected.score > 0.0);
+        for partial in [false, true] {
+            let mut seek = session(mode, layout);
+            if partial {
+                seek.prepare_gpu(SceneFrame::Play(15_000.0));
+                assert!(!seek.lazer.hud_events.is_empty());
+            }
+            seek.ui_audio();
+            assert!(seek.lazer.hud_events.len() < seek.hub_consumed);
+            let mut storage = None;
+            for real in [if partial { 200.0 } else { 0.0 }, 220.0, 240.0, 0.0] {
+                let ms = real * seek.rate;
+                forward.prepare_gpu(SceneFrame::Results(ms));
+                seek.prepare_gpu(SceneFrame::Results(ms));
+                assert_eq!(seek.lazer.hud_events.len(), seek.hub_consumed, "{mode} at {real}");
+                assert_eq!(seek.lazer.hud_events.last().unwrap().values, expected);
+                assert_eq!(seek.lazer.quads, forward.lazer.quads);
+                assert_eq!(seek.lazer.blur_layers, forward.lazer.blur_layers);
+                let events = seek.processor.as_ref().unwrap().events.as_ptr();
+                assert_eq!(*storage.get_or_insert(events), events, "rebuilt {mode} at {real}");
+            }
+        }
+    }
 }
 
 #[test]

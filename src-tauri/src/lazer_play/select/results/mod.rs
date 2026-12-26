@@ -18,6 +18,9 @@
 
 pub(super) mod accuracy;
 mod panels;
+mod legacy;
+mod v2_panels;
+pub(super) mod v2_rank;
 
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +42,7 @@ use crate::{
 };
 
 pub use accuracy::{ACCURACY_TRANSFORM_DELAY, ACCURACY_TRANSFORM_DURATION, TEXT_APPEAR_DELAY};
+pub(super) use v2_panels::rolling;
 
 /// `Player.RESULTS_DISPLAY_DELAY`, the 50 ms repeat of its results
 /// delegate, and `Player.fadeOut`'s 250 ms.
@@ -70,10 +74,30 @@ const HEART: char = '\u{f004}';
 /// `ScoreRank` names, D … XH (`strings::RANKS` order).
 pub const RANK_NAMES: [&str; 8] = ["D", "C", "B", "A", "S", "SH", "X", "XH"];
 
+/// lazer source (2026.1223.1-lazer): osu.Game/Screens/Play/ReplayPlayer.cs
+/// and osu.Game/Skinning/{ArgonSkin,TrianglesSkin,LegacySkin}.cs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResultsLayout {
+    #[default]
+    Original,
+    Argon,
+    Legacy,
+}
+
+pub use legacy::LegacyAssets;
+
 /// What the results screen shows, resolved natively.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ResultsSpec {
+    pub layout: ResultsLayout,
+    pub buttons: [String; 5],
+    pub mods_label: String,
+    pub ranks: [Option<usize>; 8],
+    pub perfect_star: Option<usize>,
+    pub perfect_sparkle: Option<usize>,
+    pub perfect_text: Option<usize>,
+    pub legacy: Option<LegacyAssets>,
     /// `RomanisableString` of the set's metadata, as `ShowUnicode` picks.
     pub title: String,
     pub artist: String,
@@ -145,6 +169,15 @@ impl Final {
 
 /// The text the results screen draws.
 pub fn texts(spec: &ResultsSpec) -> Vec<(FontUsage, String)> {
+    match spec.layout {
+        ResultsLayout::Original => {}
+        ResultsLayout::Legacy => return legacy::texts(spec),
+        ResultsLayout::Argon => {
+            let mut texts = v2_panels::texts(spec);
+            texts.extend(v2_rank::texts());
+            return texts;
+        }
+    }
     let torus = |weight| FontUsage::torus(weight);
     let mut out = vec![
         (SEMIBOLD, spec.title.clone()),
@@ -251,6 +284,48 @@ pub fn draw(
     let (toolbar_y, toolbar_alpha) = toolbar_state(r);
     let top = TOOLBAR_HEIGHT + toolbar_y;
     let ui = viewport.to_screen;
+    if results.layout == ResultsLayout::Original {
+        draw_original(canvas, layers, white, viewport, pixel_ratio, spec, results, fin, assets, r, top);
+    } else {
+        // lazer source: osu.Game/Screens/RankingV2/SoloResultsScreenV2.cs, OnEntering.
+        let scale = 1.01 - 0.01 * progress(r, 1000.0, Easing::OutQuint);
+        let origin = [width * 0.5, (height + top) * 0.5];
+        let screen = ui.compose(&Affine::rect(origin[0] * (1.0 - scale), origin[1] * (1.0 - scale), scale, scale));
+        canvas.tinted(opacity(WHITE, progress(r, 400.0, Easing::OutQuint)), |canvas| {
+            let mut pen = Pen { canvas, assets, white };
+            if results.layout == ResultsLayout::Legacy {
+                legacy::draw(&mut pen, screen, viewport.size, top, spec, results, fin, r);
+            } else {
+                v2_rank::draw(&mut pen, layers, screen, viewport.size, pixel_ratio, results, fin, r);
+                v2_panels::draw(&mut pen, screen, viewport.size, spec, results, fin, r, beat);
+            }
+        });
+    }
+
+    let mut pen = Pen { canvas, assets, white };
+    if results.layout != ResultsLayout::Argon {
+        if let Some(loader) = &spec.loader {
+            super::loader::draw_back_popping_in(&mut pen, spec, loader, viewport, beat, r);
+        }
+    }
+    if let Some(chrome) = &spec.chrome {
+        if toolbar_alpha > 0.0 {
+            let moved = HudViewport { to_screen: ui.compose(&Affine::rect(0.0, toolbar_y, 1.0, 1.0)), ..viewport };
+            pen.canvas.tinted([1.0, 1.0, 1.0, toolbar_alpha], |canvas| {
+                let mut pen = Pen { canvas, assets, white };
+                chrome.draw_toolbar(&mut pen, spec, moved, clock);
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_original(
+    canvas: &mut Canvas<'_>, layers: &mut Vec<BlurLayer>, white: u32, viewport: HudViewport, pixel_ratio: f32,
+    spec: &SelectSpec, results: &ResultsSpec, fin: &Final, assets: &Assets, r: f64, top: f32,
+) {
+    let [width, height] = viewport.size;
+    let ui = viewport.to_screen;
     // The scroll content is at least `screen_height` tall; the score
     // panel list fills it and centres its flow.
     let content = (height - top - BOTTOM_HEIGHT).max(SCREEN_HEIGHT);
@@ -278,21 +353,6 @@ pub fn draw(
         let mut pen = Pen { canvas, assets: assets_ref, white: white_ref };
         draw_buttons(&mut pen, results, ui, [width / 2.0, bottom + BOTTOM_HEIGHT / 2.0], r);
     });
-
-    // The global chrome: the legacy back button, then the toolbar.
-    let mut pen = Pen { canvas, assets, white };
-    if let Some(loader) = &spec.loader {
-        super::loader::draw_back_popping_in(&mut pen, spec, loader, viewport, beat, r);
-    }
-    if let Some(chrome) = &spec.chrome {
-        if toolbar_alpha > 0.0 {
-            let moved = HudViewport { to_screen: ui.compose(&Affine::rect(0.0, toolbar_y, 1.0, 1.0)), ..viewport };
-            pen.canvas.tinted([1.0, 1.0, 1.0, toolbar_alpha], |canvas| {
-                let mut pen = Pen { canvas, assets, white };
-                chrome.draw_toolbar(&mut pen, spec, moved, clock);
-            });
-        }
-    }
 }
 
 /// `GrayButton`: a 10-radius masked box (corner exponent 2.5, a faint

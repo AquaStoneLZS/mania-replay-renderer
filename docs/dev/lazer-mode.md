@@ -51,7 +51,7 @@
 
 ## 5. 游玩画面
 
-- **回放视角 = 玩家游玩**：不画回放覆盖层（顶部滚动消息、回放设置齿轮）；HUD 显隐、mod 图标显示、游玩内排行榜的收起，都按「没加载回放的 Player」处理。结算页在回放按钮旁多画一个重试按钮；stable 模式的结算页右上角同样画。
+- **回放视角 = 玩家游玩**：不画回放覆盖层（顶部滚动消息、回放设置齿轮）；HUD 显隐、mod 图标显示、游玩内排行榜的收起，都按「没加载回放的 Player」处理。旧版结算页在回放按钮旁多画一个重试按钮，stable 模式的结算页右上角同样画。新版结算页按回放布局保留观看回放按钮，隐藏重试。
 - **卷速**：可见时长 = 11485 ÷ 卷速 × 倍率 × (768 − 判定线位置) ÷ (768 − 124.8)，钳在 1–11485（lazer `DrawableManiaRuleset.updateTimeRange`，移植在 `lazer_play/timing.rs`）。卷速设置范围 1–40、精度 0.1，前端的流速滑块同精度。
 - **SV 滚动**用 lazer 的 Sequential 算法，以最常见的拍长为基准。
 - **随机数**：lazer 用无种子随机的地方（打击光角度、判定环飞散方向等），改为按判定的（时间, 列）播种、按时间闭式计算。分布相同，而且任意跳帧结果一致（`lazer_play/judgement.rs`）。
@@ -87,11 +87,25 @@
 - **carousel** 读 realm 谱面库，分组与排序按本机 lazer 的设置。「按难度排序」时不按谱面集合并（lazer `ShouldGroupBeatmapsTogether`），每个难度一块独立面板；分组排序时只有选中项所在的组展开。
 - **面板上的星数**随当前 mod 重算（150 ms 去抖，lazer `SongSelect.DIFFICULTY_CALCULATION_DEBOUNCE`）；排序仍用库里存的无 mod 星数。
 - **试听**从谱面预览点起播、按当前倍率播放；确认时播确认音。
-- **顶部工具栏**按离线访客绘制；设置的「片头玩家资料」可以覆盖访客的姓名与头像。
-- **结算页**保留旧版 `SoloResultsScreen`，回放成绩在该谱的本地成绩列表里只出现一次。基准版本已有 `RankingV2`，回放流程仍使用旧版。依据为 lazer 源码 `osu.Game/Screens/Play/ReplayPlayer.cs` 和 `osu.Game/Screens/RankingV2/SoloResultsScreenV2.cs`。
-- **新版结算页**在 `2026.1223.1-lazer` 中由 `UseResultsV2` 控制，默认关闭，见该版本的 lazer 源码 `osu.Game/Screens/Play/ReplayPlayer.cs` 和 `osu.Game/Configuration/OsuConfigManager.cs`。渲染器不跟随这个开关，预览与导出均不支持新版结算页。
-- **结算背景**沿用游玩结束时的压暗与休息提亮状态，再叠加结算页自己的模糊 10（lazer `ResultsScreen.BACKGROUND_BLUR`）与整屏灰到一半。从最后一个判定完成起不再画空轨道的整列底色，让提亮后的谱面背景透出来——这是对 lazer 原版画法的局部调整。
-- **结算段**的音乐不压低，也不混 stable 的皮肤掌声。
+- **玩家显示名**取自「片头玩家资料」的名字，留空时用当前回放的玩家名。顶部工具栏、游玩排行榜的本人行和新旧结算页共用这个名字。工具栏头像单独设置，上传或清除头像不影响名字。其他玩家的名字保持原样。本地成绩匹配与去重仍使用原始回放信息，排名和判定不受影响。
+
+### 7.1 结算页
+
+lazer 模式的基准仍为 `2026.1117.0-lazer`。新版结算单独对照 `2026.1223.1-lazer` 的 **lazer 源码** `osu.Game/Screens/Play/ReplayPlayer.cs`、`osu.Game/Configuration/OsuConfigManager.cs` 和 `osu.Game/Screens/RankingV2/SoloResultsScreenV2.cs`。建立场景时读取本机 `game.ini` 的 `UseResultsV2`，默认关闭。GPU 预览与导出共用同一份[结算布局和成绩](../../src-tauri/src/lazer_play/select/results/mod.rs)。这个开关不改变计分规则，和 Score V2 判定相互独立。
+
+| 条件 | 结算首屏 |
+|---|---|
+| 开关关闭、缺失或没有有效值 | 旧版 `SoloResultsScreen`，本谱的本地成绩列表中只显示一次当前回放的成绩 |
+| 开关开启，全局皮肤栈任一层含自定义 `Results.json` | 记录警告，回退到旧版结算页 |
+| 开关开启，使用 Argon、Argon Pro 或 Triangles 的默认布局 | 共享新版布局，左侧显示谱面、玩家、总分、判定统计和模组，右侧显示分段评级环与 Classic 评级图 |
+| 开关开启，使用 Classic、Retro 或其他 Legacy 皮肤的默认布局 | 新版 Legacy 首屏，成绩面板、数字和评级图按皮肤栈取材，血量曲线取自回放 |
+
+[布局选择](../../src-tauri/src/lazer/skin/chain.rs)跳过谱面皮肤，按全局皮肤栈顶层选取默认布局。游玩 HUD 的 `MainHUDComponents.json` 不影响这个选择。新版只绘制默认首屏及其入场动画，底栏按钮只作展示，不进入排名、更多统计或目录等扩展页。新版不为结算列表额外查询其他本地成绩。布局依据为上述新版的 **lazer 源码** `osu.Game/Skinning/{ArgonSkin,TrianglesSkin,LegacySkin,SkinnableContainer}.cs`。
+
+- **资源回退**。本机缺少评级图时用文字显示评级。Legacy 的装饰图缺失时省略。[血量曲线](../../src-tauri/src/lazer/select/results.rs)从 `.osr` 的血量记录按 2 的幂次间隔抽取，最多保留 101 个点。没有有效记录时不画曲线，保留皮肤提供的图框。依据为上述新版的 **lazer 源码** `osu.Game/Screens/RankingV2/Legacy/LegacyRankingHealthGraph.cs`。
+- **游玩界面淡出**。新旧结算页共用 250 毫秒的淡出动画。直接跳入结算时，若提前查询成绩使 HUD 事件记录不全，[会话](../../src-tauri/src/session.rs)会先补全 HUD 历史。淡出期间动画继续播放，判定停在结算起点。
+- **背景**沿用游玩结束时的暗化、休息提亮和本机模糊设置。只有旧版额外叠加模糊 10（`ResultsScreen.BACKGROUND_BLUR`）并把亮度降到一半。最后一次判定后隐藏空轨道的整列底色，让谱面背景透出。
+- **音效**按布局从本机加载，缺失的样本跳过。音乐保持原音量。以推送结算页为零点，Argon 和 Triangles 在 240 毫秒开始滚分，290 毫秒开始填环，2740 毫秒显示评级，3285 毫秒播放掌声。Legacy 在启动入场动画时播放掌声。依据为上述新版的 **lazer 源码** `osu.Game/Skinning/IAnimatableSkinnable.cs`、`osu.Game/Screens/RankingV2/Argon/{ArgonTotalScorePanel,ArgonScoreRankDisplay,GradedCirclesV2}.cs`、`osu.Game/Screens/RankingV2/Legacy/LegacyRankingGrade.cs` 和 `osu.Game/Screens/RankingV2/SkinnableApplauseSample.cs`。
 
 ## 8. 与 stable 模式的差异（速查）
 
@@ -101,7 +115,7 @@
 | 背景暗化 | 默认全暗，可单独调整 | 默认跟随本机 lazer，可单独调整并恢复跟随 |
 | 游玩 HUD、判定条、进度条 | 前端的「判定条」「进度条」设置 | lazer 的布局 json 与本机设置 |
 | 片头 | stable 选曲页，固定 4200 谱面毫秒 | 新版选曲 + PlayerLoader（`intro_ms`） |
-| 结算段 | 6500 谱面毫秒，皮肤掌声 | 6500 真实毫秒，无掌声，时刻表音效 |
+| 结算段 | 6500 谱面毫秒，皮肤掌声 | 6500 真实毫秒，按结算布局和评级安排界面音效与掌声 |
 | NC / DC | 按 osu 官方 wiki 实现（NC 升调加鼓点） | 按回放成绩 JSON 的倍率与变调设置 |
 
 ---
