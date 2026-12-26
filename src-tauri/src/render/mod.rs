@@ -1413,9 +1413,39 @@ fn tint_gray_texture(t: &mut Texture) {
     t.fallback = gray_rgba(t.fallback);
 }
 
+/// Cull before a miss can clone and tint the entire image. Leave a pixel
+/// of margin at the raster edges and keep the fallback block's clamping.
+fn skip_cap(pm: &Pixmap, tex: &Texture, x: f32, bottom: f32, w: f32, flipped: bool) -> bool {
+    let Some(src) = tex.pixmap.as_ref() else {
+        return false;
+    };
+    if !tex.paints_anything() || x > pm.width() as f32 + 1.0 {
+        return true;
+    }
+    let (sw, sh) = (src.width() as f32, src.height() as f32);
+    if x < 0.0 && x + w / sw * sw < -1.0 {
+        return true;
+    }
+    if (0.0..=pm.height() as f32).contains(&bottom) {
+        return false;
+    }
+    // Match both transforms' operation order even for very tall sprites.
+    let span = (w * sh / sw) / sh * sh;
+    let (top, end) = if flipped {
+        (bottom - span, bottom)
+    } else {
+        let top = bottom - w * (sh / sw);
+        (top, top + span)
+    };
+    end < -1.0 || top > pm.height() as f32 + 1.0
+}
+
 /// cap 绘制 + 可选 miss 灰化（按需克隆贴图——屏幕内 miss 数有限，克隆
 /// 成本可忽略；tiny-skia draw_pixmap 无 tint，预乘空间 RGB×k 即颜色乘）。
 fn draw_note_cap_maybe_gray(pm: &mut Pixmap, tex: &Texture, x: f32, bottom_y: f32, w: f32, gray: bool) {
+    if skip_cap(pm, tex, x, bottom_y, w, false) {
+        return;
+    }
     if !gray {
         draw_note_cap(pm, tex, x, bottom_y, w);
         return;
@@ -1426,6 +1456,9 @@ fn draw_note_cap_maybe_gray(pm: &mut Pixmap, tex: &Texture, x: f32, bottom_y: f3
 }
 
 fn draw_note_cap_vflip_maybe_gray(pm: &mut Pixmap, tex: &Texture, x: f32, bottom_y: f32, w: f32, gray: bool) {
+    if skip_cap(pm, tex, x, bottom_y, w, true) {
+        return;
+    }
     if !gray {
         draw_note_cap_vflip(pm, tex, x, bottom_y, w);
         return;
@@ -1619,12 +1652,15 @@ fn draw_hold_body(
     {
         *scratch = Pixmap::new(want_w, want_h);
     }
-    let Some(mut sub) = scratch.take() else {
+    let Some(sub) = scratch.as_mut() else {
         return;
     };
-    sub.data_mut().fill(0);
+    // The blit and optional tint only read this hold's rows. A later
+    // taller hold will clear its own rows before compositing into them.
+    let n = want_h as usize * sub.width() as usize * 4;
+    sub.data_mut()[..n].fill(0);
     match style {
-        0 => draw_texture_scaled(&mut sub, t, 0.0, 0.0, w, scratch_h),
+        0 => draw_texture_scaled(sub, t, 0.0, 0.0, w, scratch_h),
         1 => {
             // Tile 0's top at the (unclipped) tail end; step back up first
             // so the cap-overlap sliver above the anchor stays tiled.
@@ -1632,8 +1668,14 @@ fn draw_hold_body(
             while y > 0.0 {
                 y -= tile_h;
             }
+            // Keep the exact sequence of floating-point additions for
+            // phase, but avoid rasterising tiles fully above the scratch.
+            let span = tile_h / src.height() as f32 * src.height() as f32;
+            while y + span < -1.0 {
+                y += tile_h;
+            }
             while y < scratch_h {
-                draw_texture_scaled(&mut sub, t, 0.0, y, w, tile_h);
+                draw_texture_scaled(sub, t, 0.0, y, w, tile_h);
                 y += tile_h;
             }
         }
@@ -1641,8 +1683,11 @@ fn draw_hold_body(
             // Last tile's bottom edge at the (unclipped) head end; tiles
             // past the scratch edge are clipped, keeping the anchor intact.
             let mut lower = phase_head - clip_top;
+            while lower - tile_h > want_h as f32 + 1.0 {
+                lower -= tile_h;
+            }
             while lower > 0.0 {
-                draw_texture_scaled(&mut sub, t, 0.0, lower - tile_h, w, tile_h);
+                draw_texture_scaled(sub, t, 0.0, lower - tile_h, w, tile_h);
                 lower -= tile_h;
             }
         }
@@ -1652,17 +1697,15 @@ fn draw_hold_body(
     // previous longer body grew it), and a troll tile (tile_h >> the pool)
     // paints the WHOLE pool while rastering — rows past scratch_h would
     // smear this body far below its head.
-    let visible_h = (scratch_h.ceil() as u32).min(sub.height());
     if gray {
         // miss 灰化：body 全体 DarkGray 乘（premultiplied RGB×k，α 不动）。
-        let n = (visible_h as usize) * sub.width() as usize * 4;
         for px in sub.data_mut()[..n].chunks_exact_mut(4) {
             px[0] = (px[0] as f32 * MISS_GRAY) as u8;
             px[1] = (px[1] as f32 * MISS_GRAY) as u8;
             px[2] = (px[2] as f32 * MISS_GRAY) as u8;
         }
     }
-    let Some(sub_ref) = tiny_skia::PixmapRef::from_bytes(sub.data(), sub.width(), visible_h)
+    let Some(sub_ref) = tiny_skia::PixmapRef::from_bytes(sub.data(), sub.width(), want_h)
     else {
         return;
     };
@@ -1674,7 +1717,6 @@ fn draw_hold_body(
         Transform::from_translate(x, clip_top),
         None,
     );
-    *scratch = Some(sub);
 }
 
 fn draw_texture_scaled(
@@ -1936,6 +1978,69 @@ mod tests {
             blend_light(&mut dst, &src, -0.5, -0.5, 1.5, 1.5, LightBlend::Additive, alpha);
             let expected = if alpha == 0.0 { [0, 42, 254, 255] } else { [red, 44, 255, 255] };
             assert_eq!(dst.data(), expected);
+        }
+    }
+
+    #[test]
+    fn culled_caps_match_unconditional_drawing_at_canvas_edges() {
+        let kind = ElementKind::NoteTail { column: 0 };
+        let mut tall = Pixmap::new(2, 4096).unwrap();
+        tall.fill(Color::from_rgba8(188, 90, 63, 200));
+        let tall = build_texture(&kind, "tail.png", Some(Arc::new(tall)));
+        let clear = build_texture(&kind, "blank.png", Some(Arc::new(Pixmap::new(1, 1).unwrap())));
+        let fallback = build_texture(&kind, "missing.png", None);
+        let canvas = Pixmap::new(12, 16).unwrap();
+        assert!(skip_cap(&canvas, &tall, 1.0, -3.0, 4.0, false));
+        assert!(skip_cap(&canvas, &clear, 1.0, 10.0, 4.0, true));
+        for tex in [&tall, &clear, &fallback] {
+            let mut gray = tex.clone();
+            tint_gray_texture(&mut gray);
+            for (x, bottom) in [
+                (2.5, -3.0), (2.5, 0.75), (-3.25, 12.0), (-6.5, 12.0),
+                (11.25, 18.0), (14.0, 18.0), (2.5, 8207.25), (2.5, 8211.0),
+            ] {
+                for flipped in [false, true] {
+                    let mut got = canvas.clone();
+                    let mut expected = canvas.clone();
+                    if flipped {
+                        draw_note_cap_vflip_maybe_gray(&mut got, tex, x, bottom, 4.0, true);
+                        draw_note_cap_vflip(&mut expected, &gray, x, bottom, 4.0);
+                    } else {
+                        draw_note_cap_maybe_gray(&mut got, tex, x, bottom, 4.0, true);
+                        draw_note_cap(&mut expected, &gray, x, bottom, 4.0);
+                    }
+                    assert_eq!(got.data(), expected.data(), "x={x}, y={bottom}, flip={flipped}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_hold_tiles_keep_phase_and_clear_reused_rows() {
+        let mut tile = Pixmap::new(4, 3).unwrap();
+        for (i, px) in tile.data_mut().chunks_exact_mut(4).enumerate() {
+            px.copy_from_slice(&[i as u8 * 10, 60, 20, 128]);
+        }
+        let tex = build_texture(&ElementKind::NoteBody { column: 0 }, "body.png", Some(Arc::new(tile)));
+        let mut pool = Pixmap::new(5, 64).unwrap();
+        pool.fill(Color::WHITE);
+        let mut pool = Some(pool);
+        // At width 5 a tile spans 3.75 pixels. Moving either anchor
+        // exactly 100 tiles away must preserve every visible sample.
+        for style in [0, 1, 2] {
+            for (height, gray) in [(5.25, true), (25.5, false), (8.75, false)] {
+                let mut got = Pixmap::new(9, 32).unwrap();
+                let mut expected = got.clone();
+                let bottom = 1.25 + height;
+                // Include the partial last row after rounding height up.
+                let head = bottom + 3.75;
+                draw_hold_body(&mut got, &tex, 1.25, 5.0, 1.25, bottom,
+                    -374.0, head + 375.0, style, &mut pool, gray);
+                draw_hold_body(&mut expected, &tex, 1.25, 5.0, 1.25, bottom,
+                    1.0, head, style, &mut None, gray);
+                assert!(expected.data().iter().any(|&v| v != 0));
+                assert_eq!(got.data(), expected.data(), "style={style}, height={height}");
+            }
         }
     }
 
