@@ -175,7 +175,7 @@ struct Texture {
     /// body's seam overlap; an "any opaque pixel" test is fooled by exactly
     /// that stray texel.
     opaque_ratio: f32,
-    /// Whether painting this texture can change any pixel (any alpha > 0),
+    /// Whether painting this texture can change any pixel in its blend mode,
     /// computed once at load alongside `opaque_ratio` — a per-call scan
     /// would walk the WHOLE bitmap on every draw call, a troll-sized body
     /// (128×40000) turning into megabytes of scanning per visible LN per
@@ -312,12 +312,19 @@ fn build_texture(kind: &ElementKind, name: &str, pixmap: Option<Arc<Pixmap>>) ->
             d.chunks_exact(4).filter(|px| px[3] > 10).count() as f32 / n as f32
         }
     });
-    // Same predicate as the old paints_anything(): ANY alpha > 0
-    // (not the >10 cutoff of opaque_ratio) — kept verbatim so the
-    // skip decision never flips on alpha 1..=10 pixels.
+    // For a multiplicative stage light, premultiplied white (RGB = A)
+    // stays white through bilinear sampling and fading, so its factor
+    // is 255 / 255. All other elements still count any nonzero alpha.
     let paints_any = pixmap
         .as_ref()
-        .map(|pm| pm.data().chunks_exact(4).any(|px| px[3] > 0))
+        .map(|pm| {
+            let (pixels, _) = pm.data().as_chunks::<4>();
+            if matches!(kind, ElementKind::StageLight) {
+                pixels.iter().any(|px| *px != [px[3]; 4])
+            } else {
+                pixels.iter().any(|px| px[3] > 0)
+            }
+        })
         .unwrap_or(true); // fallback colour block paints
     Texture { pixmap, fallback, is2x, opaque_ratio, paints_any }
 }
@@ -354,45 +361,55 @@ fn blend_light(
     let y0 = dst_y.max(0.0).floor() as i32;
     let x1 = (dst_x + dst_w).min(cw as f32).ceil() as i32;
     let y1 = (dst_y + dst_h).min(ch as f32).ceil() as i32;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
     let (sw, sh) = (src.width() as usize, src.height() as usize);
-    let s = src.data();
-    let d = pm.data_mut();
-    let sample = |xx: usize, yy: usize| {
-        let i = (yy * sw + xx) * 4;
-        [s[i] as f32, s[i + 1] as f32, s[i + 2] as f32, s[i + 3] as f32]
+    let (source, _) = src.data().as_chunks::<4>();
+    let (dest, _) = pm.data_mut().as_chunks_mut::<4>();
+    let axis = |px: usize, start: f32, span: f32, size: usize| {
+        let last = size as f32 - 1.0;
+        let pos = ((px as f32 + 0.5 - start) / span * size as f32 - 0.5).clamp(0.0, last);
+        let low = pos.floor();
+        (low as usize, (low + 1.0).min(last) as usize, pos - low)
     };
-    for py in y0..y1 {
-        let fy = ((py as f32 + 0.5 - dst_y) / dst_h * sh as f32 - 0.5).clamp(0.0, sh as f32 - 1.0);
-        let y_a = fy.floor() as usize;
-        let y_b = (fy.floor() + 1.0).min(sh as f32 - 1.0) as usize;
-        let ty = fy - fy.floor();
-        for px in x0..x1 {
-            let fx =
-                ((px as f32 + 0.5 - dst_x) / dst_w * sw as f32 - 0.5).clamp(0.0, sw as f32 - 1.0);
-            let x_a = fx.floor() as usize;
-            let x_b = (fx.floor() + 1.0).min(sw as f32 - 1.0) as usize;
-            let tx = fx - fx.floor();
-            let di = (py as usize * cw as usize + px as usize) * 4;
-            match mode {
-                LightBlend::Additive => {
-                    for ch in 0..3 {
-                        let top = sample(x_a, y_a)[ch] * (1.0 - tx) + sample(x_b, y_a)[ch] * tx;
-                        let bot = sample(x_a, y_b)[ch] * (1.0 - tx) + sample(x_b, y_b)[ch] * tx;
-                        let v = d[di + ch] as f32 + (top * (1.0 - ty) + bot * ty) * alpha;
-                        d[di + ch] = (v.round().min(255.0)) as u8;
-                    }
+    // Reuse horizontal samples across rows with bounded stack space.
+    let mut columns = [(0usize, 0usize, 0.0f32); 128];
+    for start in (x0 as usize..x1 as usize).step_by(columns.len()) {
+        let end = (start + columns.len()).min(x1 as usize);
+        let block = &mut columns[..end - start];
+        for (slot, px) in block.iter_mut().zip(start..end) {
+            *slot = axis(px, dst_x, dst_w, sw);
+        }
+        for py in y0 as usize..y1 as usize {
+            let (ya, yb, ty) = axis(py, dst_y, dst_h, sh);
+            let top = &source[ya * sw..(ya + 1) * sw];
+            let bottom = &source[yb * sw..(yb + 1) * sw];
+            let offset = py * cw as usize;
+            let row = &mut dest[offset + start..offset + end];
+            for (pixel, &(xa, xb, tx)) in row.iter_mut().zip(block.iter()) {
+                let (a, b, c, d) = (top[xa], top[xb], bottom[xa], bottom[xb]);
+                if a == [0; 4] && b == [0; 4] && c == [0; 4] && d == [0; 4] {
+                    continue;
                 }
-                LightBlend::Multiplicative => {
-                    for ch in 0..3 {
-                        let sa = sample(x_a, y_a)[3] * (1.0 - tx) + sample(x_b, y_a)[3] * tx;
-                        let sb = sample(x_a, y_b)[3] * (1.0 - tx) + sample(x_b, y_b)[3] * tx;
-                        let sa = (sa * (1.0 - ty) + sb * ty) * alpha;
-                        let ca = sample(x_a, y_a)[ch] * (1.0 - tx) + sample(x_b, y_a)[ch] * tx;
-                        let cb = sample(x_a, y_b)[ch] * (1.0 - tx) + sample(x_b, y_b)[ch] * tx;
-                        let c = (ca * (1.0 - ty) + cb * ty) * alpha;
-                        let f = c + (255.0 - sa);
-                        let v = d[di + ch] as f32 * f / 255.0;
-                        d[di + ch] = (v.round().min(255.0)) as u8;
+                let sample = |ch: usize| {
+                    let u = a[ch] as f32 * (1.0 - tx) + b[ch] as f32 * tx;
+                    let v = c[ch] as f32 * (1.0 - tx) + d[ch] as f32 * tx;
+                    (u * (1.0 - ty) + v * ty) * alpha
+                };
+                match mode {
+                    LightBlend::Additive => {
+                        for ch in 0..3 {
+                            let v = pixel[ch] as f32 + sample(ch);
+                            pixel[ch] = v.round().min(255.0) as u8;
+                        }
+                    }
+                    LightBlend::Multiplicative => {
+                        let inverse = 255.0 - sample(3);
+                        for ch in 0..3 {
+                            let v = pixel[ch] as f32 * (sample(ch) + inverse) / 255.0;
+                            pixel[ch] = v.round().min(255.0) as u8;
+                        }
                     }
                 }
             }
@@ -1459,9 +1476,7 @@ impl Texture {
     /// Whether painting this texture can change any pixel: an undecoded
     /// texture paints its opaque fallback block, but a decoded fully
     /// transparent one (投皮 tails) is a no-op — the whole draw call can be
-    /// skipped. Predicated once at load (`paints_any`, predicate verbatim:
-    /// any alpha > 0) — a per-call scan would walk the whole bitmap on
-    /// EVERY draw call.
+    /// skipped. Computed once at load to avoid a scan on every draw.
     fn paints_anything(&self) -> bool {
         self.paints_any
     }
@@ -1836,6 +1851,93 @@ impl NoteData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn white_stage_light_is_neutral_only_for_multiplication() {
+        let mut light = Pixmap::new(256, 1).unwrap();
+        for (a, texel) in light.data_mut().chunks_exact_mut(4).enumerate() {
+            texel.fill(a as u8); // Premultiplied white at every opacity.
+        }
+        let mut dst = Pixmap::new(257, 1).unwrap();
+        for (i, pixel) in dst.data_mut().chunks_exact_mut(4).enumerate() {
+            pixel.copy_from_slice(&[i as u8, !(i as u8), 119, 255]);
+        }
+        let original = dst.clone();
+        for alpha in [0.13, 0.5, 1.0] {
+            blend_light(&mut dst, &light, -0.25, 0.0, 257.5, 1.0, LightBlend::Multiplicative, alpha);
+            assert_eq!(dst.data(), original.data());
+        }
+
+        let mut pixels = Arc::new(light);
+        let paints = |kind, pixels: &Arc<Pixmap>| {
+            build_texture(&kind, "light.png", Some(Arc::clone(pixels))).paints_any
+        };
+        assert!(!paints(ElementKind::StageLight, &pixels));
+        assert!(paints(ElementKind::LightingN, &pixels));
+        assert!(paints(ElementKind::LightingL, &pixels));
+        Arc::make_mut(&mut pixels).data_mut()[255 * 4] = 254;
+        assert!(paints(ElementKind::StageLight, &pixels));
+    }
+
+    #[test]
+    fn light_blending_matches_scalar_bilinear_sampling() {
+        let mut src = Pixmap::new(3, 2).unwrap();
+        src.data_mut().copy_from_slice(&[
+            0, 0, 0, 0,  127, 16, 40, 128,  255, 0, 213, 255,
+            6, 5, 1, 6,  24, 31, 60, 64,  100, 180, 65, 216,
+        ]);
+        let base = [230, 117, 19, 255];
+        for mode in [LightBlend::Additive, LightBlend::Multiplicative] {
+            for (x, y, w, h, alpha) in [
+                (-3.75, 0.25, 527.5, 5.2, 0.73),
+                (1.25, -1.5, 513.75, 10.25, 1.0),
+                (-8.0, 1.0, 3.0, 4.0, 1.0),
+                (530.0, -1.0, 5.0, 3.0, 1.0),
+            ] {
+                let mut dst = Pixmap::new(521, 7).unwrap();
+                dst.data_mut().chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&base));
+                blend_light(&mut dst, &src, x, y, w, h, mode, alpha);
+                for (i, pixel) in dst.data().chunks_exact(4).enumerate() {
+                    let (px, py) = ((i % 521) as f32, (i / 521) as f32);
+                    let mut expected = base;
+                    if px + 1.0 > x && px < x + w && py + 1.0 > y && py < y + h {
+                        // Evaluate each channel directly at the destination pixel centre.
+                        let u = ((px + 0.5 - x) / w * 3.0 - 0.5).clamp(0.0, 2.0);
+                        let v = ((py + 0.5 - y) / h * 2.0 - 0.5).clamp(0.0, 1.0);
+                        let sample = |c: usize| {
+                            let row = |j: usize| {
+                                let at = |k: usize| src.data()[(j * 3 + k) * 4 + c] as f32;
+                                at(u.floor() as usize) * (1.0 - u.fract()) + at(u.ceil() as usize) * u.fract()
+                            };
+                            (row(0) * (1.0 - v) + row(1) * v) * alpha
+                        };
+                        for c in 0..3 {
+                            let d = base[c] as f32;
+                            let value = match mode {
+                                LightBlend::Additive => d + sample(c),
+                                LightBlend::Multiplicative => d * (sample(c) + (255.0 - sample(3))) / 255.0,
+                            };
+                            expected[c] = value.round().min(255.0) as u8;
+                        }
+                    }
+                    assert_eq!(pixel, expected, "{mode:?} at ({px}, {py}), origin ({x}, {y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn single_texel_light_rounds_half_up_and_saturates() {
+        let mut src = Pixmap::new(1, 1).unwrap();
+        src.data_mut().copy_from_slice(&[1, 3, 7, 7]);
+        for (alpha, red) in [(0.0, 0), (f32::from_bits(0.5f32.to_bits() - 1), 0), (0.5, 1)] {
+            let mut dst = Pixmap::new(1, 1).unwrap();
+            dst.data_mut().copy_from_slice(&[0, 42, 254, 255]);
+            blend_light(&mut dst, &src, -0.5, -0.5, 1.5, 1.5, LightBlend::Additive, alpha);
+            let expected = if alpha == 0.0 { [0, 42, 254, 255] } else { [red, 44, 255, 255] };
+            assert_eq!(dst.data(), expected);
+        }
+    }
 
     #[test]
     fn missed_cap_tint_leaves_shared_pixels_unchanged() {
