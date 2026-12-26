@@ -397,14 +397,26 @@ impl WasmPreview {
         obj.into()
     }
 
+    /// Borrow the last CPU canvas for synchronous display. Read a fresh
+    /// memory view after frame preparation, as WASM memory can grow.
     #[wasm_bindgen(js_name = framePtr)]
     pub fn frame_ptr(&self) -> *const u8 {
-        self.session.out.as_ptr()
+        self.session.cpu_frame().map_or(std::ptr::null(), |pm| pm.data().as_ptr())
     }
 
     #[wasm_bindgen(js_name = frameLen)]
     pub fn frame_len(&self) -> usize {
-        self.session.out.len()
+        self.session.cpu_frame().map_or(0, |pm| pm.data().len())
+    }
+
+    #[wasm_bindgen(js_name = frameWidth)]
+    pub fn frame_width(&self) -> u32 {
+        self.session.cpu_frame().map_or(0, |pm| pm.width())
+    }
+
+    #[wasm_bindgen(js_name = frameHeight)]
+    pub fn frame_height(&self) -> u32 {
+        self.session.cpu_frame().map_or(0, |pm| pm.height())
     }
 
     /// The gain of lazer's UI samples relative to the music.

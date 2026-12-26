@@ -544,19 +544,14 @@ fn main() -> ExitCode {
         hub: None,
         bg_brightness,
     };
-    // --bench N: render N frames stepping 16.6 ms and time the preview hot
-    // path (render_into = preview pipeline incl. transport copy; PNG
-    // encoding is NOT part of it). First 2 frames are warmup (static layer
-    // build, scratch pool growth) and excluded. Judgement sets stay frozen
-    // at now_ms — fine for timing, the per-frame draw cost is dominated by
-    // the visible-row walk which DOES advance with FrameParams.now_ms.
+    // Time the CPU preview path in 16.6 ms steps, drawing into the
+    // reusable canvas without PNG encoding. Warm up for two frames.
     if let Some(n) = bench_frames {
         // Mirror the preview pipeline per frame: re-judge (state sets are
         // rebuilt every frame there), then render_into. Timed separately
         // so collect-vs-render is visible.
         let hit_units = renderer.hit_position();
         let horizon = renderer.horizon_units();
-        let mut out = Vec::with_capacity(12 + (width * height * 4) as usize);
         let mut collect_ms = 0.0f64;
         let mut render_ms = 0.0f64;
         let mut times: Vec<f64> = Vec::with_capacity(n as usize);
@@ -606,7 +601,6 @@ fn main() -> ExitCode {
                 &dropped,
                 &missed,
                 &frame_params,
-                &mut out,
             );
             let t2 = std::time::Instant::now();
             let dt = (t2 - t0).as_secs_f64() * 1000.0;

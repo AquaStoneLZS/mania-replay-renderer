@@ -10,6 +10,12 @@
 - **CPU 渲染器**（`render/`）：tiny-skia 的单帧渲染器，输入是加载好的皮肤、谱面数据和这一帧的状态（时间、卷速、按下的键、判定器给出的命中与按住集合）。它是预览的兜底，也是 GPU 管线的对照参照。
 - 选曲和结算两个场景只有 GPU 绘制；CPU 管线停在游玩画面并提示一次（[frontend.md](frontend.md) §12）。
 
+### CPU 预览如何读帧
+
+[StageRenderer::render_into](../../src-tauri/src/render/mod.rs) 每帧先把缓存的静态底图复制到复用的画布，再叠画动态内容。画布由渲染器持有，整帧不透明。[WASM 接口](../../src-tauri/src/wasm.rs) 直接提供画布的 RGBA8 像素，无帧头，也无需把画面另存到输出缓冲。
+
+每次 `framePrepare` 完成后，[前端](../../src/js/core/cpu-frame.js) 先取 `framePtr()`、`frameLen()`、`frameWidth()` 和 `frameHeight()`，最后再读 `memory.buffer`。检查地址范围和字节数（宽 × 高 × 4）后，用这块内存创建像素视图并同步调用 `putImageData`。WASM 内存增长会使旧视图失效，下一帧也会改写画布，因此不能跨帧或跨会话保留视图。
+
 ## 2. 坐标与舞台
 
 - osu! 的游玩区是一个 640 × 480 的坐标空间，`skin.ini` 里的值都住在这里；画的时候按 `画布高 ÷ 480` 放大。

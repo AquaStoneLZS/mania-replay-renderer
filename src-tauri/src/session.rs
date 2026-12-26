@@ -219,10 +219,6 @@ pub struct RenderSession {
     sets_reheld: std::collections::HashSet<(usize, usize)>,
     sets_dropped: std::collections::HashSet<(usize, usize)>,
     sets_missed: std::collections::HashSet<(usize, usize)>,
-    /// Resident transport buffer (header + RGBA8), reused across frames —
-    /// JS reads it through framePtr/frameLen as a direct memory view.
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) out: Vec<u8>,
     /// GPU path (decision D11): the skin's texture table for the draw-list
     /// builder (metadata + upload bytes).
     gpu_skin: crate::gpu::GpuSkin,
@@ -507,8 +503,6 @@ impl RenderSession {
             sets_dropped: std::collections::HashSet::new(),
             sets_missed: std::collections::HashSet::new(),
             last_now_rel: f32::MIN,
-            #[cfg(target_arch = "wasm32")]
-            out: Vec::new(),
             gpu_skin,
             gpu_draw_list: Vec::new(),
             select_overlay: Vec::new(),
@@ -657,8 +651,6 @@ impl RenderSession {
             sets_dropped: std::collections::HashSet::new(),
             sets_missed: std::collections::HashSet::new(),
             last_now_rel: f32::MIN,
-            #[cfg(target_arch = "wasm32")]
-            out: Vec::new(),
             gpu_skin,
             gpu_draw_list: Vec::new(),
             select_overlay: Vec::new(),
@@ -1113,8 +1105,7 @@ impl RenderSession {
         FrameParams {
             now_ms,
             scroll_px_per_ms,
-            // 预览渲染分辨率（1080p）：与 gpu/mod.rs VIEWPORT、index.html
-            // canvas 属性三处同步；WRFO 帧头 w/h 消费方全部动态适配。
+            // Keep the preview size in sync with the GPU viewport and HTML canvas.
             canvas_w: 1920,
             canvas_h: 1080,
             stage_centered: !self.stage_follow_skin,
@@ -1146,11 +1137,8 @@ impl RenderSession {
         }
     }
 
-    /// Render one frame into the resident output buffer. JS then reads it
-    /// via `framePtr`/`frameLen` as a direct view into wasm memory — no
-    /// Vec↔JS copy, no glue `.slice()`. No allocations after warmup, so
-    /// the buffer stays stable between `framePrepare` and the JS read.
-    #[cfg(target_arch = "wasm32")]
+    /// Render the CPU frame into the canvas owned by the stage renderer.
+    #[cfg(any(target_arch = "wasm32", test))]
     pub fn frame_prepare(&mut self, now_ms: f32) {
         // CPU 管线：场景缺席（hub 同款纪律）——钳进游玩段冻结，
         // 前端会挂"场景仅 GPU 管线"提示。
@@ -1163,7 +1151,6 @@ impl RenderSession {
             sets_reheld,
             sets_dropped,
             sets_missed,
-            out,
             ..
         } = self;
         renderer.render_into(
@@ -1174,8 +1161,12 @@ impl RenderSession {
             sets_dropped,
             sets_missed,
             &params,
-            out,
         );
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn cpu_frame(&self) -> Option<&tiny_skia::Pixmap> {
+        self.renderer.cpu_frame()
     }
 
     /// Per-frame COLLECT half of the GPU pipeline — judgement
@@ -1748,7 +1739,14 @@ impl RenderSession {
         match (self.render_mode, frame) {
             // Until its scene arrives the lazer stage is a blank frame (not
             // a flash of the stable stage).
-            (RenderMode::Lazer, SceneFrame::Play(ms)) => self.render_lazer_play_frame(ms, true),
+            (RenderMode::Lazer, SceneFrame::Play(ms)) => {
+                // CPU frames can consume judgements without recording the corresponding
+                // HUD events. Rebuild once on return to play, outside the results fade.
+                if self.lazer.hud_events.len() < self.hub_consumed {
+                    self.last_now_rel = f32::INFINITY;
+                }
+                self.render_lazer_play_frame(ms, true);
+            }
             (RenderMode::Lazer, SceneFrame::Select(ms)) if self.has_lazer_select() => {
                 self.render_lazer_select_frame(ms)
             }
@@ -2585,6 +2583,82 @@ fn stable_scroll_setting(chosen: Option<f64>, from_replay: f32) -> f32 {
     chosen.map_or(from_replay, |value| value.round() as f32)
 }
 
+
+#[cfg(test)]
+fn replay_session() -> RenderSession {
+    let replay = include_bytes!(
+        "../tests/fixtures/Lylcaruis - Cardboard Box - He He He [SPEEEDDD!!!] (2023-09-29) OsuMania.osr"
+    );
+    let chart = include_str!("../tests/fixtures/Cardboard Box - He He He (DannyPX) [SPEEEDDD!!!].osu");
+    RenderSession::from_replay(replay, chart, HashMap::new(), "").unwrap()
+}
+
+#[test]
+fn cpu_preview_reuses_canvas_and_matches_fresh_frames() {
+    let mut preview = replay_session();
+    let mut reference = replay_session();
+    assert!(preview.cpu_frame().is_none());
+    let mut storage = None;
+    for now in [15_000.0, 15_125.0, 12_000.0] {
+        preview.frame_prepare(now);
+        let actual = preview.cpu_frame().unwrap();
+        let params = reference.advance(now);
+        let expected = reference.renderer.render(
+            &reference.notes,
+            &reference.sets_hidden,
+            &reference.sets_held,
+            &reference.sets_reheld,
+            &reference.sets_dropped,
+            &reference.sets_missed,
+            &params,
+        );
+        assert_eq!((actual.width(), actual.height()), (params.canvas_w, params.canvas_h));
+        assert!(actual.data() == expected.data(), "CPU pixel mismatch at {now} ms");
+        let ptr = actual.data().as_ptr();
+        assert_eq!(ptr, *storage.get_or_insert(ptr));
+    }
+}
+
+#[test]
+fn lazer_play_restores_hud_history_after_cpu_frames() {
+    use crate::lazer_play::{SceneSpec, spec::StageSpec};
+
+    let session = |mode| {
+        let mut s = replay_session();
+        s.set_score_mode(mode).unwrap();
+        s.set_render_mode(RenderMode::Lazer);
+        s.set_lazer_scene(SceneSpec::new(StageSpec::unskinned(4), Default::default())).unwrap();
+        s
+    };
+    for mode in ["v1", "v2", "lazer"] {
+        let mut gpu = session(mode);
+        let mut switched = session(mode);
+        switched.prepare_gpu(SceneFrame::Play(15_000.0));
+        assert!(switched.hub_consumed > 0);
+        let storage = switched.processor.as_ref().unwrap().events.as_ptr();
+        switched.frame_prepare(15_000.0);
+        switched.prepare_gpu(SceneFrame::Play(15_000.0));
+        assert_eq!(switched.processor.as_ref().unwrap().events.as_ptr(), storage);
+
+        // Resume at the CPU time, then after a CPU rewind and a forward step.
+        for (cpu, resume) in [(45_000.0, 45_000.0), (20_000.0, 25_000.0)] {
+            switched.frame_prepare(cpu);
+            assert!(switched.lazer.hud_events.len() < switched.hub_consumed);
+            gpu.prepare_gpu(SceneFrame::Play(resume));
+            switched.prepare_gpu(SceneFrame::Play(resume));
+            assert_eq!(switched.lazer.hud_events.len(), gpu.lazer.hud_events.len(), "{mode}");
+            for (actual, expected) in switched.lazer.hud_events.iter().zip(&gpu.lazer.hud_events) {
+                assert_eq!(actual.time, expected.time);
+                assert_eq!(actual.values, expected.values);
+                assert_eq!(actual.accuracy_bounds, expected.accuracy_bounds);
+                assert_eq!(actual.pp, expected.pp);
+                assert_eq!(format!("{:?}", actual.judgement), format!("{:?}", expected.judgement));
+            }
+            assert_eq!(switched.render_state(), gpu.render_state());
+            assert_eq!(switched.lazer.quads, gpu.lazer.quads);
+        }
+    }
+}
 
 #[test]
 fn v2_rewinds_reuse_storage_and_match_forward_playback() {

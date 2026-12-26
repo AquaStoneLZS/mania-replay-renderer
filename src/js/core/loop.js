@@ -1,4 +1,4 @@
-// Core loop: wasm host + frame rendering (WRFO direct read) + the
+// Core loop: wasm host + frame rendering + the
 // audio-visual servo clock + CPU/GPU pipeline + transport (play / pause /
 // seek / scrub).
 //
@@ -9,6 +9,7 @@ import store, { playbackOffsets } from './store.js';
 import { convertFileSrc, errorMessage, invoke, unwrap } from './ipc.js';
 import { sessionRebuildActive, waitSessionIdle } from './session-gate.js';
 import { createSoundCache } from './sound-cache.js';
+import { drawCpuFrame } from './cpu-frame.js';
 import { PreviewPerf, perfLines } from './preview-perf.js';
 import {
   SELECT_MS, SELECT_EXIT_MS, RESULTS_MS, APPLAUSE_AT_MS, sceneOf, clampToTimeline, playedMs, chartAtPlayed, setSelectMs,
@@ -446,29 +447,12 @@ const eng = {
 
 // --- frame rendering ---------------------------------------------------------
 
-// Draw a transport frame (header magic/w/h + RGBA8) given a direct view
-// into wasm memory — zero copying on the way here.
-function drawRawFrame(view) {
-  const dv = new DataView(view.buffer, view.byteOffset, view.byteLength);
-  const magic = dv.getUint32(0, true);
-  if (magic === 0xFFFFFFFF) {
-    // Defensive: the error-string branch (Rust render_into only writes the
-    // WRFO magic 0x4F524657 today).
-    throw new Error(new TextDecoder().decode(new Uint8Array(view.buffer, view.byteOffset + 4)));
-  }
-  const w = dv.getUint32(4, true);
-  const h = dv.getUint32(8, true);
-  if (cpuCanvas.width !== w || cpuCanvas.height !== h) {
-    cpuCanvas.width = w;
-    cpuCanvas.height = h;
-  }
-  const c2d = eng.cpuCtx || (eng.cpuCtx = cpuCanvas.getContext('2d'));
-  const image = new ImageData(
-    new Uint8ClampedArray(view.buffer, view.byteOffset + 12, w * h * 4),
-    w,
-    h,
-  );
-  c2d.putImageData(image, 0, 0);
+function renderCpu(ms) {
+  preview.framePrepare(ms);
+  const prepared = performance.now();
+  eng.cpuCtx ??= cpuCanvas.getContext('2d');
+  drawCpuFrame(eng.cpuCtx, preview, wasmMemory);
+  return prepared;
 }
 
 function renderNow(ms, playbackFrame = false) {
@@ -514,11 +498,7 @@ function renderNow(ms, playbackFrame = false) {
         eng.sceneHintShown = true;
         store.setStatus(window.I18N.t('pipeline.sceneGpuOnly'));
       }
-      preview.framePrepare(ms);
-      t1 = performance.now();
-      drawRawFrame(
-        new Uint8Array(wasmMemory.buffer, preview.framePtr(), preview.frameLen()),
-      );
+      t1 = renderCpu(ms);
     }
     if (playbackFrame) perfSample(t0, t1, performance.now());
     eng.lastRenderedMs = ms;
@@ -564,11 +544,7 @@ function renderNow(ms, playbackFrame = false) {
     if (playbackFrame) perfSample(t0, t1, performance.now());
   } else {
     const t0 = performance.now();
-    preview.framePrepare(renderAt);
-    const t1 = performance.now();
-    drawRawFrame(
-      new Uint8Array(wasmMemory.buffer, preview.framePtr(), preview.frameLen()),
-    );
+    const t1 = renderCpu(renderAt);
     if (playbackFrame) perfSample(t0, t1, performance.now());
   }
   eng.lastRequestedContentMs = s.playing ? renderAt : null;

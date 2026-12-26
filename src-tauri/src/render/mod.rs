@@ -206,8 +206,7 @@ pub struct StageRenderer {
     /// over the same kind's static texture; the frame INDEX is picked by
     /// the shared `skin::anim` module so CPU and GPU never drift.
     anims: std::collections::HashMap<ElementKind, ElementAnim>,
-    /// Resident frame buffer for [`render_into`] — avoids a 3.7MB
-    /// allocation + clear per preview frame (the hot path).
+    /// Reused CPU canvas. The preview reads its RGBA pixels directly.
     frame: Option<Pixmap>,
     /// Cached static stage layer (background/columns/lines/sides/hint):
     /// rebuilt only when its KEY changes and blitted per frame.
@@ -566,15 +565,8 @@ impl StageRenderer {
         pm
     }
 
-    /// Hot path: render into the resident frame buffer and write the
-    /// transport format (12-byte header magic/w/h + opaque RGBA8) into
-    /// `out`. Reuses both buffers across frames; `out` is fully rewritten
-    /// each call. The frame is FULLY opaque (opaque base fill, everything
-    /// composited over it) and source-over onto an opaque destination
-    /// keeps a=255 exactly — premultiplied therefore equals straight, so
-    /// the per-frame unpremultiply scan (3.7MB) is a provable no-op
-    /// and is skipped. Re-wire it only if semi-transparent frames ever
-    /// appear.
+    /// Draw into the resident canvas. Compositing over an opaque base keeps
+    /// alpha at 255, so the premultiplied pixels are already straight RGBA.
     pub fn render_into(
         &mut self,
         notes: &NoteData,
@@ -584,7 +576,6 @@ impl StageRenderer {
         dropped: &HashSet<(usize, usize)>,
         missed: &HashSet<(usize, usize)>,
         p: &FrameParams,
-        out: &mut Vec<u8>,
     ) {
         let mut pm = self.frame.take().unwrap_or_else(|| {
             Pixmap::new(p.canvas_w, p.canvas_h)
@@ -594,13 +585,11 @@ impl StageRenderer {
         debug_assert_eq!(pm.height(), p.canvas_h);
         self.draw(&mut pm, notes, hidden, held, reheld, dropped, missed, p);
         self.frame = Some(pm);
-        let pm = self.frame.as_ref().unwrap();
-        out.clear();
-        out.reserve(12 + pm.data().len());
-        out.extend_from_slice(&0x4F524657u32.to_le_bytes());
-        out.extend_from_slice(&pm.width().to_le_bytes());
-        out.extend_from_slice(&pm.height().to_le_bytes());
-        out.extend_from_slice(pm.data());
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn cpu_frame(&self) -> Option<&Pixmap> {
+        self.frame.as_ref()
     }
 
     /// The never-varying stage furniture, rastered once into its own layer:
@@ -1350,8 +1339,7 @@ impl StageRenderer {
 /// equals straight. Re-wire into [`StageRenderer::render_into`] only if
 /// semi-transparent frames ever appear.
 #[allow(dead_code)]
-fn unpremultiply_into(buf: &mut [u8]) {
-    let pixels = &mut buf[12..];
+fn unpremultiply_into(pixels: &mut [u8]) {
     let mut it = pixels.chunks_exact_mut(16);
     for group in it.by_ref() {
         let ok = group.chunks_exact(4).all(|px| px[3] == 255 || px[3] == 0);
