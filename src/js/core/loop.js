@@ -461,11 +461,32 @@ function cancelCpuFrame() {
   cpuLights.cancel();
 }
 
-function presentCpu() {
+function presentCpu(ms, contentMs, started, playbackFrame) {
   const prepared = performance.now();
   eng.cpuCtx ??= cpuCanvas.getContext('2d');
   drawCpuFrame(eng.cpuCtx, preview, wasmMemory);
-  return prepared;
+  if (playbackFrame) perfSample(started, prepared, performance.now());
+  eng.lastRequestedContentMs = contentMs;
+  eng.lastRenderedMs = ms;
+}
+
+function renderCpuPlay(ms, renderAt, s, playbackFrame) {
+  const started = performance.now();
+  let pending;
+  if (playbackFrame && s.playing && !s.scrubbing && !sessionRebuildActive()) {
+    pending = cpuLights.prepare(preview, wasmMemory, renderAt);
+  } else {
+    preview.framePrepare(renderAt);
+  }
+  if (!pending) return presentCpu(ms, s.playing ? renderAt : null, started, playbackFrame);
+
+  // A seek or session swap can invalidate a finished frame before presentation.
+  pendingCpuFrame = pending;
+  return pending.then(valid => {
+    if (!valid || pendingCpuFrame !== pending) return;
+    pendingCpuFrame = null;
+    presentCpu(ms, renderAt, started, playbackFrame);
+  });
 }
 
 function renderNow(ms, playbackFrame = false) {
@@ -513,7 +534,7 @@ function renderNow(ms, playbackFrame = false) {
         store.setStatus(window.I18N.t('pipeline.sceneGpuOnly'));
       }
       preview.framePrepare(ms);
-      t1 = presentCpu();
+      return presentCpu(ms, null, t0, playbackFrame);
     }
     if (playbackFrame) perfSample(t0, t1, performance.now());
     eng.lastRenderedMs = ms;
@@ -558,25 +579,7 @@ function renderNow(ms, playbackFrame = false) {
     }
     if (playbackFrame) perfSample(t0, t1, performance.now());
   } else {
-    const t0 = performance.now();
-    if (playbackFrame && s.playing && !s.scrubbing && !sessionRebuildActive()) {
-      const pending = cpuLights.prepare(preview, wasmMemory, renderAt);
-      if (pending) {
-        pendingCpuFrame = pending;
-        return pending.then(valid => {
-          if (!valid || pendingCpuFrame !== pending) return;
-          pendingCpuFrame = null;
-          const t1 = presentCpu();
-          perfSample(t0, t1, performance.now());
-          eng.lastRequestedContentMs = renderAt;
-          eng.lastRenderedMs = ms;
-        });
-      }
-    } else {
-      preview.framePrepare(renderAt);
-    }
-    const t1 = presentCpu();
-    if (playbackFrame) perfSample(t0, t1, performance.now());
+    return renderCpuPlay(ms, renderAt, s, playbackFrame);
   }
   eng.lastRequestedContentMs = s.playing ? renderAt : null;
   eng.lastRenderedMs = ms;

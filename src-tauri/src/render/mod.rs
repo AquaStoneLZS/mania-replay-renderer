@@ -345,8 +345,14 @@ fn blend_light(
 ) {
     let tile = [0, 0, pm.width() as usize, pm.height() as usize];
     light::blend(
-        pm.data_mut(), tile, src.data(), [src.width() as usize, src.height() as usize],
-        0, [dst_x, dst_y, dst_w, dst_h], mode, alpha,
+        pm.data_mut(),
+        tile,
+        src.data(),
+        [src.width() as usize, src.height() as usize],
+        0,
+        [dst_x, dst_y, dst_w, dst_h],
+        mode,
+        alpha,
     );
 }
 
@@ -551,14 +557,23 @@ impl StageRenderer {
         split: bool,
     ) {
         let mut pm = self.frame.take().unwrap_or_else(|| {
-            Pixmap::new(p.canvas_w, p.canvas_h)
-                .expect("frame buffer allocation")
+            Pixmap::new(p.canvas_w, p.canvas_h).expect("frame buffer allocation")
         });
         debug_assert_eq!(pm.width(), p.canvas_w);
         debug_assert_eq!(pm.height(), p.canvas_h);
         let mut lights = std::mem::take(&mut self.pending_lights);
         lights.clear();
-        self.draw(&mut pm, notes, hidden, held, reheld, dropped, missed, p, split.then_some(&mut lights));
+        self.draw(
+            &mut pm,
+            notes,
+            hidden,
+            held,
+            reheld,
+            dropped,
+            missed,
+            p,
+            split.then_some(&mut lights),
+        );
         self.pending_lights = lights;
         self.frame = Some(pm);
     }
@@ -574,24 +589,36 @@ impl StageRenderer {
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn light_commands(&self, band: Option<(usize, usize)>) -> Vec<f64> {
         let tile = if let Some((start, end)) = band {
-            let Some(pm) = &self.frame else { return Vec::new() };
+            let Some(pm) = &self.frame else {
+                return Vec::new();
+            };
             let end = end.min(pm.height() as usize);
-            if start >= end { return Vec::new(); }
+            if start >= end {
+                return Vec::new();
+            }
             Some([0, start, pm.width() as usize, end - start])
         } else {
             None
         };
-        let mut out = Vec::with_capacity(self.pending_lights.len() * if tile.is_some() { 10 } else { 8 });
+        let command_len = if tile.is_some() { 10 } else { 8 };
+        let mut out = Vec::with_capacity(self.pending_lights.len() * command_len);
         for light in &self.pending_lights {
             let src = &light.src;
             let rows = if let Some(tile) = tile {
-                let Some(rows) = light::source_rows(tile, light.rect, light.alpha, src.height() as usize)
-                    else { continue };
+                let Some(rows) =
+                    light::source_rows(tile, light.rect, light.alpha, src.height() as usize)
+                else {
+                    continue;
+                };
                 Some(rows)
             } else {
                 None
             };
-            out.extend([src.data().as_ptr() as usize as f64, src.width() as f64, src.height() as f64]);
+            out.extend([
+                src.data().as_ptr() as usize as f64,
+                src.width() as f64,
+                src.height() as f64,
+            ]);
             out.extend(light.rect.map(f64::from));
             out.push(f64::from(light.alpha));
             if let Some([first, end]) = rows {
@@ -604,16 +631,27 @@ impl StageRenderer {
     /// Composite an unprocessed band once, in the original draw order.
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn blend_cpu_rows(&mut self, start: usize, end: usize) {
-        let Some(pm) = self.frame.as_mut() else { return };
+        let Some(pm) = self.frame.as_mut() else {
+            return;
+        };
         let end = end.min(pm.height() as usize);
-        if start >= end { return; }
+        if start >= end {
+            return;
+        }
         let width = pm.width() as usize;
+        let tile = [0, start, width, end - start];
         let rows = &mut pm.data_mut()[start * width * 4..end * width * 4];
         for light in &self.pending_lights {
             let src = &light.src;
             light::blend(
-                rows, [0, start, width, end - start], src.data(), [src.width() as usize, src.height() as usize],
-                0, light.rect, LightBlend::Additive, light.alpha,
+                rows,
+                tile,
+                src.data(),
+                [src.width() as usize, src.height() as usize],
+                0,
+                light.rect,
+                LightBlend::Additive,
+                light.alpha,
             );
         }
     }

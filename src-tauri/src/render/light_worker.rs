@@ -60,7 +60,9 @@ pub extern "C" fn blend(
     assert!(dst_len <= offset);
     let tile = [dx, dy, dw, dh];
     let rect = [x, y, w, h];
-    let Some([first, end]) = light::source_rows(tile, rect, alpha, sh) else { return };
+    let Some([first, end]) = light::source_rows(tile, rect, alpha, sh) else {
+        return;
+    };
     assert!(first_row <= first && end <= end_row);
     BUFFER.with_borrow_mut(|(buf, used)| {
         let (dest, source) = buf[..*used].split_at_mut(offset);

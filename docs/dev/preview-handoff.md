@@ -52,7 +52,9 @@ CPU 会推进判定和计分，但不记录 lazer HUD 历史。切回 GPU 时，
 | lazer 默认 Triangles HUD、V1，未加载完整本机字体和贴图 | 0.305 ms | 0.910 ms | 1.795 ms |
 | stable 内置皮肤、V2 | 0.010 ms | 0.005 ms | 0.015 ms |
 
-表中为采集耗时中位数。5,760 次采集均低于 16.7 ms，6 个检查点的新旧版画面和公开状态一致。采集耗时不能换算成桌面帧率。lazer 后段耗时增长的部分原因是 [Triangles 默认布局](../../src-tauri/src/lazer_play/hud/defaults.rs)中的两条[判定条](../../src-tauri/src/lazer_play/hud/bar_error.rs)和[血条](../../src-tauri/src/lazer_play/hud/health.rs)每帧重算历史事件。
+表中为采集耗时中位数。5,760 次采集均低于 16.7 ms，6 个检查点的新旧版画面和公开状态一致。lazer 后段耗时增长的部分原因是 [Triangles 默认布局](../../src-tauri/src/lazer_play/hud/defaults.rs)中的两条[判定条](../../src-tauri/src/lazer_play/hud/bar_error.rs)和[血条](../../src-tauri/src/lazer_play/hud/health.rs)每帧重算历史事件。
+
+**图 1 的完整场景复验**沿用上述 +HT 回放和 Chromium WebGPU 设置，lazer 加载完整的本机 Triangles 场景配置，每种组合在每个时点采集 240 次。按 71、265、473 秒的顺序，lazer 画面配 V1 的采集耗时中位数分别为 0.4、1.1、2.1 ms，P95 分别为 0.6、1.2、2.2 ms。stable 画面配 V2 的三处 P95 均为 0.1 ms。6 个检查点的新旧版画面、判定计数和连击均一致。此次测量与构建并行，两组采集耗时均不能换算成桌面帧率。
 
 **图 2、3 的 CPU 密集段（C3）**。缺少原谱和回放，用 3 套皮肤分别测试 4 条真实回放（DT V2 长条、V1 密集 Jack、HT 长回放、V1 长条）。每组取 61 个顺播样本和 10 个含回拖的样本，852 组新旧版像素和公开状态均一致，WASM 线性内存容量未增加。[跳过离屏绘制](rendering.md#cpu-音符与长条绘制)的收益集中在漏击较多的 Jack 段，长条密集段的绘制开销见 C4。
 

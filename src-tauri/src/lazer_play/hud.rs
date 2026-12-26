@@ -266,27 +266,43 @@ impl HudLayout {
     /// of the lowest top-right component, which `HUDOverlay.Update`
     /// places the top-right elements under.
     pub(crate) fn draw(
-        &self, canvas: &mut Canvas<'_>, viewport: HudViewport, spec: &super::SceneSpec,
-        assets: &super::assets::Assets, frame: legacy::Frame<'_>,
-        data: &triangles::PlayData, presses: &[Vec<(f64, bool)>],
+        &self,
+        canvas: &mut Canvas<'_>,
+        viewport: HudViewport,
+        spec: &super::SceneSpec,
+        assets: &super::assets::Assets,
+        frame: legacy::Frame<'_>,
+        data: &triangles::PlayData,
+        presses: &[Vec<(f64, bool)>],
     ) -> Option<f32> {
-        let legacy = spec.legacy_hud.as_ref().map(|skin| {
-            (skin, skin.numbers(assets, frame, spec.settings.classic_score_display))
-        });
-        let legacy = legacy.as_ref().map(|(skin, numbers)| (*skin, numbers));
-        let modern = spec.modern_hud.as_ref().map(|skin| {
-            let numbers = triangles::Numbers::new(frame, spec.settings.classic_score_display);
-            (skin, numbers)
-        });
-        let modern = modern.as_ref().map(|(skin, numbers)| (*skin, numbers));
+        let classic = spec.settings.classic_score_display;
+        let legacy = spec
+            .legacy_hud
+            .as_ref()
+            .map(|skin| (skin, skin.numbers(assets, frame, classic)));
+        let modern = spec
+            .modern_hud
+            .as_ref()
+            .map(|skin| (skin, triangles::Numbers::new(frame, classic)));
         // A standalone Argon judgement display only needs the glyphs.
-        // Avoid replaying score/combo animations for that layout.
-        let argon = spec.argon_hud.as_ref().filter(|_| self.uses_argon()).map(|skin| {
-            (skin, argon::Numbers::new(frame, spec.settings.classic_score_display))
-        });
-        let argon = argon.as_ref().map(|(skin, numbers)| (*skin, numbers));
-        let global = self.global.draw(canvas, viewport, true, legacy, modern, argon, frame, spec, assets, data, presses);
-        let mania = self.mania.draw(canvas, viewport, false, legacy, modern, argon, frame, spec, assets, data, presses);
+        let argon = spec
+            .argon_hud
+            .as_ref()
+            .filter(|_| self.uses_argon())
+            .map(|skin| (skin, argon::Numbers::new(frame, classic)));
+        let hud = HudDraw {
+            viewport,
+            frame,
+            spec,
+            assets,
+            data,
+            presses,
+            legacy,
+            modern,
+            argon,
+        };
+        let global = self.global.draw(canvas, &hud, true);
+        let mania = self.mania.draw(canvas, &hud, false);
         global.into_iter().chain(mania).reduce(f32::max)
     }
 
@@ -356,143 +372,254 @@ fn is_in_hud_scope(kind: &str) -> bool {
     })
 }
 
+/// Shared frame inputs and measurements for both HUD layers.
+struct HudDraw<'a> {
+    viewport: HudViewport,
+    frame: legacy::Frame<'a>,
+    spec: &'a super::SceneSpec,
+    assets: &'a super::assets::Assets,
+    data: &'a triangles::PlayData,
+    presses: &'a [Vec<(f64, bool)>],
+    legacy: Option<(&'a legacy::LegacyHud, legacy::Numbers)>,
+    modern: Option<(&'a triangles::ModernAssets, triangles::Numbers)>,
+    argon: Option<(&'a argon::ArgonAssets, argon::Numbers)>,
+}
+
 impl HudLayer {
-    fn draw(
-        &self, canvas: &mut Canvas<'_>, viewport: HudViewport, global: bool,
-        legacy: Option<(&legacy::LegacyHud, &legacy::Numbers)>,
-        modern: Option<(&triangles::ModernAssets, &triangles::Numbers)>,
-        argon: Option<(&argon::ArgonAssets, &argon::Numbers)>,
-        frame: legacy::Frame<'_>, spec: &super::SceneSpec, assets: &super::assets::Assets,
-        data: &triangles::PlayData, presses: &[Vec<(f64, bool)>],
-    ) -> Option<f32> {
-        let draw = |canvas: &mut Canvas<'_>, kind: &str, placement: Placement, settings: Option<&Map<String, Value>>| {
-            if matches!(kind, defaults::JUDGEMENT_COUNTER | defaults::ARGON_JUDGEMENT_COUNTER) {
-                let skin = spec.argon_hud.as_ref().filter(|_| kind == defaults::ARGON_JUDGEMENT_COUNTER);
-                if kind == defaults::JUDGEMENT_COUNTER || skin.is_some() {
-                    judgement::draw(canvas, viewport, placement, assets, skin, frame, settings);
-                }
-            } else if kind == defaults::BOX {
-                if let Some(settings) = settings {
-                    draw_box(canvas, viewport, placement, settings);
-                } else {
-                    // lazer 源码: osu.Game/Skinning/ArgonSkin.cs, MainHUDComponents.
-                    draw_box_primitive(canvas, viewport, placement, [1.0; 4], 0.5);
-                }
-            } else if kind == defaults::BOARD {
-                if let Some(board) = &spec.leaderboard {
-                    board.draw(canvas, viewport, placement, assets, frame, spec.settings.gameplay_leaderboard, settings);
-                }
-            } else {
-                if let Some((skin, numbers)) = legacy {
-                    match kind {
-                        defaults::LEGACY_SCORE => numbers.draw_score(canvas, viewport, placement),
-                        defaults::LEGACY_ACCURACY => {
-                            let mode = legacy::accuracy_display(settings);
-                            numbers.draw_accuracy(canvas, viewport, placement, mode);
-                        }
-                        defaults::LEGACY_COMBO => numbers.draw_combo(canvas, viewport, placement, spec.settings.scroll_up, skin.combo_break_colour),
-                        defaults::LEGACY_PROGRESS => legacy::draw_progress(canvas, viewport, placement, frame),
-                        defaults::LEGACY_HEALTH => health::draw(canvas, viewport, placement, assets, skin, frame),
-                        defaults::LEGACY_ERROR => error_meter::draw(canvas, viewport, placement, frame),
-                        _ => {}
-                    }
-                }
-                if let Some((skin, numbers)) = modern {
-                    let font = assets.venera_bold.as_ref();
-                    match kind {
-                        defaults::DEFAULT_SCORE | defaults::DEFAULT_ACCURACY | defaults::DEFAULT_COMBO => {
-                            if let Some(font) = font {
-                                numbers.draw(canvas, viewport, placement, font, kind, settings);
-                            }
-                        }
-                        defaults::DEFAULT_HEALTH => health::draw_default(canvas, viewport, placement, frame, settings),
-                        defaults::DEFAULT_PROGRESS => triangles::draw_progress(canvas, viewport, placement, font, frame, data, settings),
-                        defaults::DEFAULT_KEYS => triangles::draw_keys(canvas, viewport, placement, assets, skin, frame, data, presses),
-                        defaults::TRIANGLES_PP => {
-                            if let Some(font) = font {
-                                triangles::draw_pp(canvas, viewport, placement, font, frame);
-                            }
-                        }
-                        defaults::ERROR => bar_error::draw(canvas, viewport, placement, assets, skin, frame, settings),
-                        _ => {}
-                    }
-                }
-                if let Some((skin, numbers)) = argon {
-                    let font = assets.torus_bold.as_ref();
-                    match kind {
-                        defaults::ARGON_WEDGE => argon::draw_wedge(canvas, viewport, placement, settings),
-                        defaults::ARGON_HEALTH => argon_health::draw(canvas, viewport, placement, frame, settings),
-                        defaults::ARGON_PROGRESS => argon::draw_progress(canvas, viewport, placement, font, frame, data, settings),
-                        defaults::ARGON_KEYS => argon::draw_keys(canvas, viewport, placement, font, frame, data, presses),
-                        defaults::ARGON_SCORE | defaults::ARGON_ACCURACY | defaults::ARGON_PP
-                        | defaults::ARGON_COMBO | defaults::ARGON_GLOBAL_COMBO => {
-                            numbers.draw(canvas, viewport, placement, assets, skin, kind, settings);
-                        }
-                        _ => {}
-                    }
-                }
+    fn draw(&self, canvas: &mut Canvas<'_>, hud: &HudDraw<'_>, global: bool) -> Option<f32> {
+        match self {
+            Self::Custom(drawables) => drawables
+                .iter()
+                .filter_map(|node| {
+                    let settings = node.settings.as_ref()?;
+                    hud.draw_component(canvas, &node.kind, node.placement, Some(settings))
+                })
+                .reduce(f32::max),
+            Self::Default(skin) => {
+                let measurements = hud.measurements(*skin);
+                skin.default_components(global)
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, kind)| {
+                        let placement = skin.default_placement(global, index, measurements)?;
+                        hud.draw_component(canvas, kind, placement, None)
+                    })
+                    .reduce(f32::max)
             }
-        };
-        // `HUDOverlay.Update`: the lowest bottom of the top-anchored
-        // components with a top-right anchor, the legacy health bar
-        // excluded. Measured from what each component drew (its layout
-        // box is not kept), in HUD units.
-        let mut lowest: Option<f32> = None;
-        let mut draw = |canvas: &mut Canvas<'_>, kind: &str, placement: Placement, settings: Option<&Map<String, Value>>| {
-            if kind == defaults::FLOW_KEYS {
-                let bottom = flow::draw(canvas, viewport, placement, settings, assets.torus_bold.as_ref(), frame.now, frame.clock, presses);
-                if let Some(bottom) = bottom {
-                    lowest = Some(lowest.map_or(bottom, |l| l.max(bottom)));
+        }
+    }
+}
+
+impl HudDraw<'_> {
+    fn measurements(&self, skin: HudSkin) -> defaults::Measurements {
+        match skin {
+            HudSkin::Legacy => self
+                .legacy
+                .as_ref()
+                .map(|(skin, numbers)| numbers.measurements(skin.combo_position)),
+            HudSkin::Triangles => self
+                .modern
+                .as_ref()
+                .zip(self.assets.venera_bold.as_ref())
+                .map(|((_, numbers), font)| numbers.measurements(font)),
+            HudSkin::Argon => self
+                .argon
+                .as_ref()
+                .map(|(skin, numbers)| numbers.measurements(self.assets, skin)),
+        }
+        .unwrap_or_default()
+    }
+
+    fn draw_component(
+        &self,
+        canvas: &mut Canvas<'_>,
+        kind: &str,
+        placement: Placement,
+        settings: Option<&Map<String, Value>>,
+    ) -> Option<f32> {
+        if kind == defaults::FLOW_KEYS {
+            return flow::draw(
+                canvas,
+                self.viewport,
+                placement,
+                settings,
+                self.assets.torus_bold.as_ref(),
+                self.frame.now,
+                self.frame.clock,
+                self.presses,
+            );
+        }
+
+        let from = canvas.out.len();
+        // HealthDisplay fades out from load when NoFail hides the health bar.
+        let health = matches!(
+            kind,
+            defaults::LEGACY_HEALTH | defaults::DEFAULT_HEALTH | defaults::ARGON_HEALTH
+        );
+        if health && self.frame.no_fail && !self.spec.settings.show_health_display_when_cant_fail {
+            let mut fade = Track::new(1.0f32);
+            fade.push(0.0, FADE_DURATION, 0.0, Easing::OutQuint);
+            let alpha = fade.value(self.frame.clock.real(self.frame.now));
+            canvas.tinted([1.0, 1.0, 1.0, alpha], |canvas| {
+                self.draw_content(canvas, kind, placement, settings)
+            });
+        } else {
+            self.draw_content(canvas, kind, placement, settings);
+        }
+
+        // HUDOverlay.Update measures the lowest top-right component in HUD units.
+        if placement.anchor & TOP_RIGHT != TOP_RIGHT || kind == defaults::LEGACY_HEALTH {
+            return None;
+        }
+        let to_hud = self.viewport.to_screen.inverse();
+        canvas.out[from..]
+            .iter()
+            .flat_map(|q| [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(x, y)| q.xform.apply(x, y)))
+            .map(|(x, y)| to_hud.apply(x, y).1)
+            .reduce(f32::max)
+    }
+
+    fn draw_content(
+        &self,
+        canvas: &mut Canvas<'_>,
+        kind: &str,
+        placement: Placement,
+        settings: Option<&Map<String, Value>>,
+    ) {
+        let (viewport, assets, frame) = (self.viewport, self.assets, self.frame);
+        match kind {
+            defaults::JUDGEMENT_COUNTER => {
+                return judgement::draw(canvas, viewport, placement, assets, None, frame, settings);
+            }
+            defaults::ARGON_JUDGEMENT_COUNTER => {
+                if let Some(skin) = &self.spec.argon_hud {
+                    judgement::draw(canvas, viewport, placement, assets, Some(skin), frame, settings);
                 }
                 return;
             }
-            let from = canvas.out.len();
-            // `HealthDisplay`: `ShowHealthBar` off (NoFail without
-            // `ShowHealthDisplayWhenCantFail`) fades it out over 300 ms
-            // (OutQuint) from load.
-            let health = matches!(kind, defaults::LEGACY_HEALTH | defaults::DEFAULT_HEALTH | defaults::ARGON_HEALTH);
-            if health && frame.no_fail && !spec.settings.show_health_display_when_cant_fail {
-                let mut fade = Track::new(1.0f32);
-                fade.push(0.0, FADE_DURATION, 0.0, Easing::OutQuint);
-                let alpha = fade.value(frame.clock.real(frame.now));
-                canvas.tinted([1.0, 1.0, 1.0, alpha], |canvas| draw(canvas, kind, placement, settings));
-            } else {
-                draw(canvas, kind, placement, settings);
+            defaults::BOX => {
+                // Lazer source: osu.Game/Skinning/ArgonSkin.cs, MainHUDComponents.
+                return match settings {
+                    Some(settings) => draw_box(canvas, viewport, placement, settings),
+                    None => draw_box_primitive(canvas, viewport, placement, [1.0; 4], 0.5),
+                };
             }
-            if placement.anchor & TOP_RIGHT == TOP_RIGHT && kind != defaults::LEGACY_HEALTH {
-                let to_hud = viewport.to_screen.inverse();
-                let bottom = canvas.out[from..].iter()
-                    .flat_map(|q| [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(x, y)| q.xform.apply(x, y)))
-                    .map(|(x, y)| to_hud.apply(x, y).1)
-                    .reduce(f32::max);
-                if let Some(bottom) = bottom {
-                    lowest = Some(lowest.map_or(bottom, |l| l.max(bottom)));
+            defaults::BOARD => {
+                if let Some(board) = &self.spec.leaderboard {
+                    board.draw(
+                        canvas,
+                        viewport,
+                        placement,
+                        assets,
+                        frame,
+                        self.spec.settings.gameplay_leaderboard,
+                        settings,
+                    );
                 }
+                return;
             }
-        };
-        match self {
-            Self::Custom(drawables) => {
-                for drawable in drawables {
-                    if let Some(settings) = &drawable.settings {
-                        draw(canvas, drawable.kind.as_str(), drawable.placement, Some(settings));
-                    }
-                }
-            }
-            Self::Default(skin) => {
-                let measurements = match skin {
-                    HudSkin::Legacy => legacy.map(|(skin, numbers)| numbers.measurements(skin.combo_position)),
-                    HudSkin::Triangles => modern.zip(assets.venera_bold.as_ref())
-                        .map(|((_, numbers), font)| numbers.measurements(font)),
-                    HudSkin::Argon => argon.map(|(skin, numbers)| numbers.measurements(assets, skin)),
-                }.unwrap_or_default();
-                for (i, kind) in skin.default_components(global).iter().enumerate() {
-                    if let Some(placement) = skin.default_placement(global, i, measurements) {
-                        draw(canvas, *kind, placement, None);
-                    }
-                }
-            }
+            _ => {}
         }
-        lowest
+        self.draw_legacy(canvas, kind, placement, settings);
+        self.draw_triangles(canvas, kind, placement, settings);
+        self.draw_argon(canvas, kind, placement, settings);
+    }
+
+    fn draw_legacy(
+        &self,
+        canvas: &mut Canvas<'_>,
+        kind: &str,
+        placement: Placement,
+        settings: Option<&Map<String, Value>>,
+    ) {
+        let Some((skin, numbers)) = &self.legacy else { return };
+        let (viewport, assets, frame) = (self.viewport, self.assets, self.frame);
+        match kind {
+            defaults::LEGACY_SCORE => numbers.draw_score(canvas, viewport, placement),
+            defaults::LEGACY_ACCURACY => {
+                let mode = legacy::accuracy_display(settings);
+                numbers.draw_accuracy(canvas, viewport, placement, mode);
+            }
+            defaults::LEGACY_COMBO => numbers.draw_combo(
+                canvas,
+                viewport,
+                placement,
+                self.spec.settings.scroll_up,
+                skin.combo_break_colour,
+            ),
+            defaults::LEGACY_PROGRESS => legacy::draw_progress(canvas, viewport, placement, frame),
+            defaults::LEGACY_HEALTH => health::draw(canvas, viewport, placement, assets, skin, frame),
+            defaults::LEGACY_ERROR => error_meter::draw(canvas, viewport, placement, frame),
+            _ => {}
+        }
+    }
+
+    fn draw_triangles(
+        &self,
+        canvas: &mut Canvas<'_>,
+        kind: &str,
+        placement: Placement,
+        settings: Option<&Map<String, Value>>,
+    ) {
+        let Some((skin, numbers)) = &self.modern else { return };
+        let (viewport, assets, frame) = (self.viewport, self.assets, self.frame);
+        let font = assets.venera_bold.as_ref();
+        match kind {
+            defaults::DEFAULT_SCORE | defaults::DEFAULT_ACCURACY | defaults::DEFAULT_COMBO => {
+                if let Some(font) = font {
+                    numbers.draw(canvas, viewport, placement, font, kind, settings);
+                }
+            }
+            defaults::DEFAULT_HEALTH => health::draw_default(canvas, viewport, placement, frame, settings),
+            defaults::DEFAULT_PROGRESS => {
+                triangles::draw_progress(canvas, viewport, placement, font, frame, self.data, settings)
+            }
+            defaults::DEFAULT_KEYS => triangles::draw_keys(
+                canvas,
+                viewport,
+                placement,
+                assets,
+                skin,
+                frame,
+                self.data,
+                self.presses,
+            ),
+            defaults::TRIANGLES_PP => {
+                if let Some(font) = font {
+                    triangles::draw_pp(canvas, viewport, placement, font, frame);
+                }
+            }
+            defaults::ERROR => bar_error::draw(canvas, viewport, placement, assets, skin, frame, settings),
+            _ => {}
+        }
+    }
+
+    fn draw_argon(
+        &self,
+        canvas: &mut Canvas<'_>,
+        kind: &str,
+        placement: Placement,
+        settings: Option<&Map<String, Value>>,
+    ) {
+        let Some((skin, numbers)) = &self.argon else { return };
+        let (viewport, assets, frame) = (self.viewport, self.assets, self.frame);
+        let font = assets.torus_bold.as_ref();
+        match kind {
+            defaults::ARGON_WEDGE => argon::draw_wedge(canvas, viewport, placement, settings),
+            defaults::ARGON_HEALTH => argon_health::draw(canvas, viewport, placement, frame, settings),
+            defaults::ARGON_PROGRESS => {
+                argon::draw_progress(canvas, viewport, placement, font, frame, self.data, settings)
+            }
+            defaults::ARGON_KEYS => argon::draw_keys(canvas, viewport, placement, font, frame, self.data, self.presses),
+            defaults::ARGON_SCORE
+            | defaults::ARGON_ACCURACY
+            | defaults::ARGON_PP
+            | defaults::ARGON_COMBO
+            | defaults::ARGON_GLOBAL_COMBO => {
+                numbers.draw(canvas, viewport, placement, assets, skin, kind, settings);
+            }
+            _ => {}
+        }
     }
 }
 

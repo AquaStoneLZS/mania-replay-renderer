@@ -30,7 +30,7 @@ use crate::lazer_play::{
         COLUMN_WIDTH, HIT_TARGET_POSITION, SPECIAL_COLUMN_WIDTH,
     },
     assets::FontUsage,
-    hud::{HudDrawable, HudLayer, HudLayout, Placement},
+    hud::{HudDrawable, HudLayer, HudLayout, Placement, defaults},
     SceneSpec, Settings,
 };
 
@@ -240,13 +240,13 @@ pub fn scene_spec_with_profile(
     let hud = hud_layout(&chain);
     let show_board = settings.gameplay_leaderboard && hud.uses_leaderboard();
     let modern = hud.uses_modern();
-    let counter = hud.has_custom(crate::lazer_play::hud::defaults::JUDGEMENT_COUNTER);
-    let argon_counter = hud.has_custom(crate::lazer_play::hud::defaults::ARGON_JUDGEMENT_COUNTER);
+    let counter = hud.has_custom(defaults::JUDGEMENT_COUNTER);
+    let argon_counter = hud.has_custom(defaults::ARGON_JUDGEMENT_COUNTER);
     let argon = hud.uses_argon() || argon_counter;
     let mut fonts = Fonts::default();
     if let Some(dll) = &resources {
-        if argon || replay.is_some() || hud.has_custom(crate::lazer_play::hud::defaults::FLOW_KEYS) {
-            // Argon and Flow labels, and a mod icon's changed rate ("1.20x").
+        if argon || replay.is_some() || hud.has_custom(defaults::FLOW_KEYS) {
+            // Argon and Flow labels plus mod rates.
             let mut chars: Vec<_> = "SCOREACUYMBP0123456789.,:-Bx".chars().collect();
             if argon_counter {
                 chars.extend_from_slice(JUDGEMENT_TEXT);
@@ -254,7 +254,11 @@ pub fn scene_spec_with_profile(
             fonts.torus_bold = assets.font(dll, "Fonts/Torus/Torus-Bold.bin", &chars);
         }
         if modern || counter {
-            let mut chars: Vec<_> = JUDGEMENT_TEXT.iter().copied().chain("0123456789.,:%- BxXmpP?".chars()).collect();
+            let mut chars: Vec<_> = JUDGEMENT_TEXT
+                .iter()
+                .copied()
+                .chain("0123456789.,:%- BxXmpP?".chars())
+                .collect();
             if counter {
                 chars.extend("PerfectGreatGoodOKMehMiss".chars());
             }

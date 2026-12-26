@@ -66,17 +66,29 @@ fn builtin_skins_resolve_like_lazer() {
 
     // lazer 2026.1117.0-lazer: osu.Game/Skinning/SkinManager.cs (AllSources)
     // and osu.Game.Rulesets.Mania/Skinning/Legacy/ManiaLegacySkinTransformer.cs
-    // (getResult). Older Retro resources lack even the judgement images.
-    let retro = SkinChain::new(4, None, vec![builtin(SkinKind::Retro, &res)], Some(res.clone()));
+    // (getResult). Retro falls back to Classic for missing judgements.
+    let retro = SkinChain::new(
+        4,
+        None,
+        vec![builtin(SkinKind::Retro, &res)],
+        Some(res.clone()),
+    );
     assert_eq!(retro.component(Component::Note), Provider::Legacy(1));
-    let (provider, path, scale) = if res.contains("Skins/Retro/mania-hit300.png") {
-        (0, "Skins/Retro/mania-hit300.png", 1.0)
+    const RETRO_GREAT: &str = "Skins/Retro/mania-hit300.png";
+    let (provider, path, scale) = if res.contains(RETRO_GREAT) {
+        (0, RETRO_GREAT, 1.0)
     } else {
         (1, "Skins/Legacy/mania-hit300@2x.png", 2.0)
     };
-    assert_eq!(retro.judgement(Judgement::Great), Provider::LegacyJudgement(provider, "mania-hit300".into()));
+    assert_eq!(
+        retro.judgement(Judgement::Great),
+        Provider::LegacyJudgement(provider, "mania-hit300".into())
+    );
     let (index, texture) = retro.texture("mania-hit300").unwrap();
-    assert_eq!((index, texture.scale, texture.file), (provider, scale, Stored::Resource(path.into())));
+    assert_eq!(
+        (index, texture.scale, texture.file),
+        (provider, scale, Stored::Resource(path.into()))
+    );
 
     let argon = SkinChain::new(4, None, vec![builtin(SkinKind::Argon, &res)], Some(res.clone()));
     assert_eq!(argon.sources().len(), 2);

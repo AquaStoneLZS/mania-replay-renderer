@@ -32,8 +32,10 @@ pub(super) const ARGON_HEALTH: &str = "osu.Game.Screens.Play.HUD.ArgonHealthDisp
 pub(super) const ARGON_PROGRESS: &str = "osu.Game.Screens.Play.HUD.ArgonSongProgress";
 pub(super) const ARGON_KEYS: &str = "osu.Game.Screens.Play.ArgonKeyCounterDisplay";
 pub(super) const ARGON_PP: &str = "osu.Game.Screens.Play.HUD.ArgonPerformancePointsCounter";
-pub(crate) const JUDGEMENT_COUNTER: &str = "osu.Game.Screens.Play.HUD.JudgementCounter.JudgementCounterDisplay";
-pub(crate) const ARGON_JUDGEMENT_COUNTER: &str = "osu.Game.Skinning.Components.ArgonJudgementCounterDisplay";
+pub(crate) const JUDGEMENT_COUNTER: &str =
+    "osu.Game.Screens.Play.HUD.JudgementCounter.JudgementCounterDisplay";
+pub(crate) const ARGON_JUDGEMENT_COUNTER: &str =
+    "osu.Game.Skinning.Components.ArgonJudgementCounterDisplay";
 
 const TOP_LEFT: u32 = 9;
 const TOP_CENTRE: u32 = 17;

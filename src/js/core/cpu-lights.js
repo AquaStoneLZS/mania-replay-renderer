@@ -80,6 +80,35 @@ function planBand(session, tile) {
   return { tile, lights, textures, used };
 }
 
+// Size every packet before dispatch. A band query can grow WASM memory,
+// so pixel views must wait until the last query has returned.
+function planWorkerBands(session, rect, height, workers) {
+  const jobs = [];
+  for (let i = 0; i < workers; i++) {
+    const top = rect.top + i * height;
+    const job = planBand(session, { left: rect.left, top, width: rect.width, height });
+    if (job.used > LIMIT) return null;
+    if (job.lights.length) jobs.push(job);
+  }
+  return jobs;
+}
+
+function sendBand(job, slot, frame, stride) {
+  const { tile, lights, textures, used } = job;
+  const buffer = slot.buffer?.byteLength >= used ? slot.buffer : new ArrayBuffer(Math.ceil(used / 65536) * 65536);
+  const bytes = new Uint8Array(buffer);
+  copyBand(frame, bytes, stride, tile, false);
+  for (const [source, { offset, first, end, row }] of textures) {
+    bytes.set(new Uint8Array(frame.buffer, source + first * row, (end - first) * row), offset);
+  }
+  job.slot = slot;
+  job.result = exchange(slot, { buffer, used, tile, lights });
+}
+
+function validBand(result, job) {
+  return result instanceof ArrayBuffer && result.byteLength >= job.used;
+}
+
 export class CpuLights {
   slots = [];
   lastThreads = 1;
@@ -168,65 +197,52 @@ export class CpuLights {
     const stride = session.frameWidth(), rows = session.frameHeight();
     const rect = bounds(lights, stride, rows);
     const count = this.limit >= 4 && rect.area >= this.fourArea ? 4 : 2;
-    const single = () => session.blendCpuRows(0, rows);
-    if (rect.area < this.minArea || rect.height < count) return single();
+    if (rect.area < this.minArea || rect.height < count) return session.blendCpuRows(0, rows);
 
-    // Check all packet sizes before sending any work. Each band query may
-    // grow WASM memory, so only take pixel views after the final query.
     const height = Math.floor(rect.height / count);
-    const jobs = [];
-    for (let i = 0; i < count - 1; i++) {
-      const job = planBand(session, { left: rect.left, top: rect.top + i * height, width: rect.width, height });
-      if (job.used > LIMIT) return single();
-      if (job.lights.length) jobs.push(job);
-    }
-    if (!jobs.length) return single();
+    const jobs = planWorkerBands(session, rect, height, count - 1);
+    if (!jobs?.length) return session.blendCpuRows(0, rows);
     if (!this.ready || this.slots.length < jobs.length) {
       if (!this.starting) void this.warmup(jobs.length);
-      return single();
+      return session.blendCpuRows(0, rows);
     }
     this.releaseWhenIdle(jobs.length);
     const ptr = session.framePtr();
     const frame = new Uint8Array(memory.buffer, ptr, stride * rows * 4);
     try {
-      for (let i = 0; i < jobs.length; i++) {
-        const { tile, lights, textures, used } = jobs[i];
-        const slot = jobs[i].slot = this.slots[i];
-        const buffer = slot.buffer?.byteLength >= used ? slot.buffer : new ArrayBuffer(Math.ceil(used / 65536) * 65536);
-        const bytes = new Uint8Array(buffer);
-        copyBand(frame, bytes, stride, tile, false);
-        for (const [source, { offset, first, end, row }] of textures) {
-          bytes.set(new Uint8Array(memory.buffer, source + first * row, (end - first) * row), offset);
-        }
-        jobs[i].result = exchange(slot, { buffer, used, tile, lights });
-      }
+      for (let i = 0; i < jobs.length; i++) sendBand(jobs[i], this.slots[i], frame, stride);
     } catch {
       this.disable();
-      return single();
+      return session.blendCpuRows(0, rows);
     }
     this.lastThreads = jobs.length + 1;
-    const token = this.active = { cancelled: false };
+    const token = this.active = { cancelled: false, session, memory, ptr, stride, rows };
+    // Empty worker bands do not move the start of the main thread's rows.
     session.blendCpuRows(rect.top + height * (count - 1), rect.top + rect.height);
-    return Promise.all(jobs.map(j => j.result)).then(results => {
-      // A timeout retires its worker even when the frame was cancelled:
-      // its late reply must not satisfy another frame's request.
-      if (this.active !== token) return false;
-      this.active = null;
-      const failed = results.some((r, i) => !(r instanceof ArrayBuffer) || r.byteLength < jobs[i].used);
-      if (failed) this.disable();
-      if (token.cancelled) return false;
-      // Other WASM calls may have grown linear memory during the wait.
-      jobs.forEach(({ slot, tile, used }, i) => {
-        const result = results[i];
-        if (result instanceof ArrayBuffer && result.byteLength >= used) {
-          const dst = new Uint8Array(memory.buffer, ptr, stride * rows * 4);
-          slot.buffer = result;
-          copyBand(dst, new Uint8Array(result), stride, tile, true);
-        } else {
-          session.blendCpuRows(tile.top, tile.top + height);
-        }
-      });
-      return true;
-    });
+    return Promise.all(jobs.map(j => j.result)).then(results => this.#finish(token, jobs, results));
+  }
+
+  #finish(token, jobs, results) {
+    if (this.active !== token) return false;
+    this.active = null;
+    // Retire timed-out workers even on cancellation: late replies must
+    // never satisfy a different frame's request.
+    if (results.some((r, i) => !validBand(r, jobs[i]))) this.disable();
+    if (token.cancelled) return false;
+
+    const { session, memory, ptr, stride, rows } = token;
+    for (let i = 0; i < jobs.length; i++) {
+      const { slot, tile } = jobs[i];
+      const result = results[i];
+      if (!validBand(result, jobs[i])) {
+        session.blendCpuRows(tile.top, tile.top + tile.height);
+        continue;
+      }
+      // The wait or a fallback blend may have grown WASM memory.
+      const dst = new Uint8Array(memory.buffer, ptr, stride * rows * 4);
+      slot.buffer = result;
+      copyBand(dst, new Uint8Array(result), stride, tile, true);
+    }
+    return true;
   }
 }
