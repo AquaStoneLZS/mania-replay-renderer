@@ -69,11 +69,17 @@ export default {
       ctx.store.set({ volume: Number(volumeSlider.value) / 100 });
     });
     // Restore the persisted volume/mute before the first onState pass.
-    const rawVol = localStorage.getItem(LS_VOLUME);
+    let rawVol, rawMuted;
+    try {
+      rawVol = localStorage.getItem(LS_VOLUME);
+      rawMuted = localStorage.getItem(LS_MUTED);
+    } catch {
+      return; // Keep the store defaults if WebView storage is blocked.
+    }
     const vol = rawVol === null ? NaN : Number(rawVol);
     ctx.store.set({
       volume: Number.isFinite(vol) ? Math.min(1, Math.max(0, vol)) : 1.0,
-      muted: localStorage.getItem(LS_MUTED) === '1',
+      muted: rawMuted === '1',
     });
   },
   onState(s) {
@@ -100,8 +106,12 @@ export default {
       lastVolume = s.volume;
       volumeSlider.value = Math.round(s.volume * 100);
       ctx.audio.applyVolume();
-      localStorage.setItem(LS_VOLUME, String(s.volume));
-      localStorage.setItem(LS_MUTED, s.muted ? '1' : '0');
+      try {
+        localStorage.setItem(LS_VOLUME, String(s.volume));
+        localStorage.setItem(LS_MUTED, s.muted ? '1' : '0');
+      } catch {
+        // Volume and mute still apply for this session.
+      }
       if (s.muted !== wasMuted) {
         muteBtn.innerHTML = s.muted ? ICON_MUTED : ICON_SOUND;
         muteBtn.title = window.I18N.t(s.muted ? 'dock.unmute' : 'dock.mute');

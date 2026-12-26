@@ -776,6 +776,66 @@ input[type="range"].dock-slider:disabled {
   font-size: 12px;
 }
 
+.update-settings {
+  border-top: 1px solid var(--osu-border);
+  padding-top: 14px;
+  font-size: 13px;
+}
+
+.update-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.update-heading h4 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.update-heading a {
+  align-self: baseline;
+  text-underline-offset: 3px;
+}
+
+.update-versions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background: var(--osu-bg);
+  color: var(--osu-text-muted);
+  font-size: 12px;
+}
+
+.update-versions dd {
+  margin: 3px 0 0;
+  color: var(--osu-text);
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+#update-status {
+  color: var(--lz-light1);
+  margin-bottom: 4px;
+}
+
+#update-status[data-state="available"] {
+  color: var(--osu-accent);
+}
+
+#update-storage-error,
+#update-status[data-state="error"] {
+  color: var(--osu-rank-s);
+}
+
 /* --- skin list (drawer 皮肤 tab) --------------------------------------------- */
 
 .skin-search {

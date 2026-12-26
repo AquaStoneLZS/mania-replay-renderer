@@ -41,6 +41,10 @@
 - **`THIRD_PARTY_LICENSES.txt`** 列出编进程序（含 WASM 预览）的 Rust crate 及其许可原文。crate 的包里没有许可文件的，原文取自 `tools/licenses/`；遇到新的这种 crate，脚本报错。
 - 同一工作区不要同时跑两个 `build-all.cmd`：两边都写 `src/wasm/`，发版 exe 可能嵌进 `fast` 档的预览。
 
+### 发布后核对更新提醒
+
+只有普通正式版已发布并成为 GitHub [最新 Release](https://github.com/AquaStoneLZS/mania-replay-renderer/releases/latest) 后，才单独更新 `main` 根目录的 [version.json](../../version.json)。将标签 `vX.Y.Z` 去掉开头的 `v`，写成 `{"version":"X.Y.Z"}`。核对[线上备用文件](https://raw.githubusercontent.com/AquaStoneLZS/mania-replay-renderer/main/version.json)与最新正式版一致。开发版改号、草稿和预发布版均保留原值，构建与打包脚本不自动推送。
+
 ## 4. 发布包用的 UPX
 
 1. 下载 [UPX 官方 5.3.1 Windows x64 ZIP](https://github.com/upx/upx/releases/download/v5.3.1/upx-5.3.1-win64.zip)。

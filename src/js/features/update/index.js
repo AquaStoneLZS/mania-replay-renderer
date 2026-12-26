@@ -1,60 +1,123 @@
-// Update notice (docs/dev/frontend.md §9): once per start, ask GitHub for the
-// newest release. When it is newer than this program, a button at the top
-// right of the start screen opens the release page in the browser; nothing is
-// downloaded here. This is the app's only network request. A failed check
-// (offline, rate limit) only goes to the log.
-
+// Update status and startup preference (docs/dev/frontend.md §9).
 import { $ } from '../../core/dom.js';
 import store from '../../core/store.js';
 import { appVersion, errorMessage, openUrl } from '../../core/ipc.js';
-import { logLine } from '../../core/log.js';
+import { createUpdateChecker, isNewer, normalizeVersion } from './check.js';
 
-// `latest` leaves out drafts and pre-releases.
-const LATEST_API = 'https://api.github.com/repos/AquaStoneLZS/mania-replay-renderer/releases/latest';
-const LATEST_PAGE = 'https://github.com/AquaStoneLZS/mania-replay-renderer/releases/latest';
-
-let button = null;
+const AUTO_KEY = 'mrr.update.auto.v1';
+let checker;
+let current = null;
+let readingVersion = false;
+let request = null;
+let preferenceError = null;
 let lastLocale = null;
 
-// 'v1.2.0' or '1.2.0' -> [1, 2, 0]; anything else -> null.
-function parseVersion(text) {
-  const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(text);
-  return m && m.slice(1).map(Number);
-}
-
-function isNewer(latest, current) {
-  const a = parseVersion(latest);
-  const b = parseVersion(current);
-  if (!a || !b) return false;
-  const i = a.findIndex((n, k) => n !== b[k]);
-  return i >= 0 && a[i] > b[i];
-}
-
-async function check() {
+function readPreference() {
   try {
-    const res = await fetch(LATEST_API, { cache: 'no-store' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const { tag_name: tag } = await res.json();
-    if (!isNewer(tag, await appVersion())) return;
-    $('update-version').textContent = tag;
-    button.hidden = false;
-  } catch (e) {
-    logLine('warn', `update check failed: ${e?.message ?? e}`);
+    const value = localStorage.getItem(AUTO_KEY);
+    if (value === null || value === 'true') return true;
+    if (value === 'false') return false;
+  } catch {
+    // An unreadable preference may hide an explicit opt-out.
   }
+  preferenceError = 'readError';
+  return false;
+}
+
+function statusKey(result, available) {
+  if (readingVersion) return 'reading';
+  if (request) return 'checking';
+  if (!current) return 'versionError';
+  if (result.error) return result.error;
+  if (available) return 'available';
+  if (!result.fresh) return 'unchecked';
+  return isNewer(current, result.latest) ? 'ahead' : 'upToDate';
+}
+
+function render() {
+  const t = window.I18N.t;
+  const result = checker.read();
+  const available = isNewer(result.latest, current);
+  $('update-current').textContent = current ?? '—';
+  $('update-latest').textContent = result.latest ?? '—';
+  $('update-version').textContent = available ? result.latest : '';
+  $('update-notice').hidden = !available;
+
+  const key = statusKey(result, available);
+  const status = $('update-status');
+  const failed = key === 'versionError' || key === 'limited' || key === 'failed';
+  status.dataset.state = failed ? 'error' : key;
+  const message = t('update.' + key);
+  status.textContent = failed && available ? t('update.available') + ' · ' + message : message;
+  $('update-check').disabled = readingVersion || !!request;
+  $('update-storage-error').hidden = !preferenceError;
+  $('update-storage-error').textContent = preferenceError ? t('update.' + preferenceError) : '';
+}
+
+async function check(automatic) {
+  if (readingVersion || request) return;
+  const enabledAtStart = $('update-auto').checked;
+  if (!current) {
+    readingVersion = true;
+    render();
+    try {
+      current = normalizeVersion(await appVersion());
+    } catch {
+      current = null;
+    }
+    readingVersion = false;
+  }
+  if (!current || (automatic && (!enabledAtStart || !$('update-auto').checked || checker.read().fresh))) {
+    render();
+    return;
+  }
+
+  const task = request = { automatic };
+  render();
+  await checker.check();
+  // A cancelled startup check can finish after the next manual one starts.
+  if (request !== task) return;
+  request = null;
+  render();
+}
+
+function changePreference(event) {
+  const enabled = event.currentTarget.checked;
+  if (!enabled && request?.automatic) {
+    request = null;
+    checker.cancel();
+  }
+  try {
+    localStorage.setItem(AUTO_KEY, String(enabled));
+    preferenceError = null;
+  } catch {
+    preferenceError = 'saveError';
+  }
+  render();
 }
 
 export default {
   id: 'update',
   init() {
-    button = $('update-btn');
-    button.addEventListener('click', () => {
-      openUrl(LATEST_PAGE).catch((e) => store.setStatus(errorMessage(e)));
+    checker = createUpdateChecker();
+    const toggle = $('update-auto');
+    toggle.checked = readPreference();
+    toggle.addEventListener('change', changePreference);
+    $('update-check').addEventListener('click', () => void check(false));
+    const project = $('update-project');
+    project.addEventListener('click', async event => {
+      event.preventDefault();
+      try {
+        await openUrl(project.href);
+      } catch (e) {
+        store.setStatus(errorMessage(e));
+      }
     });
-    void check();
+    void check(true);
   },
   onState(s) {
     if (s.locale === lastLocale) return;
     lastLocale = s.locale;
-    button.title = window.I18N.t('update.open');
+    render();
   },
 };

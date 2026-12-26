@@ -74,7 +74,8 @@ Pass an `.osu` beatmap as the first argument to export its Auto play (`--rate` s
 Run `export-replay --help` for the full list. Progress is printed in the terminal; Ctrl+C cancels.
 
 ## Privacy
-- The app runs locally and goes online only once per start, to ask GitHub whether there is a newer version: replays, beatmaps and skins are never uploaded, and no usage statistics are collected.
+- The app processes replays, beatmaps and skins locally. It never uploads them or collects usage statistics.
+- The app only contacts GitHub to check for updates. By default, it checks at startup and reuses recent results stored on your device. Turn off automatic checks at the bottom of **Settings → Advanced** to check only when you choose. The app shows a notice and never downloads or installs updates.
 - Logs are kept in the `logs` folder of the app's data folder (the newest 5 only) and are never uploaded either.
 - The app opens osu!stable's `osu!.db` and `Data/r` and osu!lazer's `client.realm` and resource files in read-only mode.
 - In stable mode, the app extracts skin packs to osu!stable's `Skins` folder. The app stores skins imported in lazer mode and all imported fonts in its own data folder.

@@ -295,14 +295,6 @@
     scale var(--dur-in) var(--ease-out);
 }
 
-.update-btn {
-  transition:
-    background var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out),
-    scale var(--dur-in) var(--ease-out);
-}
-
 .recent-card {
   transition:
     border-color var(--dur-fast) var(--ease-out),
@@ -322,7 +314,7 @@
     scale var(--dur-in) var(--ease-out);
 }
 
-:is(.qs-btn, .dock-btn, .dock-export, .export-btn, .icon-btn, .recent-tab, .update-btn, .drawer-tab):active:not(:disabled) {
+:is(.qs-btn, .dock-btn, .dock-export, .export-btn, .icon-btn, .recent-tab, .drawer-tab):active:not(:disabled) {
   scale: 0.94;
 }
 

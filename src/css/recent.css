@@ -116,59 +116,32 @@
 }
 
 /* Update notice (features/update): right end of the head row, before ×. */
-.update-btn {
+.update-notice {
   display: inline-flex;
-  flex-shrink: 0;
   align-items: center;
   gap: 6px;
-  height: 30px;
   margin-left: auto;
-  padding: 0 12px;
-  border: 1px solid var(--osu-accent-dim);
-  border-radius: 8px;
-  background: rgba(255, 102, 170, 0.12);
   color: var(--lz-light1);
-  font: inherit;
   font-size: 13px;
-  font-weight: 500;
   white-space: nowrap;
-  cursor: pointer;
 }
 
-.update-btn[hidden] {
+.update-notice[hidden] {
   display: none;
 }
 
-.update-btn:hover {
-  border-color: var(--osu-accent);
-  background: rgba(255, 102, 170, 0.24);
-  color: var(--osu-text);
-}
-
-.update-btn:focus-visible {
-  outline: 2px solid var(--osu-accent);
-  outline-offset: 2px;
-}
-
-.update-btn b {
+.update-notice b {
   color: var(--osu-text);
   font-weight: 600;
 }
 
-.update-btn svg {
+.update-notice svg {
   width: 16px;
   height: 16px;
   color: var(--osu-accent);
 }
 
-.update-btn .update-btn-out {
-  width: 13px;
-  height: 13px;
-  color: inherit;
-  opacity: 0.7;
-}
-
-.update-btn:not([hidden]) + .recent-close {
+.update-notice:not([hidden]) + .recent-close {
   margin-left: 0;
 }
 
