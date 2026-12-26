@@ -139,6 +139,49 @@ fn fallback_tap_and_receptor_geometry() {
     }
 }
 
+#[test]
+fn unequal_taps_share_height_but_keep_column_width_and_bottom_anchor() {
+    let notes = chart_notes("64,192,1000,1,0\n192,192,1000,1,0");
+    let mut skin = build_skin(&map_probe(vec![
+        ("mania-note1.png", png(4, 2, [255; 4])),
+        ("mania-note2.png", png(4, 2, [255; 4])),
+    ]));
+    skin.layout.column_width = vec![40.0, 20.0, 20.0, 40.0];
+    let empty = HashSet::new();
+    let mut list = Vec::new();
+    for (setting, height) in [(None, 15.0), (Some(25.5), 19.125)] {
+        skin.layout.width_for_note_height_scale = setting;
+        let count = build_frame_draw_list(
+            &mut list, &skin, &notes, &empty, &empty, &empty, &empty, &empty, &params(1000.0, 0), GPU_TIER_FULL,
+        );
+        assert_eq!(count, 2);
+        assert_eq!(list[1].dst, [550.0, 603.0 - height, 60.0, height]);
+        assert_eq!(list[2].dst, [610.0, 603.0 - height, 30.0, height]);
+        assert_eq!(list[3].dst, [550.0, 660.0, 60.0, 60.0]); // Receptor stays square.
+    }
+}
+
+#[test]
+fn missing_and_undecodable_caps_use_the_same_height_for_visibility() {
+    let notes = chart_notes("64,192,1000,1,0");
+    let mut p = params(1100.0, 0);
+    p.scroll_px_per_ms = 1.0; // Bottom at 753, 33 px below the viewport.
+    let empty = HashSet::new();
+    let mut list = Vec::new();
+    for mut skin in [build_skin(&empty_probe()), build_skin(&map_probe(vec![("mania-note1.png", vec![0])]))] {
+        skin.layout.column_width = vec![40.0, 20.0, 20.0, 40.0];
+        for (setting, height, visible) in [(None, 30.0, 0), (Some(24.0), 36.0, 1)] {
+            skin.layout.width_for_note_height_scale = setting;
+            let count = build_frame_draw_list(
+                &mut list, &skin, &notes, &empty, &empty, &empty, &empty, &empty, &p, GPU_TIER_FULL,
+            );
+            assert_eq!(count, visible);
+            assert_eq!(list[1].tex, SLOT_WHITE);
+            assert_eq!(list[1].dst, [550.0, 753.0 - height, 60.0, height]);
+        }
+    }
+}
+
 /// 轨道平移：pan 以 osu 单位整体平移列几何（受体/note x 全体
 /// +pan×scale，Y 不动）；皮肤模式（centered=false）pan 被忽略——
 /// ColumnStart 权威。CPU 像素侧对应断言在 tests/render.rs。
@@ -317,6 +360,57 @@ fn tail_cap_vflip_encoded_in_uv() {
     let body = &list[1];
     assert!(feq(body.dst[1], tail_y - (tail_cap_h / 2.0 + 1.0)),
         "body top reaches under the covering tail: {}", body.dst[1]);
+}
+
+#[test]
+fn hold_caps_set_seams_without_rescaling_body_tiles() {
+    let notes = chart_notes("64,192,3000,128,0,3500:0:0:0:");
+    let empty = HashSet::new();
+    let missed = HashSet::from([(0, 0)]);
+    let mut list = Vec::new();
+    // At a 30 px height reference, the 24x1 tail falls below the 2 px
+    // seam threshold even though the column itself is 60 px wide.
+    for (width, alpha, tail_height, top) in [(4, 255, 7.5, 178.25), (24, 255, 1.25, 183.0), (4, 0, 0.0, 183.0)] {
+        let mut skin = build_skin(&map_probe(vec![
+            ("mania-note1h.png", png(4, 2, [255; 4])),
+            ("mania-note1t.png", png(width, 1, [255, 255, 255, alpha])),
+            ("mania-note1l.png", png(8, 4, [255; 4])),
+        ]));
+        skin.layout.column_width = vec![40.0, 20.0, 20.0, 40.0];
+        build_frame_draw_list(
+            &mut list, &skin, &notes, &empty, &empty, &empty, &empty, &missed, &params(3000.0, 0), GPU_TIER_FULL,
+        );
+        let head = &list[list.len() - 5];
+        assert_eq!(head.dst, [550.0, 588.0, 60.0, 15.0]);
+        let tail = list.iter().find(|s| s.uv == [0.0, 1.0, 1.0, 0.0]);
+        assert_eq!(tail.is_some(), alpha != 0);
+        if let Some(tail) = tail {
+            assert_eq!(tail.dst, [550.0, 183.0 - tail_height, 60.0, tail_height]);
+            assert_eq!(tail.tint, head.tint);
+        }
+        assert!(feq(head.tint[0], 169.0 / 255.0));
+        let body = skin.meta(&skin::ElementKind::NoteBody { column: 0 }).unwrap();
+        let mut tiles = list.iter().filter(|s| s.tex == body.slot);
+        assert_eq!(tiles.next().unwrap().dst[1], top);
+        assert_eq!(tiles.next().unwrap().dst[2..], [60.0, 30.0]);
+        let last = tiles.next_back().unwrap();
+        assert_eq!(last.dst[1] + last.dst[3], 596.5);
+    }
+}
+
+#[test]
+fn overflowing_height_skips_caps_and_keeps_the_body_at_its_anchors() {
+    let notes = chart_notes("64,192,3000,128,0,3500:0:0:0:");
+    let empty = HashSet::new();
+    let mut list = Vec::new();
+    let mut skin = build_skin(&map_probe(vec![("mania-note1t.png", png(1, 2, [255; 4]))]));
+    skin.layout.width_for_note_height_scale = Some(f32::MAX);
+    let count = build_frame_draw_list(
+        &mut list, &skin, &notes, &empty, &empty, &empty, &empty, &empty, &params(3000.0, 0), GPU_TIER_FULL,
+    );
+    assert_eq!(count, 1);
+    assert_eq!(list[1].dst, [550.0, 183.0, 45.0, 420.0]);
+    assert!(list.iter().all(|s| s.dst.iter().all(|v| v.is_finite())));
 }
 
 #[test]

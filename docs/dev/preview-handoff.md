@@ -98,7 +98,7 @@ Node 直接调用正式构建的 WASM，使用 stable 画面、流速 24，新�
 - [CPU 画布测试](../../tools/tests/cpu-frame.test.mjs) 覆盖 WASM 内存增长、会话切换和像素边界。用真实回放复测时，在长条段切到 CPU，继续播放或回拖，再切回 GPU。与全程 GPU 到达同一时点的结果对照，除最高连击和分数外，还要检查 HUD 事件与画面。`renderState()` 不包含完整的 HUD 历史。
 - 性能验收用 `.\build-all.cmd -Dist -Tools`。按 [CLI 文档](cli.md) 用 `replay-check` 自动配对真实回放与谱面，覆盖 SS 和三种计分模式。若改判定恢复，比较从头播放与反复回拖到同一时点的判定序列、分数、连击、血量、长条状态、HUD 和像素。样本留在 `testdata/`，临时产物放 `temp/`。
 - 用带背景图的真实 SS 回放复验[背景暗化](lazer-mode.md)。固定计分模式和游玩时刻，对比 lazer 默认亮度与手动调整后的画面。点「恢复跟随 lazer」后应与默认画面一致，切回 stable 应保留其原有亮度，各次判定结果均应一致。
-- Rust 全套测试基线为 652 通过、0 失败、8 忽略。[本机 lazer 谱面库测试](../../src-tauri/tests/lazer_realm.rs)区分谱包未列出的音频、磁盘缺失的回放和可用文件，核对可用样本的路径、解析结果和谱面 MD5。[内置皮肤测试](../../src-tauri/tests/lazer_skin_chain.rs)按本机资源清单核对 Retro 判定图及 Classic 回退，详见 [lazer 渲染模式](lazer-mode.md)。
+- Rust 全套测试基线为 659 通过、0 失败、8 忽略。[本机 lazer 谱面库测试](../../src-tauri/tests/lazer_realm.rs)区分谱包未列出的音频、磁盘缺失的回放和可用文件，核对可用样本的路径、解析结果和谱面 MD5。[内置皮肤测试](../../src-tauri/tests/lazer_skin_chain.rs)按本机资源清单核对 Retro 判定图及 Classic 回退，详见 [lazer 渲染模式](lazer-mode.md)。
 - [recent::stable 的回放扫描测试](../../src-tauri/src/recent/stable.rs) 只查 `src-tauri/tests/fixtures/` 和 `testdata/` 顶层，两处合计至少需要 3 条真实 mania 回放，子目录中的样本不计入。
 - 换肤后旧纹理已回收。固定皮肤连续播放两分钟未复现 Windows 句柄持续增长，仍需在反馈设备上长测。
 - Issue #4 的判定条和进度条由 lazer HUD 布局控制，使用 lazer 画面时[相关设置](frontend.md)禁用并提示原因，切回 stable 保留原值。[自定义 HUD](lazer-mode.md#3-皮肤链)支持按键时长条、普通判定计数器和 Argon 判定计数器。预览与导出均保留旧版结算页，不支持 `UseResultsV2`。

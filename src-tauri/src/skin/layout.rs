@@ -8,6 +8,8 @@
 
 use crate::ini_reader::Section;
 
+const DEFAULT_COLUMN_WIDTH: f32 = 30.0;
+
 /// Default skin element naming per column, matching the osu! default skin's
 /// key-colour grouping (4K = 1-2-2-1, 7K = 1-2-1-S-1-2-1, ...). Ported
 /// verbatim from prelude `key_texture`.
@@ -48,7 +50,9 @@ pub struct ManiaLayout {
     pub stage_separation: f32,
     pub keys_under_notes: bool,
     pub upside_down: bool,
-    pub width_for_note_height_scale: Option<i32>,
+    /// lazer 源码: osu.Game/Skinning/LegacyManiaSkinDecoder.cs.
+    /// Keep the original skin.ini units in the 480-unit playfield.
+    pub width_for_note_height_scale: Option<f32>,
     /// Per-column background colour from `Colour{1..n}` (RGBA, 3-value form
     /// → alpha 255; default black — the osu! default skin's column floor).
     pub column_colours: Vec<[u8; 4]>,
@@ -248,7 +252,7 @@ impl ManiaLayout {
             column_start: 136.0,
             column_right: 19.0,
             column_spacing: vec![0.0],
-            column_width: vec![30.0],
+            column_width: vec![DEFAULT_COLUMN_WIDTH],
             column_line_width: vec![2.0],
             hit_position: 402.0,
             light_position: 413.0,
@@ -448,8 +452,11 @@ impl ManiaLayout {
         layout.stage_separation = float_or(&get, "StageSeparation", layout.stage_separation);
         layout.keys_under_notes = bool_or(&get, "KeysUnderNotes", layout.keys_under_notes);
         layout.upside_down = bool_or(&get, "UpsideDown", layout.upside_down);
-        layout.width_for_note_height_scale = get("WidthForNoteHeightScale")
-            .and_then(|v| v.trim().parse().ok());
+        layout.width_for_note_height_scale = section
+            .keys
+            .get("WidthForNoteHeightScale")
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|w| w.is_finite() && *w > 0.0);
         layout.note_body_style = int_or(&get, "NoteBodyStyle", layout.note_body_style);
         // Version gates (stable behaviour): the body-tiling engine and the
         // tail-flip default both shipped with 2.5 — older skins force
@@ -502,6 +509,16 @@ impl ManiaLayout {
         expand(&self.column_width, self.keys)
     }
 
+    /// lazer 源码: osu.Game/Skinning/LegacySkin.cs (lookupForMania).
+    /// Ignore unusable columns so one malformed width cannot hide all notes.
+    pub(crate) fn note_height_width(&self, widths: &[f32]) -> f32 {
+        let valid = |w: &f32| w.is_finite() && *w > 0.0;
+        self.width_for_note_height_scale
+            .filter(valid)
+            .or_else(|| widths.iter().copied().filter(valid).reduce(f32::min))
+            .unwrap_or(DEFAULT_COLUMN_WIDTH)
+    }
+
     /// Column spacings expanded to `keys − 1` entries.
     pub fn spacings(&self) -> Vec<f32> {
         expand(&self.column_spacing, self.keys.saturating_sub(1))
@@ -525,5 +542,45 @@ impl ManiaLayout {
             self.column_width.get(column).copied().unwrap_or(30.0) / 30.0
         };
         tex_w_1x_px / 1.6 * scale
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ManiaLayout;
+    use crate::ini_reader::parse_ini;
+
+    #[test]
+    fn note_height_uses_the_first_matching_mania_section_in_ini_units() {
+        let sections = parse_ini(
+            "[Mania]\nKeys: 7\nWidthForNoteHeightScale: 42\n\
+             [Mania]\nKeys: 4\nColumnWidth: 50,36.5,48,50\nWidthForNoteHeightScale: 62.25 // custom\n\
+             [Mania]\nKeys: 4\nWidthForNoteHeightScale: 10",
+        );
+        let four = ManiaLayout::resolve(&sections, 4);
+        let widths = four.widths();
+        assert_eq!(widths, [50.0, 36.5, 48.0, 50.0]);
+        assert_eq!(four.note_height_width(&widths), 62.25);
+        let seven = ManiaLayout::resolve(&sections, 7);
+        assert_eq!(seven.note_height_width(&seven.widths()), 42.0);
+        let five = ManiaLayout::resolve(&sections, 5);
+        assert_eq!(five.note_height_width(&five.widths()), 30.0);
+    }
+
+    #[test]
+    fn note_height_falls_back_to_the_narrowest_valid_expanded_column() {
+        let ini = "[Mania]\nKeys: 4\nColumnWidth: 58,42.5,51,60,12\n";
+        for value in ["", "0", "-0.25", "bad", "NaN", "inf", "-inf", "1e99"] {
+            let text = format!("{ini}WidthForNoteHeightScale: {value}");
+            let layout = ManiaLayout::resolve(&parse_ini(&text), 4);
+            assert_eq!(layout.note_height_width(&layout.widths()), 42.5, "{value}");
+        }
+        let mut layout = ManiaLayout::resolve(&parse_ini(ini), 4);
+        assert_eq!(layout.note_height_width(&layout.widths()), 42.5);
+        assert_eq!(layout.note_height_width(&[0.0, f32::NAN, -1.0, 35.5]), 35.5);
+        assert_eq!(layout.note_height_width(&[0.0, f32::INFINITY]), 30.0);
+        assert_eq!(layout.note_height_width(&[]), 30.0);
+        layout.width_for_note_height_scale = Some(f32::INFINITY);
+        assert_eq!(layout.note_height_width(&layout.widths()), 42.5);
     }
 }

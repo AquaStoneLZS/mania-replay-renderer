@@ -325,6 +325,10 @@ pub fn build_frame_draw_list(
     }
 
     // --- notes -----------------------------------------------------------
+    // osu 官方 wiki: Skinning/skin.ini, WidthForNoteHeightScale.
+    // lazer 源码: osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyNotePiece.cs
+    // (Update). Only the vertical scale is shared across columns.
+    let height_width = layout.note_height_width(&widths) * scale;
     let speed = p.scroll_px_per_ms;
     let first_visible =
         notes.first_visible_row(p.now_ms, speed, layout.hit_position as f32);
@@ -432,14 +436,13 @@ pub fn build_frame_draw_list(
                     // cap's vertical midline (+1px), only while the cap can
                     // actually COVER it; a released/re-grabbed head's sprite
                     // is gone and cannot cover. (draw() verbatim.)
-                    let head_cap_h =
-                        head_tex.map_or(col_w, |t| t.cap_height(col_w));
-                    let tail_cap_h = tail_tex.map_or(0.0, |t| t.cap_height(col_w));
-                    let tail_covers =
-                        tail_tex.map_or(false, |t| t.covers_seam(col_w));
+                    let head_cap_h = head_tex.map_or(height_width, |t| t.cap_height(height_width));
+                    let tail_cap_h = tail_tex.map_or(0.0, |t| t.cap_height(height_width));
+                    let tail_covers = tail_tex.is_some_and(|t| t.covers_seam(height_width));
                     let head_covers = !reheld_note
                         && !dropped_note
-                        && head_tex.map_or(true, |t| t.covers_seam(col_w));
+                        && head_cap_h.is_finite()
+                        && head_tex.is_none_or(|t| t.covers_seam(height_width));
                     let true_top = tail_y.min(head_y);
                     let tail_up = if tail_covers { tail_cap_h / 2.0 + 1.0 } else { 0.0 };
                     let head_up = if head_covers { head_cap_h / 2.0 - 1.0 } else { 0.0 };
@@ -476,9 +479,9 @@ pub fn build_frame_draw_list(
                             push_cap(
                                 out,
                                 Some(t),
-                                col_x,
-                                tail_y,
+                                [col_x, tail_y],
                                 col_w,
+                                height_width,
                                 layout.note_tail_flipped,
                                 body_gray,
                             );
@@ -489,15 +492,15 @@ pub fn build_frame_draw_list(
                 // once released or re-grabbed. (draw() verbatim — also
                 // drawn when tail_time is None.)
                 if !reheld_note && !dropped_note {
-                    push_cap(out, head_tex, col_x, head_y, col_w, false, head_missed);
+                    push_cap(out, head_tex, [col_x, head_y], col_w, height_width, false, head_missed);
                 }
             } else {
                 push_cap(
                     out,
                     skin.meta_anim(&ElementKind::Note { column: k }, p.now_ms),
-                    col_x,
-                    head_y,
+                    [col_x, head_y],
                     col_w,
+                    height_width,
                     false,
                     head_missed,
                 );
@@ -665,51 +668,30 @@ fn push_receptors(
     }
 }
 
-/// Draw a note/tail cap as a sprite: width = column width, aspect preserved
-/// from the texture, BOTTOM edge at `bottom_y` — the hit anchor. Mirror of
-/// `draw_note_cap` (+ `draw_note_cap_vflip` via `vflip`): a missing texture
-/// becomes the pink fallback block (aspect 1.0), a found-but-undecodable
-/// one its own fallback colour, a fully transparent one nothing at all.
+/// Keep the hit anchor at the bottom edge. Missing and undecodable caps
+/// have aspect 1, so their height is the shared reference width.
 fn push_cap(
     out: &mut Vec<Sprite>,
     tex: Option<&GpuTextureMeta>,
-    x: f32,
-    bottom_y: f32,
+    [x, bottom_y]: [f32; 2],
     w: f32,
+    height_width: f32,
     vflip: bool,
     gray: bool,
 ) {
+    let h = tex.map_or(height_width, |m| m.cap_height(height_width));
+    let top = bottom_y - h;
+    if !h.is_finite() || !top.is_finite() || tex.is_some_and(|m| !m.paints_any) {
+        return;
+    }
     // miss 灰化：DarkGray 乘（lazer FadeColour(Colour4.DarkGray)，
     // "matches stable" PR#37008；tint 即逐实例颜色乘）。
     let k = if gray { 169.0 / 255.0 } else { 1.0 };
-    let Some(m) = tex else {
-        // draw_note_cap's synthetic fallback Texture: aspect 1.0.
-        // 无贴图皮也要灰（与 CPU fallback cap 灰化镜像）。
-        let c = FALLBACK_CAP;
+    let Some(m) = tex.filter(|m| m.decoded) else {
+        let c = tex.map_or(FALLBACK_CAP, |m| m.fallback);
         out.push(solid(
             x,
-            bottom_y - w,
-            w,
-            w,
-            [
-                (c[0] as f32 * k) as u8,
-                (c[1] as f32 * k) as u8,
-                (c[2] as f32 * k) as u8,
-                c[3],
-            ],
-        ));
-        return;
-    };
-    // draw_texture_fit_width / draw_note_cap_vflip skip no-op textures.
-    if !m.paints_any {
-        return;
-    }
-    let h = m.cap_height(w);
-    if !m.decoded {
-        let c = m.fallback;
-        out.push(solid(
-            x,
-            bottom_y - h,
+            top,
             w,
             h,
             [
@@ -720,8 +702,8 @@ fn push_cap(
             ],
         ));
         return;
-    }
-    let mut sp = textured(m.slot, x, bottom_y - h, w, h, if vflip { UV_VFLIP } else { UV_FULL });
+    };
+    let mut sp = textured(m.slot, x, top, w, h, if vflip { UV_VFLIP } else { UV_FULL });
     sp.tint = [k, k, k, 1.0];
     out.push(sp);
 }

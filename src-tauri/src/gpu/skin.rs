@@ -38,11 +38,9 @@ pub struct GpuTextureMeta {
 }
 
 impl GpuTextureMeta {
-    /// Height a cap draws at for column width `w`: width-fit with the
-    /// texture's own aspect; the undecoded fallback block is square
-    /// (mirror of `render::cap_height_px`).
-    pub fn cap_height(&self, w: f32) -> f32 {
-        w * self.aspect
+    /// The texture aspect scales the shared note-height reference width.
+    pub fn cap_height(&self, height_width: f32) -> f32 {
+        height_width * self.aspect
     }
 
     /// Whether a cap drawn from this texture can cover the body's seam
@@ -50,11 +48,9 @@ impl GpuTextureMeta {
     /// ≥ 0.25 AND a real ≥2px drawn height; the fallback colour block is
     /// opaque by construction). See docs/dev/pitfalls §4/§5 for the 投皮
     /// skins that motivated it.
-    pub fn covers_seam(&self, w: f32) -> bool {
-        if !self.decoded {
-            return true;
-        }
-        self.opaque_ratio >= 0.25 && w * self.aspect >= 2.0
+    pub fn covers_seam(&self, height_width: f32) -> bool {
+        let h = self.cap_height(height_width);
+        h.is_finite() && (!self.decoded || (self.opaque_ratio >= 0.25 && h >= 2.0))
     }
 }
 

@@ -24,6 +24,7 @@
 - 每列的键位图写 `KeyImage{i}`，音符写 `NoteImage{i}`、长条身 `NoteImage{i}L`、长条头 `NoteImage{i}H`、长条尾 `NoteImage{i}T`，`{i}` 是从 0 起的列号。
 - 没写的列按默认名，默认名跟随 osu! 默认皮肤的按键色分组：4K 是 1-2-2-1，7K 是 1-2-1-S-1-2-1。
 - `[Mania]` 段按键数重复出现，靠段内的 `Keys` 区分；行尾的 `//` 注释会被剥掉。解析在 `ini_reader.rs`，不要手写。
+- `WidthForNoteHeightScale` 指定各列计算音符高度时共用的参考宽度，支持小数。未填写时取最窄列（[osu 官方 wiki](https://osu.ppy.sh/wiki/en/Skinning/skin.ini)）。解析失败、非正值或非有限值也按此回退。若所有列宽都无效，参考宽度用默认的 30。
 
 ## 4. 动画帧
 

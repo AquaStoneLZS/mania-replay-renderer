@@ -976,7 +976,7 @@ impl StageRenderer {
 
         // --- notes -------------------------------------------------------
         // Column x positions (px) were computed in the background walk.
-
+        let height_width = self.layout.note_height_width(&widths) * scale;
         let speed = p.scroll_px_per_ms;
         let first_visible = notes.first_visible_row(p.now_ms, speed, self.layout.hit_position as f32);
         // Upper bound: past this row time the head is more than a full
@@ -1065,6 +1065,12 @@ impl StageRenderer {
                     head_free_units
                 };
                 let head_y = head_y_units * scale;
+                let head_cap = Cap {
+                    x: col_x,
+                    bottom: head_y,
+                    width: col_w,
+                    height_width,
+                };
                 if is_hold_head {
                     // Body spans head → tail (drawn even when the head is
                     // hidden, as long as the hold is being held).
@@ -1104,19 +1110,17 @@ impl StageRenderer {
                         // and must not overlap the &mut scratch — it goes
                         // back after the last texture use.
                         let mut scratch = self.scratch.take();
-                        // Cap heights as actually drawn (bottom-anchored,
-                        // column-wide, own aspect; undecodable → square
-                        // fallback block; a missing tail texture draws no
-                        // cap at all). Animated caps pick their frame at
-                        // the chart time (continuous loop).
+                        // Match the seam to the current animation frame's
+                        // height. Undecoded caps use a 1:1 source aspect.
+                        // A missing tail with no head fallback draws no cap.
                         let head_tex = self
                             .texture_anim(&ElementKind::NoteHead { column: k }, p.now_ms)
                             .or_else(|| self.texture_anim(&ElementKind::Note { column: k }, p.now_ms));
-                        let head_cap_h = head_tex.map_or(col_w, |t| cap_height_px(t, col_w));
+                        let head_cap_h = head_tex.map_or(height_width, |t| cap_height_px(t, height_width));
                         let tail_tex = self
                             .texture_anim(&ElementKind::NoteTail { column: k }, p.now_ms)
                             .or_else(|| self.texture_anim(&ElementKind::NoteHead { column: k }, p.now_ms));
-                        let tail_cap_h = tail_tex.map_or(0.0, |t| cap_height_px(t, col_w));
+                        let tail_cap_h = tail_tex.map_or(0.0, |t| cap_height_px(t, height_width));
                         // Seam semantics (lazer DrawableHoldNote + interlude
                         // Playfield.fs): the body reaches half a cap INTO
                         // each cap's vertical midline (+1px against
@@ -1131,12 +1135,13 @@ impl StageRenderer {
                         // slice as a stray line/rectangle above the tail
                         // anchor — there the body stops
                         // exactly at the anchor, as stable shows it.
-                        let tail_covers = tail_tex.map_or(false, |t| t.covers_seam(col_w));
+                        let tail_covers = tail_tex.is_some_and(|t| t.covers_seam(tail_cap_h));
                         // A re-grabbed or released hold's head sprite is
                         // gone, so it can not cover the body's reach-under
                         // even if its texture would.
-                        let head_covers =
-                            !reheld_note && !dropped_note && head_tex.map_or(true, |t| t.covers_seam(col_w));
+                        let head_covers = !reheld_note
+                            && !dropped_note
+                            && head_tex.map_or(head_cap_h.is_finite(), |t| t.covers_seam(head_cap_h));
                         let true_top = tail_y.min(head_y);
                         let tail_up = if tail_covers { tail_cap_h / 2.0 + 1.0 } else { 0.0 };
                         let head_up = if head_covers { head_cap_h / 2.0 - 1.0 } else { 0.0 };
@@ -1181,15 +1186,10 @@ impl StageRenderer {
                             // below the canvas bottom. Flip = v2.5+ engine
                             // default, key-gated and version-gated.
                             if let Some(t) = tail_tex {
-                                if self.layout.note_tail_flipped {
-                                    draw_note_cap_vflip_maybe_gray(
-                                        pm, t, col_x, tail_y, col_w, body_gray,
-                                    );
-                                } else {
-                                    draw_note_cap_maybe_gray(
-                                        pm, t, col_x, tail_y, col_w, body_gray,
-                                    );
-                                }
+                                let tail_cap = Cap { bottom: tail_y, ..head_cap };
+                                draw_note_cap_maybe_gray(
+                                    pm, t, tail_cap, self.layout.note_tail_flipped, body_gray,
+                                );
                             }
                         }
                         self.scratch = scratch;
@@ -1210,7 +1210,7 @@ impl StageRenderer {
                             opaque_ratio: 1.0,
                             paints_any: true,
                         };
-                        draw_note_cap_maybe_gray(pm, img.unwrap_or(&fallback), col_x, head_y, col_w, head_missed);
+                        draw_note_cap_maybe_gray(pm, img.unwrap_or(&fallback), head_cap, false, head_missed);
                     }
                 } else {
                     let img = self.texture_anim(&ElementKind::Note { column: k }, p.now_ms);
@@ -1221,7 +1221,7 @@ impl StageRenderer {
                         opaque_ratio: 1.0,
                         paints_any: true,
                     };
-                    draw_note_cap_maybe_gray(pm, img.unwrap_or(&fallback), col_x, head_y, col_w, head_missed);
+                    draw_note_cap_maybe_gray(pm, img.unwrap_or(&fallback), head_cap, false, head_missed);
                 }
             }
         }
@@ -1424,11 +1424,6 @@ fn fix_px(px: &mut [u8]) {
     }
 }
 
-/// Draw a note/tail cap: width = column width, aspect preserved from the
-/// texture, with its BOTTOM edge at `bottom_y` — the hit anchor. The hit
-/// moment is when a falling note's bottom touches the judgement line, so
-/// the cap occupies [bottom_y − h, bottom_y] and a note at the line sits
-/// ON the strip (never below it). Fallback block uses aspect 1.0.
 /// miss 灰化常数：lazer FadeColour(Colour4.DarkGray)（"matches
 /// stable"，PR#37008）——DarkGray = (169,169,169)，premultiplied RGB 乘 k。
 const MISS_GRAY: f32 = 169.0 / 255.0;
@@ -1454,9 +1449,25 @@ fn tint_gray_texture(t: &mut Texture) {
     t.fallback = gray_rgba(t.fallback);
 }
 
+/// A tap or hold cap meets the judgement line at its bottom edge.
+/// Its width follows the column. Its height is the shared reference
+/// width times the texture's height-to-width ratio.
+#[derive(Clone, Copy)]
+struct Cap {
+    x: f32,
+    bottom: f32,
+    width: f32,
+    height_width: f32,
+}
+
 /// Cull before a miss can clone and tint the entire image. Leave a pixel
 /// of margin at the raster edges and keep the fallback block's clamping.
-fn skip_cap(pm: &Pixmap, tex: &Texture, x: f32, bottom: f32, w: f32, flipped: bool) -> bool {
+fn skip_cap(pm: &Pixmap, tex: &Texture, cap: Cap, flipped: bool) -> bool {
+    let Cap { x, bottom, width, height_width } = cap;
+    let height = cap_height_px(tex, height_width);
+    if !height.is_finite() {
+        return true;
+    }
     let Some(src) = tex.pixmap.as_ref() else {
         return false;
     };
@@ -1464,65 +1475,53 @@ fn skip_cap(pm: &Pixmap, tex: &Texture, x: f32, bottom: f32, w: f32, flipped: bo
         return true;
     }
     let (sw, sh) = (src.width() as f32, src.height() as f32);
-    if x < 0.0 && x + w / sw * sw < -1.0 {
+    if x < 0.0 && x + width / sw * sw < -1.0 {
         return true;
     }
     if (0.0..=pm.height() as f32).contains(&bottom) {
         return false;
     }
     // Match both transforms' operation order even for very tall sprites.
-    let span = (w * sh / sw) / sh * sh;
+    let span = height / sh * sh;
     let (top, end) = if flipped {
         (bottom - span, bottom)
     } else {
-        let top = bottom - w * (sh / sw);
+        let top = bottom - height_width * (sh / sw);
         (top, top + span)
     };
     end < -1.0 || top > pm.height() as f32 + 1.0
 }
 
-/// cap 绘制 + 可选 miss 灰化（按需克隆贴图——屏幕内 miss 数有限，克隆
-/// 成本可忽略；tiny-skia draw_pixmap 无 tint，预乘空间 RGB×k 即颜色乘）。
-fn draw_note_cap_maybe_gray(pm: &mut Pixmap, tex: &Texture, x: f32, bottom_y: f32, w: f32, gray: bool) {
-    if skip_cap(pm, tex, x, bottom_y, w, false) {
+fn draw_note_cap_maybe_gray(pm: &mut Pixmap, tex: &Texture, cap: Cap, flipped: bool, gray: bool) {
+    if skip_cap(pm, tex, cap, flipped) {
         return;
     }
-    if !gray {
-        draw_note_cap(pm, tex, x, bottom_y, w);
-        return;
+    let draw = if flipped { draw_note_cap_vflip } else { draw_note_cap };
+    if gray {
+        let mut tinted = tex.clone();
+        tint_gray_texture(&mut tinted);
+        draw(pm, &tinted, cap);
+    } else {
+        draw(pm, tex, cap);
     }
-    let mut g = tex.clone();
-    tint_gray_texture(&mut g);
-    draw_note_cap(pm, &g, x, bottom_y, w);
 }
 
-fn draw_note_cap_vflip_maybe_gray(pm: &mut Pixmap, tex: &Texture, x: f32, bottom_y: f32, w: f32, gray: bool) {
-    if skip_cap(pm, tex, x, bottom_y, w, true) {
-        return;
-    }
-    if !gray {
-        draw_note_cap_vflip(pm, tex, x, bottom_y, w);
-        return;
-    }
-    let mut g = tex.clone();
-    tint_gray_texture(&mut g);
-    draw_note_cap_vflip(pm, &g, x, bottom_y, w);
-}
-
-fn draw_note_cap(pm: &mut Pixmap, tex: &Texture, x: f32, bottom_y: f32, w: f32) {
+fn draw_note_cap(pm: &mut Pixmap, tex: &Texture, cap: Cap) {
     let aspect = match &tex.pixmap {
         Some(src) => src.height() as f32 / src.width() as f32,
         None => 1.0,
     };
-    draw_texture_fit_width(pm, tex, x, bottom_y - w * aspect, w, aspect);
+    // Keep the original rounding order for the anchor and the scale separately.
+    let top = cap.bottom - cap.height_width * aspect;
+    let h = cap_height_px(tex, cap.height_width);
+    draw_texture_scaled(pm, tex, cap.x, top, cap.width, h);
 }
 
-/// Height a cap draws at for column width `w`: width-fit with the texture's
-/// own aspect; the undecoded fallback block is square.
-fn cap_height_px(tex: &Texture, w: f32) -> f32 {
+/// Undecoded caps use a 1:1 source aspect.
+fn cap_height_px(tex: &Texture, height_width: f32) -> f32 {
     match &tex.pixmap {
-        Some(src) => w * src.height() as f32 / src.width() as f32,
-        None => w,
+        Some(src) => height_width * src.height() as f32 / src.width() as f32,
+        None => height_width,
     }
 }
 
@@ -1537,14 +1536,8 @@ impl Texture {
     /// troll tails ≈ 0). Sparse-outline caps below it would lose the
     /// ±1px reach-under — a 1px seam risk traded against a 50px troll
     /// band; recalibrate if such a skin shows up (docs/dev/pitfalls §4/§5).
-    fn covers_seam(&self, w: f32) -> bool {
-        match &self.pixmap {
-            Some(src) => {
-                self.opaque_ratio >= 0.25
-                    && w * src.height() as f32 / src.width() as f32 >= 2.0
-            }
-            None => true, // fallback colour block: opaque by construction
-        }
+    fn covers_seam(&self, height: f32) -> bool {
+        height.is_finite() && (self.pixmap.is_none() || (self.opaque_ratio >= 0.25 && height >= 2.0))
     }
 
     /// Whether painting this texture can change any pixel: an undecoded
@@ -1565,8 +1558,9 @@ impl Texture {
 /// rotation shifts it ≈1.7px and breaks the seam (docs/dev/pitfalls §5). The
 /// flip happens at draw time: the Texture may be shared with NoteHead
 /// through the fallback chain and must never be mutated.
-fn draw_note_cap_vflip(pm: &mut Pixmap, tex: &Texture, x: f32, bottom_y: f32, w: f32) {
-    let h = cap_height_px(tex, w);
+fn draw_note_cap_vflip(pm: &mut Pixmap, tex: &Texture, cap: Cap) {
+    let Cap { x, bottom: bottom_y, width: w, height_width } = cap;
+    let h = cap_height_px(tex, height_width);
     let Some(src) = tex.pixmap.as_deref() else {
         fill_block(pm, x, bottom_y - h, w, h, tex.fallback);
         return;
@@ -1591,40 +1585,6 @@ fn draw_note_cap_vflip(pm: &mut Pixmap, tex: &Texture, x: f32, bottom_y: f32, w:
         ),
         None,
     );
-}
-
-/// Draw with width = `target_w`, height from the texture's own aspect,
-/// top edge at `y`. Returns the drawn height.
-fn draw_texture_fit_width(
-    pm: &mut Pixmap,
-    t: &Texture,
-    x: f32,
-    y: f32,
-    target_w: f32,
-    fallback_aspect: f32,
-) -> f32 {
-    let Some(src) = t.pixmap.as_deref() else {
-        let h = target_w * fallback_aspect;
-        fill_block(pm, x, y, target_w, h, t.fallback);
-        return h;
-    };
-    if !t.paints_anything() {
-        return 0.0;
-    }
-    if target_w <= 0.0 {
-        return 0.0;
-    }
-    let h = target_w * src.height() as f32 / src.width() as f32;
-    let paint = PixmapPaint::default();
-    pm.draw_pixmap(
-        0,
-        0,
-        src.as_ref(),
-        &paint,
-        Transform::from_translate(x, y).pre_scale(target_w / src.width() as f32, h / src.height() as f32),
-        None,
-    );
-    h
 }
 
 /// Long-note body between the on-screen span `clip_top`..`clip_bottom`,
@@ -2104,6 +2064,72 @@ mod tests {
     }
 
     #[test]
+    fn shared_height_keeps_column_widths_and_aligns_hold_seams() {
+        let ini = b"[General]\nVersion: 2.5\n[Mania]\nKeys: 4\nColumnStart: 20\n\
+            ColumnWidth: 8,32,16,28\nColumnSpacing: 0\nColumnLineWidth: 0\n\
+            HitPosition: 400\nWidthForNoteHeightScale: 24\nColourBarline: 0,0,0,0\n";
+        let probe = |name: &str| (name == "skin.ini").then(|| ini.to_vec());
+        let mut renderer = StageRenderer::with_probe(&crate::skin::load_with(&probe, 4), &probe);
+        let mut tap = Pixmap::new(2, 1).unwrap();
+        tap.fill(Color::WHITE);
+        let mut head = Pixmap::new(2, 2).unwrap();
+        head.data_mut()[..8].fill(255); // The transparent half exposes the body seam.
+        for (kind, sprite) in [
+            (ElementKind::Note { column: 0 }, Some(tap)),
+            (ElementKind::NoteHead { column: 1 }, Some(head)),
+            (ElementKind::Note { column: 3 }, None),
+        ] {
+            let tex = build_texture(&kind, "note.png", sprite.map(Arc::new));
+            renderer.textures.insert(kind, tex);
+        }
+        let chart = crate::osu::Beatmap::parse(
+            "osu file format v14\n[General]\nMode: 3\n[Difficulty]\nCircleSize: 4\n[HitObjects]\n\
+             64,192,1000,1,0,0:0:0:0:\n192,192,1000,128,0,1160:0:0:0:0:\n\
+             320,192,1000,1,0,0:0:0:0:\n448,192,1000,1,0,0:0:0:0:\n",
+        )
+        .unwrap();
+        let notes = crate::judge::note_data(&chart).unwrap();
+        let params = FrameParams {
+            now_ms: 900.0,
+            scroll_px_per_ms: 1.0,
+            canvas_w: 640,
+            canvas_h: 480,
+            stage_centered: false,
+            stage_pan_x: 0.0,
+            pressed: 0,
+            hit_elapsed_ms: vec![],
+            light_fx: Default::default(),
+            hub: None,
+            bg_brightness: 0.0,
+        };
+        let empty = HashSet::new();
+        let pm = renderer.render(&notes, &empty, &empty, &empty, &empty, &empty, &params);
+        let pixel = |x: usize, y: usize| &pm.data()[(y * 640 + x) * 4..][..4];
+        let white = [255; 4];
+        let body = [120, 60, 200, 255];
+        let block = [220, 90, 160, 255];
+        assert_ne!(pixel(20, 287), white);
+        assert_eq!(pixel(20, 288), white);
+        assert_eq!(pixel(27, 299), white);
+        assert_ne!(pixel(28, 299), white);
+        for x in [60, 75, 76, 103] {
+            assert_ne!(pixel(x, 275), block);
+            assert_eq!(pixel(x, 276), block);
+            assert_eq!(pixel(x, 299), block);
+        }
+        // Flipped tail anchored at 140, head at 300. Body extends 1px past each centre.
+        assert_ne!(pixel(40, 126), body);
+        assert_eq!(pixel(40, 127), body);
+        assert_eq!(pixel(40, 128), white);
+        assert_eq!(pixel(40, 139), white);
+        assert_eq!(pixel(40, 140), body);
+        assert_eq!(pixel(40, 276), white);
+        assert_eq!(pixel(40, 287), white);
+        assert_eq!(pixel(40, 288), body);
+        assert_ne!(pixel(40, 289), body);
+    }
+
+    #[test]
     fn culled_caps_match_unconditional_drawing_at_canvas_edges() {
         let kind = ElementKind::NoteTail { column: 0 };
         let mut tall = Pixmap::new(2, 4096).unwrap();
@@ -2112,24 +2138,29 @@ mod tests {
         let clear = build_texture(&kind, "blank.png", Some(Arc::new(Pixmap::new(1, 1).unwrap())));
         let fallback = build_texture(&kind, "missing.png", None);
         let canvas = Pixmap::new(12, 16).unwrap();
-        assert!(skip_cap(&canvas, &tall, 1.0, -3.0, 4.0, false));
-        assert!(skip_cap(&canvas, &clear, 1.0, 10.0, 4.0, true));
+        let cap = Cap { x: 1.0, bottom: 10.0, width: 4.0, height_width: 4.0 };
+        assert!(skip_cap(&canvas, &tall, Cap { bottom: -3.0, ..cap }, false));
+        assert!(skip_cap(&canvas, &clear, cap, true));
+        let huge = Cap { height_width: f32::MAX, ..cap };
+        assert!(skip_cap(&canvas, &tall, huge, false));
+        assert!(!tall.covers_seam(cap_height_px(&tall, huge.height_width)));
         for tex in [&tall, &clear, &fallback] {
             let mut gray = tex.clone();
             tint_gray_texture(&mut gray);
-            for (x, bottom) in [
-                (2.5, -3.0), (2.5, 0.75), (-3.25, 12.0), (-6.5, 12.0),
-                (11.25, 18.0), (14.0, 18.0), (2.5, 8207.25), (2.5, 8211.0),
+            for (x, bottom, height_width) in [
+                (2.5, -3.0, 4.0), (2.5, 0.75, 4.0), (-3.25, 12.0, 2.0), (-6.5, 12.0, 8.0),
+                (11.25, 18.0, 4.0), (14.0, 18.0, 4.0), (2.5, 8207.25, 4.0), (2.5, 8211.0, 4.0),
+                (2.5, 4111.25, 2.0), (2.5, 4115.0, 2.0), (2.5, 16399.25, 8.0), (2.5, 16403.0, 8.0),
             ] {
+                let cap = Cap { x, bottom, width: 4.0, height_width };
                 for flipped in [false, true] {
                     let mut got = canvas.clone();
                     let mut expected = canvas.clone();
+                    draw_note_cap_maybe_gray(&mut got, tex, cap, flipped, true);
                     if flipped {
-                        draw_note_cap_vflip_maybe_gray(&mut got, tex, x, bottom, 4.0, true);
-                        draw_note_cap_vflip(&mut expected, &gray, x, bottom, 4.0);
+                        draw_note_cap_vflip(&mut expected, &gray, cap);
                     } else {
-                        draw_note_cap_maybe_gray(&mut got, tex, x, bottom, 4.0, true);
-                        draw_note_cap(&mut expected, &gray, x, bottom, 4.0);
+                        draw_note_cap(&mut expected, &gray, cap);
                     }
                     assert_eq!(got.data(), expected.data(), "x={x}, y={bottom}, flip={flipped}");
                 }
