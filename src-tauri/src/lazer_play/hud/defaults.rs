@@ -23,6 +23,7 @@ pub(super) const DEFAULT_COMBO: &str = "osu.Game.Screens.Play.HUD.DefaultComboCo
 pub(super) const DEFAULT_HEALTH: &str = "osu.Game.Screens.Play.HUD.DefaultHealthDisplay";
 pub(super) const DEFAULT_PROGRESS: &str = "osu.Game.Screens.Play.HUD.DefaultSongProgress";
 pub(super) const DEFAULT_KEYS: &str = "osu.Game.Screens.Play.HUD.DefaultKeyCounterDisplay";
+pub(crate) const FLOW_KEYS: &str = "osu.Game.Screens.Play.HUD.FlowKeyCounterDisplay";
 pub(super) const TRIANGLES_PP: &str = "osu.Game.Skinning.Triangles.TrianglesPerformancePointsCounter";
 pub(super) const ARGON_WEDGE: &str = "osu.Game.Screens.Play.HUD.ArgonWedgePiece";
 pub(super) const ARGON_SCORE: &str = "osu.Game.Screens.Play.HUD.ArgonScoreCounter";
@@ -31,6 +32,8 @@ pub(super) const ARGON_HEALTH: &str = "osu.Game.Screens.Play.HUD.ArgonHealthDisp
 pub(super) const ARGON_PROGRESS: &str = "osu.Game.Screens.Play.HUD.ArgonSongProgress";
 pub(super) const ARGON_KEYS: &str = "osu.Game.Screens.Play.ArgonKeyCounterDisplay";
 pub(super) const ARGON_PP: &str = "osu.Game.Screens.Play.HUD.ArgonPerformancePointsCounter";
+pub(crate) const JUDGEMENT_COUNTER: &str = "osu.Game.Screens.Play.HUD.JudgementCounter.JudgementCounterDisplay";
+pub(crate) const ARGON_JUDGEMENT_COUNTER: &str = "osu.Game.Skinning.Components.ArgonJudgementCounterDisplay";
 
 const TOP_LEFT: u32 = 9;
 const TOP_CENTRE: u32 = 17;

@@ -18,7 +18,9 @@ pub(crate) mod argon;
 mod argon_health;
 pub(crate) mod bar_error;
 mod error_meter;
+mod flow;
 pub mod health;
+mod judgement;
 pub mod leaderboard;
 pub mod legacy;
 pub(crate) mod performance;
@@ -277,7 +279,9 @@ impl HudLayout {
             (skin, numbers)
         });
         let modern = modern.as_ref().map(|(skin, numbers)| (*skin, numbers));
-        let argon = spec.argon_hud.as_ref().map(|skin| {
+        // A standalone Argon judgement display only needs the glyphs.
+        // Avoid replaying score/combo animations for that layout.
+        let argon = spec.argon_hud.as_ref().filter(|_| self.uses_argon()).map(|skin| {
             (skin, argon::Numbers::new(frame, spec.settings.classic_score_display))
         });
         let argon = argon.as_ref().map(|(skin, numbers)| (*skin, numbers));
@@ -287,6 +291,12 @@ impl HudLayout {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn has_custom(&self, kind: &str) -> bool {
+        [&self.global, &self.mania].into_iter().any(|layer| {
+            matches!(layer, HudLayer::Custom(nodes) if nodes.iter().any(|node| node.kind == kind))
+        })
+    }
+
     pub(crate) fn uses_argon(&self) -> bool {
         let uses = |layer: &HudLayer| match layer {
             HudLayer::Default(skin) => *skin == HudSkin::Argon,
@@ -338,6 +348,9 @@ impl HudLayout {
 /// playback (lazer source: osu.Game/Screens/Play/HUD/SpectatorList.cs).
 #[cfg(not(target_arch = "wasm32"))]
 fn is_in_hud_scope(kind: &str) -> bool {
+    if matches!(kind, defaults::JUDGEMENT_COUNTER | defaults::ARGON_JUDGEMENT_COUNTER | defaults::FLOW_KEYS) {
+        return true;
+    }
     kind == defaults::ARGON_GLOBAL_COMBO || [HudSkin::Legacy, HudSkin::Triangles, HudSkin::Argon].into_iter().any(|skin| {
         skin.default_components(true).contains(&kind) || skin.default_components(false).contains(&kind)
     })
@@ -353,7 +366,12 @@ impl HudLayer {
         data: &triangles::PlayData, presses: &[Vec<(f64, bool)>],
     ) -> Option<f32> {
         let draw = |canvas: &mut Canvas<'_>, kind: &str, placement: Placement, settings: Option<&Map<String, Value>>| {
-            if kind == defaults::BOX {
+            if matches!(kind, defaults::JUDGEMENT_COUNTER | defaults::ARGON_JUDGEMENT_COUNTER) {
+                let skin = spec.argon_hud.as_ref().filter(|_| kind == defaults::ARGON_JUDGEMENT_COUNTER);
+                if kind == defaults::JUDGEMENT_COUNTER || skin.is_some() {
+                    judgement::draw(canvas, viewport, placement, assets, skin, frame, settings);
+                }
+            } else if kind == defaults::BOX {
                 if let Some(settings) = settings {
                     draw_box(canvas, viewport, placement, settings);
                 } else {
@@ -421,6 +439,13 @@ impl HudLayer {
         // box is not kept), in HUD units.
         let mut lowest: Option<f32> = None;
         let mut draw = |canvas: &mut Canvas<'_>, kind: &str, placement: Placement, settings: Option<&Map<String, Value>>| {
+            if kind == defaults::FLOW_KEYS {
+                let bottom = flow::draw(canvas, viewport, placement, settings, assets.torus_bold.as_ref(), frame.now, frame.clock, presses);
+                if let Some(bottom) = bottom {
+                    lowest = Some(lowest.map_or(bottom, |l| l.max(bottom)));
+                }
+                return;
+            }
             let from = canvas.out.len();
             // `HealthDisplay`: `ShowHealthBar` off (NoFail without
             // `ShowHealthDisplayWhenCantFail`) fades it out over 300 ms

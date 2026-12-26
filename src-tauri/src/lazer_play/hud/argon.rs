@@ -63,7 +63,7 @@ impl Line {
     }
 }
 
-struct Counter {
+pub(super) struct Counter {
     foreground: Line,
     wireframe: Line,
     label: &'static str,
@@ -71,13 +71,13 @@ struct Counter {
 }
 
 impl Counter {
-    fn new(assets: &Assets, skin: &ArgonAssets, text: &str, wire: &str, label: &'static str) -> Self {
+    pub(super) fn new(assets: &Assets, skin: &ArgonAssets, text: &str, wire: &str, label: &'static str) -> Self {
         let label_width = assets.torus_bold.as_ref().filter(|_| !label.is_empty())
             .map_or(0.0, |font| 2.5 + measure(font, label, TextStyle { size: 12.0, ..Default::default() })[0]);
         Self { foreground: Line::new(assets, skin, text), wireframe: Line::new(assets, skin, wire), label, label_width }
     }
 
-    fn size(&self) -> [f32; 2] {
+    pub(super) fn size(&self) -> [f32; 2] {
         [
             self.foreground.size[0].max(self.wireframe.size[0]).max(self.label_width),
             self.foreground.size[1].max(self.wireframe.size[1]) + if self.label.is_empty() { 0.0 } else { 12.0 },
@@ -85,14 +85,30 @@ impl Counter {
     }
 
     fn draw(&self, canvas: &mut Canvas<'_>, assets: &Assets, position: Affine, opacity: f32, tint: [f32; 4]) {
+        let label = [BLUE_0[0] * tint[0], BLUE_0[1] * tint[1], BLUE_0[2] * tint[2], tint[3]];
+        self.draw_parts(canvas, assets, position, opacity, tint, label, self.size()[0]);
+    }
+
+    /// Lazer source: osu.Game/Skinning/Components/ArgonJudgementCounter.cs.
+    /// NumberContainer uses TopLeft even when its label is wider than the digits.
+    pub(super) fn draw_judgement(
+        &self, canvas: &mut Canvas<'_>, assets: &Assets, position: Affine, opacity: f32, colour: [f32; 4],
+    ) {
+        let tint = if self.label.is_empty() { colour } else { [1.0; 4] };
+        let right = self.foreground.size[0].max(self.wireframe.size[0]);
+        self.draw_parts(canvas, assets, position, opacity, tint, colour, right);
+    }
+
+    fn draw_parts(
+        &self, canvas: &mut Canvas<'_>, assets: &Assets, position: Affine, opacity: f32,
+        tint: [f32; 4], colour: [f32; 4], right: f32,
+    ) {
         if let Some(font) = assets.torus_bold.as_ref().filter(|_| !self.label.is_empty()) {
             let label = position.compose(&Affine::rect(2.5, 0.0, 1.0, 1.0));
-            let colour = [BLUE_0[0] * tint[0], BLUE_0[1] * tint[1], BLUE_0[2] * tint[2], tint[3]];
             draw_osu_text(canvas, font, label, self.label, TextStyle { size: 12.0, ..Default::default() }, colour);
         }
         let y = if self.label.is_empty() { 0.0 } else { 12.0 };
         let numbers = position.compose(&Affine::rect(0.0, y, 1.0, 1.0));
-        let right = self.size()[0];
         self.wireframe.draw(canvas, numbers, right, [tint[0], tint[1], tint[2], tint[3] * opacity]);
         self.foreground.draw(canvas, numbers, right, tint);
     }

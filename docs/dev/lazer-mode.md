@@ -29,6 +29,9 @@
 - **皮肤栈**（[frontend.md](frontend.md) §8）是在 lazer 的皮肤源链上插入多层用户皮肤，每层按 lazer 规则解析。栈底垫 lazer 自身的回退——有 legacy 层时先 Classic，最后 Triangles——不用应用内置的默认皮肤。
 - **游玩元素有三套渲染族**：Legacy（按 skin.ini 查找链）、Argon、默认的 Triangles。贴图与动画按 lazer 的 `GetTexture` / `GetAnimation` 规则从查找链取；判定动画只在提供它的那一层里找。
 - **HUD 组件按布局 json 摆放**：锚点、原点、位置、缩放、旋转；`UsesFixedAnchor` 为假时按位置推算最近的锚点。每套皮肤族有自己的默认布局。
+- **自定义判定计数器**使用当前时刻的六档判定快照。普通版和 Argon 版都支持横排、竖排、隐藏最高判定和仅显示 Miss。依据为基准版本的 lazer 源码 `osu.Game/Screens/Play/HUD/JudgementCounter/{JudgementCounterDisplay,JudgementCounter}.cs` 和 `osu.Game/Skinning/Components/{ArgonJudgementCounterDisplay,ArgonJudgementCounter}.cs`。
+- **自定义按键时长条**按每列的按下和松开时刻绘制。按住时条形增长，松开后保持长度向上移动，顶部逐渐淡出。`flow_duration` 按真实毫秒计，默认 500，可设 250–4000。`show_trigger_name` 控制 B1、B2 等标签，`accent_colour` 设置条形颜色。回拖时从已有的按键序列二分定位可见区间，保留更早开始的长按。组件锚在右上角时，mod 图标按完整组件高度避让，不随按键起伏。该组件单独兼容 `2026.1223.1-lazer`，依据为该版本的 lazer 源码 `osu.Game/Screens/Play/HUD/{FlowKeyCounterDisplay,FlowKeyCounter,KeyCounterActionTrigger}.cs` 和 `osu.Game/Screens/Play/HUDOverlay.cs`。
+- 上述组件仅在 `MainHUDComponents.json` 的自定义布局中启用，不改变三套默认布局。旧版游戏程序集缺少类型时，[布局解析](../../src-tauri/src/lazer/skin/layout.rs)仅为 `osu.Game` 程序集中的这三个完整类型名提供兼容。其他无法解析的类型仍会使整份布局失效。
 - **视觉 mod**（HD / FI / FL / Cover）的遮罩按 lazer 绘制。
 
 ## 4. 场景与时间轴
@@ -82,7 +85,8 @@
 - **面板上的星数**随当前 mod 重算（150 ms 去抖，lazer `SongSelect.DIFFICULTY_CALCULATION_DEBOUNCE`）；排序仍用库里存的无 mod 星数。
 - **试听**从谱面预览点起播、按当前倍率播放；确认时播确认音。
 - **顶部工具栏**按离线访客绘制；设置的「片头玩家资料」可以覆盖访客的姓名与头像。
-- **结算页**是回放流程实际使用的旧版 `SoloResultsScreen`（基准 tag 下没有 RankingV2）；回放成绩在该谱的本地成绩列表里只出现一次。
+- **结算页**保留旧版 `SoloResultsScreen`，回放成绩在该谱的本地成绩列表里只出现一次。基准版本已有 `RankingV2`，回放流程仍使用旧版。依据为 lazer 源码 `osu.Game/Screens/Play/ReplayPlayer.cs` 和 `osu.Game/Screens/RankingV2/SoloResultsScreenV2.cs`。
+- **新版结算页**在 `2026.1223.1-lazer` 中由 `UseResultsV2` 控制，默认关闭，见该版本的 lazer 源码 `osu.Game/Screens/Play/ReplayPlayer.cs` 和 `osu.Game/Configuration/OsuConfigManager.cs`。渲染器不跟随这个开关，预览与导出均不支持新版结算页。
 - **结算背景**沿用游玩结束时的压暗与休息提亮状态，再叠加结算页自己的模糊 10（lazer `ResultsScreen.BACKGROUND_BLUR`）与整屏灰到一半。从最后一个判定完成起不再画空轨道的整列底色，让提亮后的谱面背景透出来——这是对 lazer 原版画法的局部调整。
 - **结算段**的音乐不压低，也不混 stable 的皮肤掌声。
 

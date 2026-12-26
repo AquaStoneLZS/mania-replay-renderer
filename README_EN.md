@@ -9,7 +9,7 @@ An offline replay renderer for osu!mania, built entirely by AI: drop in a `.osr`
 - **Replays from both clients**: reads osu!stable and osu!lazer replays and finds the beatmap by MD5 in your local stable and lazer libraries, or in imported beatmap packs.
 - **Re-judged and re-scored**: judges by stable or lazer rules (ScoreV1 / ScoreV2 / lazer), with DT, NC, HT, DC, HR, EZ, Mirror, Random and more.
 - **stable render mode**: per-element skin fallback chain, multi-frame animations and lighting, SV changes, HUD, song-select intro and results screen.
-- **lazer render mode**: draws song select, loading, gameplay and results by osu!lazer's rules, using the assets of your local lazer install (experimental).
+- **lazer render mode** uses assets from your local osu!lazer installation for song select, loading, gameplay and results (experimental). Custom HUDs support scrolling keypress bars and both standard and Argon judgement counters. Previews and exports use the classic results screen even if you enable the new one in-game.
 - **Your own skins**: use skin folders or `.osk` files directly; stack several skins; missing elements are filled in by a built-in default skin, so rendering never fails on any key count.
 - **What you preview is what you export**: preview and export share the same rendering code.
 - **Hardware-encoded export**: NVENC / AMF / QSV, 4K / 1440p / 1080p / 720p, up to 240 fps.

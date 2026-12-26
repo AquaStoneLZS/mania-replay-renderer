@@ -100,6 +100,24 @@ impl Types for crate::lazer::types::TypeIndex {
     }
 }
 
+/// Older local assemblies lack these custom HUD types. Lazer source
+/// (2026.1223.1-lazer): osu.Game/Screens/Play/HUD/FlowKeyCounterDisplay.cs,
+/// osu.Game/Screens/Play/HUD/JudgementCounter/JudgementCounterDisplay.cs
+/// and osu.Game/Skinning/Components/ArgonJudgementCounterDisplay.cs.
+struct HudTypes<'a>(&'a dyn Types);
+
+impl Types for HudTypes<'_> {
+    fn resolve(&self, qualified: &str) -> Option<(TypeKey, bool)> {
+        use crate::lazer_play::hud::defaults::{ARGON_JUDGEMENT_COUNTER, FLOW_KEYS, JUDGEMENT_COUNTER};
+        self.0.resolve(qualified).or_else(|| {
+            let mut parts = qualified.split(',').map(str::trim);
+            let (name, assembly) = (parts.next()?, parts.next()?);
+            (assembly == "osu.Game" && matches!(name, FLOW_KEYS | JUDGEMENT_COUNTER | ARGON_JUDGEMENT_COUNTER))
+                .then(|| (TypeKey { name: name.into(), assembly: assembly.into() }, true))
+        })
+    }
+}
+
 /// Newtonsoft matches member names exactly first, then ignoring case.
 fn field<'a>(obj: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
     obj.get(name).or_else(|| obj.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v))
@@ -217,6 +235,8 @@ fn layout_object(v: &Value, types: &dyn Types) -> Result<Option<Layout>, ()> {
 
 /// `parseLayoutInfo` for one target's file. `None` when lazer skips it.
 pub fn parse(json: &str, target: Target, types: &dyn Types) -> Option<Layout> {
+    let hud_types = HudTypes(types);
+    let types = if target == Target::MainHUDComponents { &hud_types as &dyn Types } else { types };
     let json = json.strip_prefix('\u{feff}').unwrap_or(json)
         .replace("osu.Game.Screens.Play.SongProgress", "osu.Game.Screens.Play.HUD.DefaultSongProgress")
         .replace("osu.Game.Screens.Play.HUD.LegacyComboCounter", "osu.Game.Skinning.LegacyComboCounter")
@@ -316,6 +336,30 @@ mod tests {
         // Other targets keep the list as it is.
         let playfield = parse(json, Target::Playfield, &Fake).unwrap();
         assert_eq!(names(&playfield, None), ["LegacyDefaultComboCounter", "DefaultScoreCounter"]);
+    }
+
+    #[test]
+    fn newer_hud_components_work_with_older_assemblies_only_for_their_exact_types() {
+        struct Older;
+        impl Types for Older {
+            fn resolve(&self, name: &str) -> Option<(TypeKey, bool)> {
+                if name.starts_with("osu.Game.Skinning.LegacyScoreCounter,") { Fake.resolve(name) } else { None }
+            }
+        }
+        let json = r#"{"Version":1,"DrawableInfo":{"global":[
+            {"Type":"osu.Game.Skinning.LegacyScoreCounter, osu.Game"},
+            {"Type":"osu.Game.Screens.Play.HUD.FlowKeyCounterDisplay, osu.Game, Version=2026.1223.1.0, Culture=neutral, PublicKeyToken=null","Settings":{"flow_duration":800}},
+            {"Type":"osu.Game.Screens.Play.HUD.JudgementCounter.JudgementCounterDisplay, osu.Game"}],
+            "mania":[{"Type":"osu.Game.Skinning.Components.ArgonJudgementCounterDisplay, osu.Game"}]}}"#;
+        let layout = parse(json, Target::MainHUDComponents, &Older).unwrap();
+        assert_eq!(names(&layout, None), ["LegacyScoreCounter", "FlowKeyCounterDisplay", "JudgementCounterDisplay"]);
+        assert_eq!(names(&layout, Some("mania")), ["ArgonJudgementCounterDisplay"]);
+        assert_eq!(layout.get(None).unwrap()[1].settings.as_ref().unwrap()["flow_duration"], 800);
+        assert!(parse(json, Target::Playfield, &Older).is_none());
+        for replacement in ["FlowKeyCounterDisplay", "FlowKeyCounterDisplay, Other", "FlowKeyCounterDisplayX, osu.Game"] {
+            let invalid = json.replace("FlowKeyCounterDisplay, osu.Game", replacement);
+            assert!(parse(&invalid, Target::MainHUDComponents, &Older).is_none());
+        }
     }
 
     #[test]
