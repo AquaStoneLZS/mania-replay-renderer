@@ -24,10 +24,13 @@
 
 没装 lazer 时 lazer 模式不可用：启动回退 stable 并提示；已存的配置保留，装好后恢复。
 
+[本机谱面库测试](../../src-tauri/tests/lazer_realm.rs)按谱包的 `Files` 核对音频。谱面写有音频名但包内未列出时，应解析为空。已列出的音频必须解析到正确的存储路径且文件存在。回放按存储哈希核对路径，文件确实缺失时检查最近列表已排除该条目。其他读取错误、解析失败和谱面 MD5 不符仍会报错。依据为 lazer 源码 `osu.Game/Beatmaps/BeatmapSetInfoExtensions.cs`、`osu.Game/Extensions/ModelExtensions.cs` 和 `osu.Game/Scoring/ScoreInfo.cs`。
+
 ## 3. 皮肤链
 
 - **皮肤栈**（[frontend.md](frontend.md) §8）是在 lazer 的皮肤源链上插入多层用户皮肤，每层按 lazer 规则解析。栈底垫 lazer 自身的回退——有 legacy 层时先 Classic，最后 Triangles——不用应用内置的默认皮肤。
 - **游玩元素有三套渲染族**：Legacy（按 skin.ini 查找链）、Argon、默认的 Triangles。贴图与动画按 lazer 的 `GetTexture` / `GetAnimation` 规则从查找链取；判定动画只在提供它的那一层里找。
+- [内置皮肤测试](../../src-tauri/tests/lazer_skin_chain.rs)按本机资源清单核对 Retro 的 Great 判定。Retro 自带 `mania-hit300.png` 时取本层 1 倍图，缺少时回退到 Classic 的 `mania-hit300@2x.png`。检查提供层、文件名和缩放倍数。依据为 lazer 源码 `osu.Game/Skinning/SkinManager.cs` 和 `osu.Game.Rulesets.Mania/Skinning/Legacy/ManiaLegacySkinTransformer.cs`。
 - **HUD 组件按布局 json 摆放**：锚点、原点、位置、缩放、旋转；`UsesFixedAnchor` 为假时按位置推算最近的锚点。每套皮肤族有自己的默认布局。
 - **自定义判定计数器**使用当前时刻的六档判定快照。普通版和 Argon 版都支持横排、竖排、隐藏最高判定和仅显示 Miss。依据为基准版本的 lazer 源码 `osu.Game/Screens/Play/HUD/JudgementCounter/{JudgementCounterDisplay,JudgementCounter}.cs` 和 `osu.Game/Skinning/Components/{ArgonJudgementCounterDisplay,ArgonJudgementCounter}.cs`。
 - **自定义按键时长条**按每列的按下和松开时刻绘制。按住时条形增长，松开后保持长度向上移动，顶部逐渐淡出。`flow_duration` 按真实毫秒计，默认 500，可设 250–4000。`show_trigger_name` 控制 B1、B2 等标签，`accent_colour` 设置条形颜色。回拖时从已有的按键序列二分定位可见区间，保留更早开始的长按。组件锚在右上角时，mod 图标按完整组件高度避让，不随按键起伏。该组件单独兼容 `2026.1223.1-lazer`，依据为该版本的 lazer 源码 `osu.Game/Screens/Play/HUD/{FlowKeyCounterDisplay,FlowKeyCounter,KeyCounterActionTrigger}.cs` 和 `osu.Game/Screens/Play/HUDOverlay.cs`。

@@ -7,6 +7,7 @@ use md5::{Digest, Md5};
 use osr_reply_loader::{
     beatmap_resources,
     lazer::{install, library, realm::Realm},
+    recent,
 };
 
 fn open() -> Option<(Realm, PathBuf)> {
@@ -21,8 +22,8 @@ fn md5_of(path: &Path) -> String {
     Md5::digest(std::fs::read(path).unwrap()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Every sampled live beatmap resolves to a stored chart whose MD5 is the
-/// beatmap's, plus its audio and background files.
+/// Every sampled live beatmap resolves to its chart and the sidecars
+/// actually listed by its set.
 #[test]
 fn beatmaps_resolve_to_their_stored_files() {
     let Some((realm, dir)) = open() else { return };
@@ -30,6 +31,7 @@ fn beatmaps_resolve_to_their_stored_files() {
     assert!(!beatmaps.is_empty());
     let step = (beatmaps.len() / 200).max(1);
     let mut checked = 0;
+    let (mut audio, mut unlisted) = (0, 0);
     for beatmap in beatmaps.rows().step_by(step) {
         let Some(md5) = beatmap.string("MD5Hash").unwrap() else { continue };
         let Some(found) = library::find_beatmap(&realm, &dir, md5).unwrap() else { continue };
@@ -37,8 +39,23 @@ fn beatmaps_resolve_to_their_stored_files() {
         let text = String::from_utf8_lossy(&std::fs::read(&found.chart).unwrap()).into_owned();
         let resources = beatmap_resources::collect(&text, &found.files);
         let metadata = beatmap.link("Metadata").unwrap().unwrap();
-        if !metadata.string("AudioFile").unwrap().unwrap_or("").is_empty() {
-            assert!(resources.audio_path.as_ref().is_some_and(|p| p.is_file()), "audio of {md5}");
+        let name = metadata.string("AudioFile").unwrap().unwrap_or("");
+        if !name.is_empty() {
+            // lazer 2026.1117.0-lazer, osu.Game/Beatmaps/BeatmapSetInfoExtensions.cs:
+            // GetFile matches the set's Files, not the metadata alone.
+            let set = beatmap.link("BeatmapSet").unwrap().unwrap();
+            let listed = set.links("Files").unwrap().into_iter()
+                .find(|f| f.string("Filename").unwrap().is_some_and(|n| n.eq_ignore_ascii_case(name)));
+            if let Some(usage) = listed {
+                let hash = usage.link("File").unwrap().unwrap().string("Hash").unwrap().unwrap();
+                let path = library::store_path(&dir, hash).unwrap();
+                assert_eq!(resources.audio_path.as_ref(), Some(&path), "audio of {md5}");
+                assert!(path.is_file(), "audio of {md5}");
+                audio += 1;
+            } else {
+                assert!(resources.audio_path.is_none(), "unlisted audio of {md5}");
+                unlisted += 1;
+            }
         }
         if let Some(background) = &resources.background {
             assert!(background.path.is_file(), "background of {md5}");
@@ -46,7 +63,8 @@ fn beatmaps_resolve_to_their_stored_files() {
         checked += 1;
     }
     assert!(checked > 0, "no live beatmap among {} rows", beatmaps.len());
-    eprintln!("checked {checked} of {} beatmaps", beatmaps.len());
+    assert!(audio > 0 || unlisted == 0, "none of {unlisted} audio references listed in their sets");
+    eprintln!("checked {checked} of {} beatmaps, {audio} audio files, {unlisted} unlisted", beatmaps.len());
 }
 
 /// Replays lazer itself stored for mania scores find their beatmap (a
@@ -55,8 +73,11 @@ fn beatmaps_resolve_to_their_stored_files() {
 fn stored_lazer_replays_find_their_beatmap() {
     let Some((realm, dir)) = open() else { return };
     let scores = realm.table("Score").unwrap();
-    let mut checked = 0;
-    for score in scores.rows().step_by((scores.len() / 200).max(1)) {
+    let recent = recent::lazer::scan(&realm, &dir).unwrap();
+    let (mut live, mut other) = (Vec::new(), Vec::new());
+    let mut has_live_link = false;
+    let mut missing = 0;
+    for score in scores.rows() {
         let ruleset = score.link("Ruleset").unwrap().and_then(|r| r.string("ShortName").unwrap());
         if ruleset != Some("mania") || score.bool("DeletePending").unwrap() {
             continue;
@@ -67,19 +88,58 @@ fn stored_lazer_replays_find_their_beatmap() {
                 continue;
             }
             let hash = usage.link("File").unwrap().unwrap().string("Hash").unwrap().unwrap();
-            let bytes = std::fs::read(library::store_path(&dir, hash).unwrap()).unwrap();
+            // lazer 2026.1117.0-lazer, osu.Game/Scoring/ScoreInfo.cs:
+            // BeatmapInfo may be absent, but a link must agree with BeatmapHash.
+            let linked = score.link("BeatmapInfo").unwrap();
+            if let Some(beatmap) = linked {
+                assert_eq!(beatmap.string("Hash").unwrap().unwrap(), score.string("BeatmapHash").unwrap().unwrap());
+            }
+            let set = linked.and_then(|b| b.link("BeatmapSet").unwrap());
+            let required = set.is_some_and(|s| !s.bool("DeletePending").unwrap());
+            has_live_link |= required;
+            // Cross-check GetStoragePath (osu.Game/Extensions/ModelExtensions.cs)
+            // before distinguishing missing store entries from lookup errors.
+            assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+            let path = dir.join("files").join(&hash[..1]).join(&hash[..2]).join(hash);
+            assert_eq!(library::store_path(&dir, hash).unwrap(), path);
+            if !path.try_exists().unwrap() {
+                assert!(!recent.iter().any(|r| r.replay_path == path), "missing replay listed");
+                missing += 1;
+                continue;
+            }
+            if required {
+                live.push((linked, path));
+            } else {
+                other.push((linked, path));
+            }
+        }
+    }
+    // Sample after filtering. Even a single live mania replay among thousands
+    // of unrelated scores must exercise the chart lookup.
+    let step = ((live.len() + other.len()) / 200).max(1);
+    let (mut checked, mut parsed) = (0, 0);
+    for (required, files) in [(true, &live), (false, &other)] {
+        for (linked, path) in files.iter().step_by(step) {
+            let bytes = std::fs::read(path).unwrap();
             let replay = osr_reply_loader::osr::Replay::parse(&bytes).unwrap();
-            // `BeatmapHash` is the chart's SHA-256; the MD5 sits on the beatmap.
-            if let Some(beatmap) = score.link("BeatmapInfo").unwrap() {
+            parsed += 1;
+            if let Some(beatmap) = linked {
                 assert_eq!(beatmap.string("MD5Hash").unwrap(), Some(replay.beatmap_md5.as_str()));
             }
-            if let Some(found) = library::find_beatmap(&realm, &dir, &replay.beatmap_md5).unwrap() {
+            let found = library::find_beatmap(&realm, &dir, &replay.beatmap_md5).unwrap();
+            if required {
+                assert!(found.is_some(), "live beatmap missing for stored replay");
+            }
+            if let Some(found) = found {
                 assert_eq!(md5_of(&found.chart), replay.beatmap_md5);
                 checked += 1;
             }
         }
     }
-    eprintln!("{checked} stored mania replays matched their beatmap");
+    assert!(parsed > 0 || missing == 0, "all {missing} replay files missing");
+    assert!(!has_live_link || !live.is_empty(), "all replays linked to live beatmaps missing");
+    assert!(checked > 0 || (!has_live_link && recent.is_empty()), "no replay matched a beatmap");
+    eprintln!("{parsed} stored mania replays parsed, {checked} matched, {missing} missing from disk");
 }
 
 /// Every `GroupMode` presents the local library: groups come in ascending
