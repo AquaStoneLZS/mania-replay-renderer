@@ -8,11 +8,13 @@
 
 - **GPU 管线**（`gpu/`）：预览与导出共用。绘制列表把皮肤贴图拼成精灵几何，同一套 wgpu 管线把它画到 WebView 的画布（WebGPU 优先，WebGL2 兜底）或原生的离屏表面。着色器只有一份 WGSL，wasm 管线和原生验证测试都编译它。
 - **CPU 渲染器**（`render/`）：tiny-skia 的单帧渲染器，输入是加载好的皮肤、谱面数据和这一帧的状态（时间、卷速、按下的键、判定器给出的命中与按住集合）。它是预览的兜底，也是 GPU 管线的对照参照。
-- 选曲和结算两个场景只有 GPU 绘制；CPU 管线停在游玩画面并提示一次（[frontend.md](frontend.md) §12）。
+- 选曲和结算两个场景只有 GPU 绘制。CPU 管线分别停在当前画面模式的游玩起点和终点，并提示一次（[frontend.md](frontend.md) §12）。
 
 ### CPU 预览如何读帧
 
-[StageRenderer::render_cpu](../../src-tauri/src/render/mod.rs) 每帧先把缓存的静态底图复制到复用的画布，再叠画动态内容。画布由渲染器持有，整帧不透明。[WASM 接口](../../src-tauri/src/wasm.rs) 直接提供画布的 RGBA8 像素，无帧头，也无需把画面另存到输出缓冲。
+stable 画面由 [StageRenderer::render_cpu](../../src-tauri/src/render/mod.rs) 先把缓存的静态底图复制到复用的画布，再叠画动态内容。lazer 画面由 [RenderSession::collect_lazer_play_frame](../../src-tauri/src/session.rs) 按当前皮肤、HUD 布局和判定历史生成与 GPU 共用的绘制指令和模糊图层，再由 [lazer_cpu](../../src-tauri/src/render/lazer_cpu.rs) 软件绘制。场景未就绪时显示黑底。两种画面复用同一张不透明画布，[WASM 接口](../../src-tauri/src/wasm.rs) 直接提供 RGBA8 像素，无帧头，也无需把画面另存到输出缓冲。
+
+lazer 的全屏背景和 stable 静态底图共用一块缓存。背景可独立绘制时，按贴图版本、背景绘制指令、模糊图层和画布尺寸复用结果。lazer 背景占用这块缓存期间，GPU 无法把它当作 stable 静态底图读取。切回 stable 或 GPU 需要底图时，重新生成并递增上传版本。没有可缓存背景的 lazer 帧不会覆盖原有的 stable 底图。
 
 整帧绘制完成后，[前端](../../src/js/core/cpu-frame.js) 先取 `framePtr()`、`frameLen()`、`frameWidth()` 和 `frameHeight()`，最后再读 `memory.buffer`。检查地址范围和字节数（宽 × 高 × 4）后，用这块内存创建像素视图并同步调用 `putImageData`。WASM 内存增长会使旧视图失效，下一帧也会改写画布，因此不能跨帧或跨会话保留视图。
 
@@ -32,13 +34,27 @@
 
 ### CPU 预览按行分配光效
 
-`framePrepare` 同步画完整帧。`framePrepareSplit` 同样只推进一次判定，在游玩段仅暂缓最后一层加法光效（`LightingN` 和 `LightingL`）。轨道光效仍按原顺序在主线程绘制。暂缓的命令按绘制顺序记录源贴图地址、宽高、目标矩形和透明度，渲染器持有对应的贴图引用，直到下一次 CPU 绘帧或释放会话。没有命令时画面已经完整。
+`framePrepare` 同步画完整帧。`framePrepareSplit` 同样只推进一次判定，仅在 stable 游玩段暂缓最后一层加法光效（`LightingN` 和 `LightingL`）。轨道光效仍按原顺序在主线程绘制。暂缓的命令按绘制顺序记录源贴图地址、宽高、目标矩形和透明度，渲染器持有对应的贴图引用，直到下一次 CPU 绘帧或释放会话。没有命令时画面已经完整。切到 lazer 画面时清空暂缓的光效。
 
 [调度器](../../src/js/core/cpu-lights.js) 把光效覆盖区域按行划分，主线程与 [Worker](../../src-tauri/src/render/light_worker.rs) 各自处理互不重叠的矩形。每个矩形内仍依次处理全部相交光效，每次叠加后取整。双线性采样使用整张画布的坐标，只有目标像素的写入地址相对矩形起点计算。这样跨轨道的光效也能与同步绘制逐像素一致。
 
 `cpuLightBand(start, end)` 仅返回与分片相交的命令，在每条命令末尾追加所需的源贴图行范围。由于纵向采样位置单调递增，用分片内首尾两个目标像素就能确定范围，包含双线性插值需要的相邻行。若多条命令使用同一张贴图，就合并为覆盖它们的最小连续行段。采样时仍按原图高度换算坐标，再减去源行起点。
 
 每个 Worker 复用一块 2 MiB 的 WASM 缓冲，依次存放目标矩形和所需的源贴图行。超出容量时由主线程处理。主线程调用 `blendCpuRows(start, end)` 合成指定行（含起点，不含终点），也可补画失败的分片。每行只合成一次，已取消的帧不能再写回画布。
+
+### lazer 的 CPU 游玩画面分片
+
+连续播放时，主线程调用 `framePrepareLazer` 推进一次判定、生成整帧绘制指令并处理背景。[分片逻辑](../../src-tauri/src/render/lazer_cpu/tiles.rs) 按舞台各列的预计绘制量，把舞台切成互不重叠的竖条。光效横向延伸较远时，主线程可以同时绘制左右边缘，减少传输量。负载低、图层依赖无法拆分，或预检发现超大贴图使所有候选分片都无法传输时，直接画完整帧并返回空列表。暂停定位、拖动和游玩段外的冻结帧始终同步绘制。
+
+[调度器](../../src/js/core/cpu-lights.js) 按需为每个 Worker 分配一块 2 MiB 的 `ArrayBuffer`。主线程调用 `lazerTile(i, target)`，把该区域的底图像素、所需贴图区域和绘制指令写入缓冲，得到[分片数据](../../src-tauri/src/render/lazer_cpu/packet.rs)的实际长度。主线程只把有效部分的视图发给 Worker，同时转移整块缓冲的所有权。
+
+[Worker](../../src/js/core/cpu-lazer-worker.js) 用主线程已编译的预览 WASM 模块创建独立实例，无需创建回放会话。`renderLazerTile` 把紧凑排列的 RGBA 像素写回缓冲开头。Worker 将像素视图和原缓冲一起转回。主线程核对视图偏移为零、像素字节数与矩形一致、底层缓冲仍为 2 MiB，再保留整块缓冲供下一帧使用。取消的帧可回收有效缓冲，不能写回画布。
+
+主线程派发完任务后绘制自己的竖条，用 `drawLazerTile(i)` 补画无法发送或未成功返回的分片，按行写回成功返回的分片，最后由 `finishLazerFrame` 叠画 HUD 等上层内容。
+
+stable 和 lazer 共用一个线程池，含主线程最多四路。切换画面模式或切到 GPU 时终止原有 Worker，空闲的 Worker 各自在 5 秒后释放。更换会话、替换场景、改动卷速或暗化等操作会取消未完成的帧，旧分片不能覆盖新画面。
+
+每个绘制任务等待上限为 50 毫秒。超时或收到异常结果时，保留成功的分片，主线程补齐剩余区域并回收原线程池。lazer 首次失败后先用单线程绘制 5 秒，再按负载尝试并行。成功完成一帧并行任务后清零失败次数，连续两次失败则停用当前模式的并行绘制。Worker 初始化失败或 stable 光效任务出错时直接停用，不重试。
 
 ## 2. 坐标与舞台
 

@@ -244,6 +244,32 @@ impl WasmPreview {
         self.session.frame_prepare_split(now_ms)
     }
 
+    #[wasm_bindgen(js_name = framePrepareLazer)]
+    pub fn frame_prepare_lazer(&mut self, now_ms: f32, limit: usize) -> Vec<u32> {
+        self.session.frame_prepare_lazer(now_ms, limit)
+    }
+
+    #[wasm_bindgen(js_name = lazerTile)]
+    pub fn lazer_tile(&self, index: usize, target: &js_sys::Uint8Array) -> usize {
+        let bytes = self.session.lazer_tile(index);
+        let len = bytes.len();
+        if len == 0 || len > target.length() as usize {
+            return 0;
+        }
+        target.subarray(0, len as u32).copy_from(&bytes);
+        len
+    }
+
+    #[wasm_bindgen(js_name = drawLazerTile)]
+    pub fn draw_lazer_tile(&mut self, index: usize) {
+        self.session.draw_lazer_tile(index);
+    }
+
+    #[wasm_bindgen(js_name = finishLazerFrame)]
+    pub fn finish_lazer_frame(&mut self) -> bool {
+        self.session.finish_lazer_frame()
+    }
+
     #[wasm_bindgen(js_name = cpuLightBand)]
     pub fn cpu_light_band(&self, start: usize, end: usize) -> Vec<f64> {
         self.session.cpu_light_band(start, end)

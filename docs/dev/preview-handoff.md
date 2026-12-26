@@ -12,7 +12,7 @@
 
 [CPU 预览](rendering.md) 直接读取绘制画布，保留静态底图和画布复用。打开回放时通常先用 CPU 画首帧，再切到 GPU。省去独立的输出缓冲后，这类会话也少保留一份 1080p 像素数据（约 7.91 MiB）。WASM 线性内存容量和进程物理内存需要分别实测。
 
-CPU 会推进判定和计分，但不记录 lazer HUD 历史。切回 GPU 时，[RenderSession::prepare_gpu](../../src-tauri/src/session.rs) 在进入 lazer 游玩帧时检查历史条数。若少于计分器已处理的事件数，就复用回拖时的重建流程，恢复 HUD 动画和 V1 长条的最高连击。没有缺口时，切换本身不触发重判。检查放在游玩帧入口，避免结算淡出时每帧额外重判。
+lazer 游玩帧在 CPU 和 GPU 上都由 [RenderSession::collect_lazer_play_frame](../../src-tauri/src/session.rs) 推进判定和计分、记录 HUD 历史，并按当前皮肤栈生成绘制指令。切换管线本身不触发重判。如果查询结算成绩等操作已推进计分，导致 HUD 记录少于计分器已处理的事件数，则在返回游玩时复用回拖的重建流程，恢复 HUD 动画和 V1 长条的最高连击。结算淡出期间跳过这项检查。
 
 ## 已有保障
 
@@ -72,7 +72,7 @@ Node 直接调用正式构建的 WASM，使用 stable 画面、流速 24，新�
 
 ### CPU 光效并行（D1–D4）
 
-仅在 CPU 连续播放游玩段时，[按行分配击中和长条光效](rendering.md#cpu-预览按行分配光效)。判定和计分由主线程推进一次，暂停定位和拖动同步绘制。[调度器](../../src/js/core/cpu-lights.js) 累加各光效在画布内的矩形面积，重叠部分分别计入。低于 15 万像素用单线程，达到 15 万、26 万时分别尝试 2 路、4 路，均计入主线程，受设备并发能力限制。
+仅在 CPU 连续播放 stable 游玩段时，[按行分配击中和长条光效](rendering.md#cpu-预览按行分配光效)。判定和计分由主线程推进一次，暂停定位和拖动同步绘制。[调度器](../../src/js/core/cpu-lights.js) 累加各光效在画布内的矩形面积，重叠部分分别计入。低于 15 万像素用单线程，达到 15 万、26 万时分别尝试 2 路、4 路，均计入主线程，受设备并发能力限制。
 
 每个 Worker 只接收所在分片和采样所需的贴图行。传输缓冲与 WASM 工作缓冲各限 2 MiB，最多 3 个 Worker，合计上限 12 MiB，另有运行时开销。超限整帧同步处理。任务失败或超过 50 ms，由主线程补画缺失行并停用并行。取消的帧不再写回。各 Worker 空闲 5 秒后独立释放。
 
@@ -92,13 +92,27 @@ Node 直接调用正式构建的 WASM，使用 stable 画面、流速 24，新�
 - **内存**。内置皮肤播放真实 V1 回放 60 秒，主 WASM 线性内存保持 71 MiB，传输缓冲合计峰值 2.44 MiB。播放中 Worker 从 3 个减至 1 个再恢复，暂停 5.3 秒后全部释放。单独测得每个 Worker 首次分配后的 WASM 线性内存为 2.19 MiB，含工作缓冲。上述容量不含浏览器进程的其他开销。
 - **音画时钟**。静音 Chromium 加载真实 SS 回放及歌曲，3 段共 513 帧，播放进度跟随音频时钟。画面目标时刻与提交时音频时钟的绝对差，各段 P95 均不超过 7.1 ms。此项未计入扬声器和屏幕延迟，音画同步和回拖手感以桌面实测为准。
 
+### lazer 的 CPU 游玩画面并行（E1–E4）
+
+[舞台分片](rendering.md#lazer-的-cpu-游玩画面分片)与 stable 光效共用线程池。主线程负责判定、背景和 HUD，按舞台绘制量把竖条分给至多 3 个 Worker。每个分片的裁剪贴图合计限 256 KiB，超限由主线程补画。Argon 的同色水平直线段每行只计算一次源颜色，弧形边缘仍逐像素计算。
+
+Chromium 加载正式构建的 WASM，使用真实 SS 回放和 1080p 画布，预热后从谱面 31,071 毫秒起每隔 8 毫秒取一帧。下表为纯绘制耗时中位数，单位为毫秒。测量时后台有本地编译，未计入画布上传，不能换算成桌面帧率。
+
+| 皮肤 | 同版单路绘制（40 帧） | 2 路（96 帧） | 4 路（96 帧） |
+|---|---:|---:|---:|
+| Argon | 22.7 | 15.5 | 11.4 |
+| Triangles | 27.95 | 19.0 | 12.0 |
+
+- **画面与判定**。以原同步 CPU 帧为基准，分别限制为 1、2、4 路，包含按负载回退的帧。SS 四套皮肤 432 组、长条 96 组、DT V2 和 lazer 各 48 组，共 624 组像素及公开状态一致。Windows 隐藏的 WebView2 窗口另测两套皮肤各 6 帧，4 路与单路完全一致。复测时读取[调度器](../../src/js/core/cpu-lights.js)的 `lastThreads` 区分实际路数。
+- **内存**。Argon 和 Triangles 各独立测 1,800 帧，主 WASM 线性内存容量在各自采样段内保持恒定。3 个 Worker 的独立线性内存合计分别约 10.1、14.0 MiB。每路输入与输出复用一块 2 MiB 传输缓冲，三路另计 6 MiB。每 300 帧采样一次 Chromium 渲染进程私有内存。以各自启用线程前的占用为基准，采样中最大的增量分别约为 60、52 MiB。采样可能漏掉瞬时峰值，不能据此推断进程内存上限。两组暂停 5.35 秒后 Worker 均已全部释放。
+
 ## 复验与待查
 
-- 前端运行 `node --test tools/tests/*.test.mjs`，基线为 48 项通过。重点看 [光效分配与回退](../../tools/tests/cpu-lights.test.mjs)、[音效失效与异步取消](../../tools/tests/preview-cues.test.mjs) 和 [拖动边界](../../tools/tests/timeline-scrub.test.mjs)。这些测试使用模拟接口，真实回放仍需单独测。
+- 前端运行 `node --test tools/tests/*.test.mjs`，基线为 80 项通过。重点看 [光效分配与回退](../../tools/tests/cpu-lights.test.mjs)、[lazer 舞台分片与回收](../../tools/tests/cpu-lazer.test.mjs)、[播放循环与取消](../../tools/tests/preview-perf.test.mjs)、[音效失效与异步取消](../../tools/tests/preview-cues.test.mjs) 和 [拖动边界](../../tools/tests/timeline-scrub.test.mjs)。这些测试使用模拟接口，真实回放仍需单独测。
 - [CPU 画布测试](../../tools/tests/cpu-frame.test.mjs) 覆盖 WASM 内存增长、会话切换和像素边界。用真实回放复测时，在长条段切到 CPU，继续播放或回拖，再切回 GPU。与全程 GPU 到达同一时点的结果对照，除最高连击和分数外，还要检查 HUD 事件与画面。`renderState()` 不包含完整的 HUD 历史。
 - 性能验收用 `.\build-all.cmd -Dist -Tools`。按 [CLI 文档](cli.md) 用 `replay-check` 自动配对真实回放与谱面，覆盖 SS 和三种计分模式。若改判定恢复，比较从头播放与反复回拖到同一时点的判定序列、分数、连击、血量、长条状态、HUD 和像素。样本留在 `testdata/`，临时产物放 `temp/`。
 - 用带背景图的真实 SS 回放复验[背景暗化](lazer-mode.md)。固定计分模式和游玩时刻，对比 lazer 默认亮度与手动调整后的画面。点「恢复跟随 lazer」后应与默认画面一致，切回 stable 应保留其原有亮度，各次判定结果均应一致。
-- Rust 全套测试基线为 659 通过、0 失败、8 忽略。[本机 lazer 谱面库测试](../../src-tauri/tests/lazer_realm.rs)区分谱包未列出的音频、磁盘缺失的回放和可用文件，核对可用样本的路径、解析结果和谱面 MD5。[内置皮肤测试](../../src-tauri/tests/lazer_skin_chain.rs)按本机资源清单核对 Retro 判定图及 Classic 回退，详见 [lazer 渲染模式](lazer-mode.md)。
+- Rust 全套测试基线为 686 通过、0 失败、8 忽略。[本机 lazer 谱面库测试](../../src-tauri/tests/lazer_realm.rs)区分谱包未列出的音频、磁盘缺失的回放和可用文件，核对可用样本的路径、解析结果和谱面 MD5。[内置皮肤测试](../../src-tauri/tests/lazer_skin_chain.rs)按本机资源清单核对 Retro 判定图及 Classic 回退，详见 [lazer 渲染模式](lazer-mode.md)。
 - [recent::stable 的回放扫描测试](../../src-tauri/src/recent/stable.rs) 只查 `src-tauri/tests/fixtures/` 和 `testdata/` 顶层，两处合计至少需要 3 条真实 mania 回放，子目录中的样本不计入。
 - 换肤后旧纹理已回收。固定皮肤连续播放两分钟未复现 Windows 句柄持续增长，仍需在反馈设备上长测。
 - Issue #4 的判定条和进度条由 lazer HUD 布局控制，使用 lazer 画面时[相关设置](frontend.md)禁用并提示原因，切回 stable 保留原值。[自定义 HUD](lazer-mode.md#3-皮肤链)支持按键时长条、普通判定计数器和 Argon 判定计数器。预览与导出均保留旧版结算页，不支持 `UseResultsV2`。

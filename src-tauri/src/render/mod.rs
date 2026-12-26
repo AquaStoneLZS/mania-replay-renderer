@@ -15,6 +15,8 @@
 //! or failing to decode render as flat colour blocks, so any key count
 //! always renders.
 
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) mod lazer_cpu;
 mod light;
 pub mod scroll;
 
@@ -215,6 +217,9 @@ pub struct StageRenderer {
     /// Cached static stage layer (background/columns/lines/sides/hint):
     /// rebuilt only when its KEY changes and blitted per frame.
     static_layer: Option<Pixmap>,
+    /// When set, the shared static layer holds a CPU-only lazer background.
+    #[cfg(any(target_arch = "wasm32", test))]
+    lazer_background: Option<lazer_cpu::BackgroundKey>,
     /// 静态层构建键（显式失效键 + 轨道平移）：canvas 尺寸 + BG 亮度
     /// + stage 居中/皮肤布局 + 平移量——判别逻辑见 [`StaticLayerKey`]。
     static_layer_key: StaticLayerKey,
@@ -423,6 +428,8 @@ impl StageRenderer {
             frame: None,
             pending_lights: Vec::new(),
             static_layer: None,
+            #[cfg(any(target_arch = "wasm32", test))]
+            lazer_background: None,
             static_layer_key: StaticLayerKey {
                 w: 0,
                 h: 0,
@@ -459,6 +466,12 @@ impl StageRenderer {
     /// + stage 布局/平移（[`StaticLayerKey`]）；任何重建递增版本号供 GPU
     /// 侧重传判定。
     fn ensure_static_layer(&mut self, p: &FrameParams, scale: f32) {
+        // A CPU lazer background may have replaced a matching stable layer.
+        // Rebuild it and bump the GPU upload version through the normal path.
+        #[cfg(any(target_arch = "wasm32", test))]
+        if self.lazer_background.take().is_some() {
+            self.static_layer = None;
+        }
         debug_assert!(p.stage_pan_x.is_finite(), "static-layer pan key must be finite");
         let brightness = normalize_bg_brightness(f64::from(p.bg_brightness));
         let [w, h] = [p.canvas_w, p.canvas_h].map(|v| (v as f32 * scale).round() as u32);
@@ -486,6 +499,10 @@ impl StageRenderer {
     /// submit time). Fourth item = rebuild VERSION: the GPU pipeline uses
     /// it as the re-upload key.
     pub fn cached_static_layer(&self) -> Option<(&[u8], u32, u32, u32)> {
+        #[cfg(any(target_arch = "wasm32", test))]
+        if self.lazer_background.is_some() {
+            return None;
+        }
         self.static_layer
             .as_ref()
             .map(|l| (l.data(), l.width(), l.height(), self.static_layer_version))
@@ -545,6 +562,36 @@ impl StageRenderer {
         self.render_cpu(notes, hidden, held, reheld, dropped, missed, p, false);
     }
 
+    fn take_cpu_frame(&mut self, p: &FrameParams) -> Pixmap {
+        let pm = self.frame.take().unwrap_or_else(|| {
+            Pixmap::new(p.canvas_w, p.canvas_h).expect("frame buffer allocation")
+        });
+        debug_assert_eq!(pm.width(), p.canvas_w);
+        debug_assert_eq!(pm.height(), p.canvas_h);
+        pm
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn render_lazer_cpu(
+        &mut self,
+        p: &FrameParams,
+        skin: &crate::gpu::GpuSkin,
+        quads: &[crate::gpu::quad::Quad],
+        layers: &[crate::gpu::quad::BlurLayer],
+    ) {
+        self.pending_lights.clear();
+        let mut pm = self.take_cpu_frame(p);
+        lazer_cpu::draw(
+            &mut pm,
+            skin,
+            quads,
+            layers,
+            &mut self.static_layer,
+            &mut self.lazer_background,
+        );
+        self.frame = Some(pm);
+    }
+
     pub(crate) fn render_cpu(
         &mut self,
         notes: &NoteData,
@@ -556,11 +603,7 @@ impl StageRenderer {
         p: &FrameParams,
         split: bool,
     ) {
-        let mut pm = self.frame.take().unwrap_or_else(|| {
-            Pixmap::new(p.canvas_w, p.canvas_h).expect("frame buffer allocation")
-        });
-        debug_assert_eq!(pm.width(), p.canvas_w);
-        debug_assert_eq!(pm.height(), p.canvas_h);
+        let mut pm = self.take_cpu_frame(p);
         let mut lights = std::mem::take(&mut self.pending_lights);
         lights.clear();
         self.draw(
@@ -581,6 +624,11 @@ impl StageRenderer {
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn cpu_frame(&self) -> Option<&Pixmap> {
         self.frame.as_ref()
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn cpu_frame_mut(&mut self) -> Option<&mut Pixmap> {
+        self.frame.as_mut()
     }
 
     /// Each command is [RGBA pointer, width, height, x, y, w, h, alpha].

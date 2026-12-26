@@ -146,6 +146,39 @@ test('pending CPU frames cannot present after reload or restart a second playbac
   assert.equal(perf.stats().wasmMs, 2);
 });
 
+test('lazer scene, scroll and dim changes cancel the CPU destination before mutating WASM', async t => {
+  const { applyLazerScene, applyScrollSetting, applyBgBrightness, getSession } =
+    await import('../../src/js/core/loop.js');
+  const calls = [];
+  let complete;
+  t.mock.method(CpuLights.prototype, 'prepareLazer', () => new Promise(resolve => { complete = resolve; }));
+  t.mock.method(CpuLights.prototype, 'cancel', () => calls.push('cancel'));
+  window.__TAURI__.core.invoke = async () => ({ success: true, data: {} });
+  t.after(() => {
+    delete window.__TAURI__.core.invoke;
+    store.set({ chartPath: null, scrollOverride: null });
+  });
+  Object.assign(getSession(), {
+    setLazerScene() { calls.push('scene'); },
+    hasLazerSelect: () => false, meta: () => ({ play_start_ms: 0, duration_ms: 100000, scroll_setting: 8 }),
+    uiAudio: () => '[]',
+    setScrollSetting() { calls.push('scroll'); },
+    setBgBrightness() { calls.push('dim'); },
+  });
+  store.set({ pipeline: 'cpu', renderMode: 'lazer', chartPath: 'chart.osu' });
+  for (const [label, change] of [
+    ['scene', applyLazerScene], ['scroll', () => applyScrollSetting(24)], ['dim', applyBgBrightness],
+  ]) {
+    frame(10);
+    calls.length = 0;
+    await change();
+    assert.deepEqual(calls.slice(0, 2), ['cancel', label]);
+    complete(true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(perf.stats().wasmMs, null);
+  }
+});
+
 test('mode changes, hidden windows and buffering start fresh intervals', () => {
   frame(0);
   frame(10);

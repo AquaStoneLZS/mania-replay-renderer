@@ -1,7 +1,8 @@
-// CPU lighting uses at most three background workers. Only row bands and
-// the sampled rows of their textures cross the worker boundary.
+// Stable lighting and lazer gameplay share a pool of up to three workers.
+// A worker loads only the kernel for the current render mode.
 const LIMIT = 2 * 1024 * 1024;
 const TIMEOUT_MS = 50;
+const RETRY_MS = 5000;
 
 function exchange(slot, packet) {
   return new Promise(resolve => {
@@ -109,7 +110,14 @@ function validBand(result, job) {
   return result instanceof ArrayBuffer && result.byteLength >= job.used;
 }
 
+function validTile(result, { tile }) {
+  return result instanceof Uint8Array && result.byteOffset === 0 &&
+    result.byteLength === tile.width * tile.height * 4 &&
+    result.buffer instanceof ArrayBuffer && result.buffer.byteLength === LIMIT;
+}
+
 export class CpuLights {
+  #retryAt = 0;
   slots = [];
   lastThreads = 1;
   ready = false;
@@ -118,12 +126,26 @@ export class CpuLights {
   constructor(maxThreads = 4, minArea = 150000, fourArea = 260000) {
     const n = Math.min(maxThreads, globalThis.navigator?.hardwareConcurrency ?? 1);
     this.limit = typeof Worker === 'undefined' || n < 2 ? 1 : n >= 4 ? 4 : 2;
+    this.maxThreads = this.limit;
     this.minArea = minArea;
     this.fourArea = fourArea;
   }
 
-  async warmup(workers = this.limit - 1) {
-    if (this.limit === 1) return 1;
+  #selectKernel(module) {
+    if (this.module === module) return;
+    this.dispose();
+    this.module = module;
+    this.limit = this.maxThreads;
+    this.#retryAt = 0;
+  }
+
+  #coolingDown() {
+    return this.#retryAt !== 0 && performance.now() < this.#retryAt;
+  }
+
+  async warmup(workers = this.maxThreads - 1, module) {
+    this.#selectKernel(module);
+    if (this.limit === 1 || this.#coolingDown()) return 1;
     if (this.starting) return this.starting;
     const slots = this.slots;
     const needed = Math.min(workers, this.limit - 1) - slots.length;
@@ -131,10 +153,13 @@ export class CpuLights {
     this.ready = false;
     for (const slot of slots) clearTimeout(slot.idle);
     this.starting = Promise.all(Array.from({ length: needed }, async () => {
-      const worker = new Worker(new URL('./cpu-light-worker.js', import.meta.url), { type: 'module' });
+      const url = module ? './cpu-lazer-worker.js' : './cpu-light-worker.js';
+      const worker = new Worker(new URL(url, import.meta.url), { type: 'module' });
       const slot = { worker };
       slots.push(slot);
-      return exchange(slot);
+      const ready = exchange(slot);
+      if (module) worker.postMessage(module);
+      return ready;
     })).then(results => results.every(r => r === 'ready'), () => false).then(ok => {
       if (this.slots !== slots) return 1;
       this.starting = null;
@@ -159,6 +184,7 @@ export class CpuLights {
       clearTimeout(slot.idle);
       slot.idle = setTimeout(() => {
         slot.worker.terminate();
+        slot.buffer = null;
         this.slots.splice(this.slots.indexOf(slot), 1);
         this.ready = this.slots.length > 0;
       }, 5000);
@@ -172,6 +198,7 @@ export class CpuLights {
       clearTimeout(slot.idle);
       slot.cancel?.();
       slot.worker.terminate();
+      slot.buffer = null;
     }
     this.slots = [];
     this.ready = false;
@@ -186,6 +213,7 @@ export class CpuLights {
   // Synchronous frames are ready on return. Asynchronous frames resolve to
   // false if their destination was invalidated by a seek or session change.
   prepare(session, memory, ms) {
+    this.#selectKernel();
     this.lastThreads = 1;
     if (this.limit === 1 || this.active) {
       this.cancel();
@@ -222,14 +250,97 @@ export class CpuLights {
     return Promise.all(jobs.map(j => j.result)).then(results => this.#finish(token, jobs, results));
   }
 
-  #finish(token, jobs, results) {
+  prepareLazer(session, memory, ms, module) {
+    this.#selectKernel(module);
+    this.lastThreads = 1;
+    if (!module || this.limit === 1 || this.active || this.#coolingDown()) {
+      this.cancel();
+      session.framePrepare(ms);
+      return;
+    }
+    const rects = session.framePrepareLazer(ms, this.limit);
+    if (!rects.length) return;
+    const count = rects.length / 4;
+    if (!this.ready || this.slots.length < count) {
+      if (!this.starting) void this.warmup(count, module);
+      for (let i = 0; i <= count; i++) session.drawLazerTile(i);
+      session.finishLazerFrame();
+      return;
+    }
+
+    const jobs = [], local = [];
+    for (let i = 0; i < count; i++) {
+      const pos = i * 4;
+      const tile = { left: rects[pos], top: rects[pos + 1], width: rects[pos + 2], height: rects[pos + 3] };
+      // Transfer one reusable allocation per slot, exposing only the
+      // current packet's prefix to the worker's WASM instance.
+      const slot = this.slots[jobs.length];
+      let target, used;
+      try {
+        target = new Uint8Array(slot.buffer ??= new ArrayBuffer(LIMIT));
+        used = session.lazerTile(i, target);
+      } catch { /* Draw this tile locally. */ }
+      if (!Number.isInteger(used) || used <= 0 || used < tile.width * tile.height * 4 || used > LIMIT) {
+        local.push(i);
+        continue;
+      }
+      const result = exchange(slot, target.subarray(0, used));
+      slot.buffer = null;
+      jobs.push({ index: i, tile, result, slot });
+    }
+    // Start every worker before drawing the main tile and any local fallbacks.
+    session.drawLazerTile(count);
+    for (const i of local) session.drawLazerTile(i);
+    if (!jobs.length) {
+      session.finishLazerFrame();
+      return;
+    }
+    this.releaseWhenIdle(jobs.length);
+    this.lastThreads = jobs.length + 1;
+    const token = this.active = { cancelled: false };
+    return Promise.all(jobs.map(j => j.result)).then(results => {
+      if (!this.#accept(token, jobs, results, validTile)) return false;
+      for (let i = 0; i < jobs.length; i++) {
+        const job = jobs[i];
+        if (!validTile(results[i], job)) {
+          session.drawLazerTile(job.index);
+          continue;
+        }
+        // A failed neighbour can grow the heap, invalidating prior views.
+        const ptr = session.framePtr(), stride = session.frameWidth(), rows = session.frameHeight();
+        const frame = new Uint8Array(memory.buffer, ptr, stride * rows * 4);
+        copyBand(frame, results[i], stride, job.tile, true);
+      }
+      // Rust also drops the plan on scene or judgement resets.
+      return session.finishLazerFrame();
+    });
+  }
+
+  #accept(token, jobs, results, valid) {
     if (this.active !== token) return false;
     this.active = null;
     // Retire timed-out workers even on cancellation: late replies must
     // never satisfy a different frame's request.
-    if (results.some((r, i) => !validBand(r, jobs[i]))) this.disable();
-    if (token.cancelled) return false;
+    if (results.every((r, i) => valid(r, jobs[i]))) {
+      this.#retryAt = 0;
+      // A cancelled frame can still return its buffers for the next
+      // request, without touching the old session or its pixels.
+      if (this.module) {
+        for (let i = 0; i < jobs.length; i++) jobs[i].slot.buffer = results[i].buffer;
+      }
+    } else if (this.module && !this.#retryAt) {
+      // A busy or backgrounded WebView can miss one lazer deadline.
+      // Keep the expired timestamp until a real worker frame succeeds.
+      this.dispose();
+      this.#retryAt = performance.now() + RETRY_MS;
+    } else {
+      this.disable();
+    }
+    return !token.cancelled;
+  }
 
+  #finish(token, jobs, results) {
+    if (!this.#accept(token, jobs, results, validBand)) return false;
     const { session, memory, ptr, stride, rows } = token;
     for (let i = 0; i < jobs.length; i++) {
       const { slot, tile } = jobs[i];

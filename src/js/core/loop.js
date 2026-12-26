@@ -134,9 +134,9 @@ export async function lazerSceneReady() {
   } while (awaited !== sceneReady);
 }
 
-// lazer 渲染模式的游玩画面（决策 D14）：会话建好、切到 lazer 或 lazer 皮肤栈
-// 变化时，向后端取场景（皮肤查找结果 + 本机 lazer 设置）交给预览；未设场景的
-// 会话在 lazer 模式下仍画 stable 游玩画面。
+// Resolve the lazer skin stack and local settings on session, mode or skin
+// changes (D14). Both pipelines show black during gameplay until the first
+// scene arrives. A failed replacement leaves the last valid scene in use.
 let lazerSceneGeneration = 0;
 export function applyLazerScene() {
   sceneReady = loadLazerScene();
@@ -159,6 +159,7 @@ async function loadLazerScene() {
     if (spec.select?.chrome && Number.isInteger(s.lazerClockStart)) {
       spec.select.chrome.toolbar.clock_start = s.lazerClockStart;
     }
+    cancelCpuFrame();
     session.setLazerScene(JSON.stringify(spec));
     resetSceneAudio();
     eng.gameplayBuffers = decodeGameplaySounds(spec);
@@ -188,6 +189,7 @@ async function loadLazerScene() {
 
 export function applyScrollSetting(override) {
   if (!preview || sessionRebuildActive()) return;
+  cancelLazerFrame();
   preview.setScrollSetting(override);
   store.set({ scrollOverride: override });
   scheduleSettingsRender();
@@ -231,6 +233,7 @@ export function applyStageLayout() {
 }
 
 export function applyBgBrightness() {
+  cancelLazerFrame();
   preview?.setBgBrightness(effectiveBgBrightness(store.get()));
   scheduleSettingsRender();
 }
@@ -461,6 +464,12 @@ function cancelCpuFrame() {
   cpuLights.cancel();
 }
 
+// The Rust session invalidates its outstanding tile plan on scroll and
+// dim changes. Retire its JS destination before mutating those settings.
+function cancelLazerFrame() {
+  if (store.get().renderMode === 'lazer') cancelCpuFrame();
+}
+
 function presentCpu(ms, contentMs, started, playbackFrame) {
   const prepared = performance.now();
   eng.cpuCtx ??= cpuCanvas.getContext('2d');
@@ -474,7 +483,9 @@ function renderCpuPlay(ms, renderAt, s, playbackFrame) {
   const started = performance.now();
   let pending;
   if (playbackFrame && s.playing && !s.scrubbing && !sessionRebuildActive()) {
-    pending = cpuLights.prepare(preview, wasmMemory, renderAt);
+    pending = s.renderMode === 'lazer'
+      ? cpuLights.prepareLazer(preview, wasmMemory, renderAt, compiledWasm)
+      : cpuLights.prepare(preview, wasmMemory, renderAt);
   } else {
     preview.framePrepare(renderAt);
   }
@@ -1288,7 +1299,10 @@ function songMessage(song, data) {
       musicStartMs: intro ? 0 : musicStartMs(data.rate),
     };
     scheduleSongGain();
-    if (!intro) preview?.setScrollPlaybackRate(data.rate);
+    if (!intro) {
+      cancelLazerFrame();
+      preview?.setScrollPlaybackRate(data.rate);
+    }
   } else if (data.type === 'ended') {
     const s = store.get();
     if (!s.playing) return;
@@ -1316,6 +1330,7 @@ function songMessage(song, data) {
 function stopSource() {
   if (eng.srcClock && eng.song) {
     eng.song.node.port.postMessage({ type: 'stop', id: eng.srcClock.id });
+    cancelLazerFrame();
     preview?.setScrollPlaybackRate(store.get().rate);
   }
   eng.srcClock = null;
@@ -1788,7 +1803,7 @@ export default {
     }
     syncCanvases(s);
     if (s.pipeline !== perfPipeline || s.renderMode !== perfRenderMode || s.scoreMode !== perfScoreMode) {
-      if (s.pipeline === 'gpu') cpuLights.dispose();
+      if (s.pipeline === 'gpu' || s.renderMode !== perfRenderMode) cpuLights.dispose();
       perfPipeline = s.pipeline;
       perfRenderMode = s.renderMode;
       perfScoreMode = s.scoreMode;

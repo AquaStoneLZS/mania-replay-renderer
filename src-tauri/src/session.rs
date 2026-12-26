@@ -59,7 +59,11 @@ struct LazerState {
     consumed: usize,
     quads: Vec<crate::gpu::quad::Quad>,
     blur_layers: Vec<crate::gpu::quad::BlurLayer>,
-    /// Whether the last prepared frame is a lazer frame.
+    #[cfg(any(target_arch = "wasm32", test))]
+    stage: std::ops::Range<usize>,
+    #[cfg(any(target_arch = "wasm32", test))]
+    pending: Option<crate::render::lazer_cpu::tiles::Plan>,
+    /// Whether the prepared GPU frame uses the lazer quad buffers.
     drawn: bool,
     /// A lazer replay (its own skip is not recorded).
     lazer_replay: bool,
@@ -88,6 +92,10 @@ impl LazerState {
             consumed: 0,
             quads: Vec::new(),
             blur_layers: Vec::new(),
+            #[cfg(any(target_arch = "wasm32", test))]
+            stage: 0..0,
+            #[cfg(any(target_arch = "wasm32", test))]
+            pending: None,
             drawn: false,
             lazer_replay: replay.is_some_and(|r| r.score_info_json.is_some()),
             completed_at: None,
@@ -96,7 +104,15 @@ impl LazerState {
         }
     }
 
+    fn cancel_tiles(&mut self) {
+        #[cfg(any(target_arch = "wasm32", test))]
+        {
+            self.pending = None;
+        }
+    }
+
     fn reset_judgements(&mut self) {
+        self.cancel_tiles();
         self.holds.clear();
         self.intervals.clear();
         self.results.clear();
@@ -1144,12 +1160,71 @@ impl RenderSession {
         self.prepare_cpu(now_ms, false);
     }
 
-    /// Only gameplay can defer additive lights. Scene fallback frames stay complete.
+    /// Only stable gameplay can defer additive lights. All other frames stay complete.
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn frame_prepare_split(&mut self, now_ms: f32) -> Vec<f64> {
         let split = (self.play_start_ms..self.duration_ms).contains(&now_ms);
         self.prepare_cpu(now_ms, split);
         self.renderer.light_commands(None)
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn frame_prepare_lazer(&mut self, now_ms: f32, limit: usize) -> Vec<u32> {
+        if self.render_mode != RenderMode::Lazer {
+            self.frame_prepare(now_ms);
+            return Vec::new();
+        }
+        let end = self.duration_ms();
+        let gameplay = (self.play_start_ms..end).contains(&now_ms);
+        self.lazer.cancel_tiles();
+        self.gpu_draw_list.clear();
+        self.lazer.drawn = false;
+        let params = self.collect_lazer_play_frame(now_ms.clamp(self.play_start_ms, end), true);
+        let lazer = &mut self.lazer;
+        if gameplay && limit >= 2 {
+            lazer.pending = crate::render::lazer_cpu::tiles::Plan::new(
+                [params.canvas_w as usize, params.canvas_h as usize],
+                &self.gpu_skin,
+                &lazer.quads,
+                &lazer.blur_layers,
+                lazer.stage.clone(),
+                limit,
+            );
+        }
+        // Render either the complete frame, or just the background under
+        // the stage. The pending plan borrows no frame pixels across JS calls.
+        let prefix = lazer.pending.as_ref().map_or(lazer.quads.len(), |_| lazer.stage.start);
+        self.renderer.render_lazer_cpu(
+            &params,
+            &self.gpu_skin,
+            &lazer.quads[..prefix],
+            &lazer.blur_layers,
+        );
+        lazer.pending.as_ref().map_or_else(Vec::new, |plan| plan.worker_rects())
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn lazer_tile(&self, index: usize) -> Vec<u8> {
+        let (Some(plan), Some(frame)) = (&self.lazer.pending, self.renderer.cpu_frame()) else {
+            return Vec::new();
+        };
+        plan.pack(index, frame, &self.gpu_skin, &self.lazer.quads)
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn draw_lazer_tile(&mut self, index: usize) {
+        if let (Some(plan), Some(frame)) = (&mut self.lazer.pending, self.renderer.cpu_frame_mut()) {
+            plan.draw(index, frame, &self.gpu_skin, &self.lazer.quads);
+        }
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn finish_lazer_frame(&mut self) -> bool {
+        let (Some(plan), Some(frame)) = (self.lazer.pending.take(), self.renderer.cpu_frame_mut()) else {
+            return false;
+        };
+        plan.finish(frame, &self.gpu_skin, &self.lazer.quads);
+        true
     }
 
     #[cfg(any(target_arch = "wasm32", test))]
@@ -1164,8 +1239,12 @@ impl RenderSession {
 
     #[cfg(any(target_arch = "wasm32", test))]
     fn prepare_cpu(&mut self, now_ms: f32, split: bool) {
-        // CPU 管线：场景缺席（hub 同款纪律）——钳进游玩段冻结，
-        // 前端会挂"场景仅 GPU 管线"提示。
+        // Freeze song select and results at the active mode's gameplay boundaries.
+        if self.render_mode == RenderMode::Lazer {
+            self.frame_prepare_lazer(now_ms, 1);
+            return;
+        }
+        self.lazer.cancel_tiles();
         let params = self.advance(now_ms.clamp(self.play_start_ms, self.duration_ms));
         let RenderSession {
             notes,
@@ -1679,6 +1758,7 @@ impl RenderSession {
     }
 
     pub fn set_bg_brightness(&mut self, brightness: f64) {
+        self.lazer.cancel_tiles();
         let brightness = if brightness.is_finite() {
             brightness.clamp(0.0, 1.0)
         } else {
@@ -1691,6 +1771,7 @@ impl RenderSession {
     }
 
     pub fn set_render_mode(&mut self, mode: RenderMode) {
+        self.lazer.cancel_tiles();
         if mode == RenderMode::Lazer && self.render_mode != mode {
             // Capture the same judgement prefix as a session opened in lazer mode.
             self.processor = None;
@@ -1745,6 +1826,7 @@ impl RenderSession {
         );
         self.judge = judge;
         self.score_mode = hub_mode;
+        self.lazer.cancel_tiles();
         self.hub = self.hub_params.calculator();
         self.hub.set_mode(hub_mode);
         self.hub_consumed = 0;
@@ -1768,18 +1850,12 @@ impl RenderSession {
     }
 
     pub fn prepare_gpu(&mut self, frame: SceneFrame) {
+        self.lazer.cancel_tiles();
         self.lazer.drawn = false;
         match (self.render_mode, frame) {
             // Until its scene arrives the lazer stage is a blank frame (not
             // a flash of the stable stage).
-            (RenderMode::Lazer, SceneFrame::Play(ms)) => {
-                // CPU frames can consume judgements without recording the corresponding
-                // HUD events. Rebuild once on return to play, outside the results fade.
-                if self.lazer.hud_events.len() < self.hub_consumed {
-                    self.last_now_rel = f32::INFINITY;
-                }
-                self.render_lazer_play_frame(ms, true);
-            }
+            (RenderMode::Lazer, SceneFrame::Play(ms)) => self.render_lazer_play_frame(ms, true),
             (RenderMode::Lazer, SceneFrame::Select(ms)) if self.has_lazer_select() => {
                 self.render_lazer_select_frame(ms)
             }
@@ -1809,6 +1885,7 @@ impl RenderSession {
                 &chart, self.lazer.pp_mods.rate,
             ));
         }
+        self.lazer.cancel_tiles();
         let assets = self.gpu_skin.load_lazer_assets(&mut spec);
         // Key presses stay in their recorded columns (Mirror and Random
         // move the notes only, as the judge does).
@@ -1909,9 +1986,14 @@ impl RenderSession {
         }
     }
 
-    /// The gameplay frame; without `background` only the player's own
-    /// layers (the background stack is separate in lazer).
-    fn render_lazer_play_frame(&mut self, now_ms: f32, background: bool) {
+    /// Both pipelines use the same gameplay commands. The results fade
+    /// requests only the player's layers, without the background stack.
+    fn collect_lazer_play_frame(&mut self, now_ms: f32, background: bool) -> FrameParams {
+        // A final-score query can consume judgements without recording HUD
+        // events. Restore that history on return to play, outside the fade.
+        if background && self.lazer.hud_events.len() < self.hub_consumed {
+            self.last_now_rel = f32::INFINITY;
+        }
         let rows = self.lazer.scene.as_ref().map_or((0, 0), |scene| scene.visible_rows(&self.notes, f64::from(now_ms)));
         let params = self.advance_rows(now_ms, Some(rows));
         self.index_lazer_holds();
@@ -1933,6 +2015,10 @@ impl RenderSession {
         };
         lazer.quads.clear();
         lazer.blur_layers.clear();
+        #[cfg(any(target_arch = "wasm32", test))]
+        {
+            lazer.stage = 0..0;
+        }
         if let Some(scene) = lazer.scene.as_ref() {
             if background {
                 scene.draw_background(
@@ -1942,6 +2028,10 @@ impl RenderSession {
             }
             let under = lazer.quads.len();
             scene.draw(&mut lazer.quads, crate::gpu::SLOT_WHITE, notes, f64::from(now_ms), &judged);
+            #[cfg(any(target_arch = "wasm32", test))]
+            {
+                lazer.stage = under..lazer.quads.len();
+            }
             let frame = crate::lazer_play::hud::legacy::Frame {
                 now: f64::from(now_ms),
                 play_start: f64::from(self.play_start_ms),
@@ -1982,7 +2072,14 @@ impl RenderSession {
             // The PlayerLoader under the entering player; without
             // one, song select's fade over the start of gameplay.
             let real = clock.real(f64::from(now_ms));
+            #[cfg(any(target_arch = "wasm32", test))]
+            let before_loader = lazer.quads.len();
             scene.draw_loader_exit(&mut lazer.quads, crate::gpu::SLOT_WHITE, lazer.hud_canvas, real, under);
+            // The loader may insert its own commands before the player.
+            #[cfg(any(target_arch = "wasm32", test))]
+            if before_loader != lazer.quads.len() {
+                lazer.stage = 0..0;
+            }
             let loader = scene.spec().select.as_ref().is_some_and(|s| s.loader.is_some());
             if !loader && scene.spec().select.is_some() && (0.0..crate::lazer_play::select::timeline::EXIT_MS).contains(&real) {
                 let rate = f64::from(self.rate);
@@ -1991,7 +2088,12 @@ impl RenderSession {
                     &lazer.select_actions, &mut lazer.select_cache, t, rate);
             }
         }
-        lazer.drawn = true;
+        params
+    }
+
+    fn render_lazer_play_frame(&mut self, now_ms: f32, background: bool) {
+        self.collect_lazer_play_frame(now_ms, background);
+        self.lazer.drawn = true;
         // One opaque black sprite under the quads; the static layer only
         // has to exist for the frame (gpuDraw sizes the surface by it).
         self.gpu_draw_list.clear();
@@ -2371,6 +2473,7 @@ impl RenderSession {
     }
 
     fn update_lazer_scroll(&mut self) {
+        self.lazer.cancel_tiles();
         if let Some(scene) = &mut self.lazer.scene {
             scene.set_scroll_setting(self.scroll_override, self.scroll_playback_rate);
         }
@@ -2797,7 +2900,193 @@ fn lazer_brightness_changes_only_the_background_at_fixed_time() {
 }
 
 #[test]
-fn lazer_play_restores_hud_history_after_cpu_frames() {
+fn lazer_tiles_preserve_gameplay_hud_and_discard_abandoned_frames() {
+    use crate::lazer_play::{SceneSpec, spec::{Piece, StageSpec}};
+
+    let mut stage = StageSpec::unskinned(4);
+    stage.pieces.column_background = Piece::Argon;
+    // Exercise four-way workload while keeping the two-way strip within 2 MiB.
+    for col in &mut stage.columns {
+        col.width = 120.0;
+        col.accent = [0, 90, 255, 255];
+    }
+    let scene = SceneSpec::new(stage, Default::default());
+    let mut s = replay_session();
+    s.set_render_mode(RenderMode::Lazer);
+    s.set_lazer_scene(scene.clone()).unwrap();
+    let now = 15_000.0;
+    s.frame_prepare(now);
+    let expected = s.cpu_frame().unwrap().data().to_vec();
+    let state = s.render_state();
+    for limit in [2, 4] {
+        let rects = s.frame_prepare_lazer(now, limit);
+        let count = rects.len() / 4;
+        assert_eq!(count, limit - 1, "limit={limit}, rects={rects:?}");
+        let packet = s.lazer_tile(0);
+        assert!(!packet.is_empty());
+        let rgba = crate::render::lazer_cpu::render_lazer_tile(packet);
+        let [x, y, w, h] = rects.first_chunk::<4>().unwrap().map(|v| v as usize);
+        assert_eq!(rgba.len(), w * h * 4);
+        for i in (1..=count).rev() {
+            s.draw_lazer_tile(i);
+            s.draw_lazer_tile(i); // Late local retries cannot blend twice.
+        }
+        let pm = s.renderer.cpu_frame_mut().unwrap();
+        let stride = pm.width() as usize;
+        for (i, row) in rgba.chunks_exact(w * 4).enumerate() {
+            let start = ((y + i) * stride + x) * 4;
+            pm.data_mut()[start..start + row.len()].copy_from_slice(row);
+        }
+        assert!(s.finish_lazer_frame());
+        assert!(!s.finish_lazer_frame());
+        assert!(s.cpu_frame().unwrap().data() == expected, "limit={limit}");
+        assert_eq!(s.render_state(), state);
+    }
+
+    assert!(!s.frame_prepare_lazer(now, 4).is_empty());
+    s.prepare_gpu(SceneFrame::Play(now));
+    assert!(s.lazer_tile(0).is_empty());
+    assert!(!s.finish_lazer_frame());
+    assert!(!s.frame_prepare_lazer(now, 4).is_empty());
+    s.set_lazer_scene(scene).unwrap();
+    assert!(!s.finish_lazer_frame());
+    assert!(!s.frame_prepare_lazer(now, 4).is_empty());
+    s.set_render_mode(RenderMode::Stable);
+    assert!(!s.finish_lazer_frame());
+    assert!(s.frame_prepare_lazer(now, 4).is_empty());
+}
+
+#[test]
+fn lazer_cpu_tracks_skin_changes_and_reuses_the_canvas_across_modes() {
+    use crate::lazer_play::{SceneSpec, spec::StageSpec};
+
+    let scene = |accent| {
+        let mut stage = StageSpec::unskinned(4);
+        for column in &mut stage.columns {
+            column.accent = accent;
+        }
+        SceneSpec::new(stage, Default::default())
+    };
+    let now = 15_000.0;
+    let mut s = replay_session_with_images(HashMap::from([
+        ("lightingN@2x.png".into(), include_bytes!("../assets/default-skin/lightingN@2x.png").to_vec()),
+        ("lightingL-0@2x.png".into(), include_bytes!("../assets/default-skin/lightingL-0@2x.png").to_vec()),
+    ]));
+    s.set_render_mode(RenderMode::Lazer);
+    s.set_lazer_scene(scene([255, 0, 0, 255])).unwrap();
+    s.frame_prepare(now);
+    assert!(s.renderer.cached_static_layer().is_none());
+    let storage = s.cpu_frame().unwrap().data().as_ptr();
+    let red = s.cpu_frame().unwrap().data().to_vec();
+    let red_quads = s.lazer.quads.clone();
+    let state = s.render_state();
+    s.prepare_gpu(SceneFrame::Play(now));
+    assert_eq!(s.gpu_frame().unwrap().quads, red_quads);
+    let version = s.gpu_frame().unwrap().static_layer.3;
+
+    s.set_lazer_scene(scene([0, 0, 255, 255])).unwrap();
+    assert!(s.frame_prepare_split(now).is_empty());
+    let blue = s.cpu_frame().unwrap().data().to_vec();
+    assert!(blue != red);
+    assert_ne!(s.lazer.quads, red_quads);
+    assert_eq!(s.render_state(), state);
+    let blue_quads = s.lazer.quads.clone();
+    s.prepare_gpu(SceneFrame::Play(now));
+    assert_eq!(s.gpu_frame().unwrap().quads, blue_quads);
+    assert_eq!(s.gpu_frame().unwrap().static_layer.3, version);
+    s.frame_prepare(now + 1000.0);
+    s.frame_prepare(now);
+    assert!(s.cpu_frame().unwrap().data() == blue);
+
+    s.set_render_mode(RenderMode::Stable);
+    s.frame_prepare(now);
+    let stable = s.cpu_frame().unwrap().data().to_vec();
+    assert!(stable != blue);
+    assert!(!s.frame_prepare_split(now).is_empty());
+    s.set_render_mode(RenderMode::Lazer);
+    assert!(s.frame_prepare_split(now).is_empty());
+    s.blend_cpu_rows(0, usize::MAX);
+    assert!(s.cpu_frame().unwrap().data() == blue);
+    s.set_render_mode(RenderMode::Stable);
+    s.frame_prepare(now);
+    assert!(s.cpu_frame().unwrap().data() == stable);
+    assert_eq!(s.cpu_frame().unwrap().data().as_ptr(), storage);
+}
+
+#[test]
+fn lazer_cpu_background_invalidates_the_shared_static_layer() {
+    use crate::lazer_play::{SceneSpec, spec::{StageSpec, TextureRef}};
+
+    let mut s = replay_session();
+    let now = 15_000.0;
+    s.set_bg_brightness(1.0);
+    s.frame_prepare(now);
+    let stable = s.cpu_frame().unwrap().data().to_vec();
+    let version = s.renderer.cached_static_layer().unwrap().3;
+    let mut spec = SceneSpec::new(StageSpec::unskinned(4), Default::default());
+    spec.settings.lighten_during_breaks = false;
+    spec.textures.push(TextureRef { file: "bg".into(), scale: 1.0 });
+    let mut image = tiny_skia::Pixmap::new(4, 4).unwrap();
+    image.fill(tiny_skia::Color::WHITE);
+    spec.files.insert("bg".into(), image.encode_png().unwrap());
+    spec.background = Some(0);
+    s.set_render_mode(RenderMode::Lazer);
+    s.set_lazer_scene(spec).unwrap();
+    s.frame_prepare(now);
+    assert!(s.renderer.cached_static_layer().is_none());
+    let bright = s.cpu_frame().unwrap().data().to_vec();
+    s.frame_prepare(now);
+    assert!(s.cpu_frame().unwrap().data() == bright);
+    s.set_bg_brightness(0.0);
+    s.frame_prepare(now);
+    assert!(s.cpu_frame().unwrap().data() != bright);
+
+    // Return to the original stable cache key after overwriting its pixels.
+    s.set_bg_brightness(1.0);
+    s.set_render_mode(RenderMode::Stable);
+    s.frame_prepare(now);
+    assert!(s.cpu_frame().unwrap().data() == stable);
+    let rebuilt = s.renderer.cached_static_layer().unwrap().3;
+    assert_eq!(rebuilt, version.wrapping_add(1));
+    s.prepare_gpu(SceneFrame::Play(now));
+    assert_eq!(s.gpu_frame().unwrap().static_layer.3, rebuilt);
+}
+
+#[test]
+fn lazer_cpu_waits_for_the_scene_and_freezes_at_lazer_boundaries() {
+    use crate::lazer_play::{SceneSpec, select::SelectSpec, spec::StageSpec};
+
+    let mut s = replay_session();
+    s.frame_prepare(15_000.0);
+    s.set_render_mode(RenderMode::Lazer);
+    s.frame_prepare(15_000.0);
+    assert!(s.cpu_frame().unwrap().data().chunks_exact(4).all(|p| p == [0, 0, 0, 255]));
+    let scene = || SceneSpec::new(StageSpec::unskinned(4), Default::default());
+    let check = |s: &mut RenderSession, boundary: f32, offset: f32| {
+        let now = boundary + offset;
+        assert!(s.frame_prepare_split(now).is_empty());
+        assert_eq!(s.lazer.hud_events.len(), s.hub_consumed);
+        let state = s.render_state();
+        let quads = s.lazer.quads.clone();
+        s.prepare_gpu(SceneFrame::Play(boundary));
+        assert_eq!(s.gpu_frame().unwrap().quads, quads);
+        assert_eq!(s.render_state(), state);
+    };
+    s.set_lazer_scene(scene()).unwrap();
+    let start = s.play_start_ms;
+    check(&mut s, start, -1000.0);
+    let mut with_results = scene();
+    with_results.select = Some(SelectSpec { results: Some(Default::default()), ..Default::default() });
+    s.set_lazer_scene(with_results).unwrap();
+    let end = s.lazer_results_push().unwrap();
+    // A score query advances to the same boundary without sampling the HUD.
+    s.lazer_final();
+    assert!(s.lazer.hud_events.len() < s.hub_consumed);
+    check(&mut s, end, 1000.0);
+}
+
+#[test]
+fn lazer_play_preserves_hud_history_across_cpu_and_gpu_frames() {
     use crate::lazer_play::{SceneSpec, spec::StageSpec};
 
     let session = |mode| {
@@ -2820,7 +3109,11 @@ fn lazer_play_restores_hud_history_after_cpu_frames() {
         // Resume at the CPU time, then after a CPU rewind and a forward step.
         for (cpu, resume) in [(45_000.0, 45_000.0), (20_000.0, 25_000.0)] {
             switched.frame_prepare(cpu);
-            assert!(switched.lazer.hud_events.len() < switched.hub_consumed);
+            assert_eq!(switched.lazer.hud_events.len(), switched.hub_consumed);
+            gpu.prepare_gpu(SceneFrame::Play(cpu));
+            assert_eq!(switched.render_state(), gpu.render_state());
+            assert_eq!(switched.lazer.quads, gpu.lazer.quads);
+            assert_eq!(switched.lazer.blur_layers, gpu.lazer.blur_layers);
             gpu.prepare_gpu(SceneFrame::Play(resume));
             switched.prepare_gpu(SceneFrame::Play(resume));
             assert_eq!(switched.lazer.hud_events.len(), gpu.lazer.hud_events.len(), "{mode}");
