@@ -14,6 +14,14 @@
 
 进度分五个阶段推给前端：preparing → mixing → rendering → finalizing → done / error。
 
+### 显卡初始化与排查
+
+显示 0 帧时，[编码器](../../src-tauri/src/export/encoder.rs)先试编码 8 帧，再启动[离屏渲染器](../../src-tauri/src/gpu/offscreen.rs)。日志里的 `H.264 encoder` 表示试编码通过，`GPU` 表示已选中显卡，`Video pipe` 表示绘制管线就绪。中间的 `GPU init` 分别记录设备申请、绘制目标、全力模式的 NV12 转换、回读缓冲和绘制管线。日志停在某一行只能说明程序进入了该阶段。
+
+Windows 上，若自动选中 Intel HD Graphics 630 的 Vulkan 适配器，程序在申请设备前改用 DirectX 12。原因是该型号有初始化期间进程退出的反馈，事后重试可能没有机会执行。其他显卡保留默认选择，Vulkan 初始化返回错误时再尝试一次 DirectX 12。两条路径都需要硬件显卡。无法初始化时，当前导出任务报错，详细原因记入日志。
+
+在 Windows 上对照后端时，可仅对测试进程设置 `WGPU_BACKEND=dx12`，使导出和 `render-frame --gpu` 直接使用 DirectX 12。这个选项不影响 WebView 预览和 H.264 编码器选择。
+
 ### 导出队列
 
 图形界面的任务排队执行（`export/queue.rs`），一次只跑一个，按加入的先后：

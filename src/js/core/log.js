@@ -33,6 +33,9 @@ function describe(value) {
   }
 }
 
+const engine = navigator.userAgent.match(/Edg\/[\d.]+/) ?? navigator.userAgent.match(/Chrome\/[\d.]+/);
+if (engine) logLine('status', `WebView engine: ${engine[0]}`);
+
 window.addEventListener('error', (e) => {
   logLine('error', e.error ? describe(e.error) : `${e.message} (${e.filename}:${e.lineno}:${e.colno})`);
 });

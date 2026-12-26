@@ -11,6 +11,7 @@ import { sessionRebuildActive, waitSessionIdle } from './session-gate.js';
 import { createSoundCache } from './sound-cache.js';
 import { drawCpuFrame } from './cpu-frame.js';
 import { CpuLights } from './cpu-lights.js';
+import { attachPreviewGpu, probeGpuBackend } from './preview-gpu.js';
 import { PreviewPerf, perfLines } from './preview-perf.js';
 import {
   SELECT_MS, SELECT_EXIT_MS, RESULTS_MS, APPLAUSE_AT_MS, sceneOf, clampToTimeline, playedMs, chartAtPlayed, setSelectMs,
@@ -18,7 +19,7 @@ import {
 } from './segments.js';
 
 const cpuCanvas = document.getElementById('preview-canvas');
-const gpuCanvas = document.getElementById('preview-canvas-gpu');
+let gpuCanvas = document.getElementById('preview-canvas-gpu');
 const perfHud = document.getElementById('perf-hud');
 const pipelineBtn = document.getElementById('pipeline-btn');
 
@@ -613,26 +614,35 @@ function syncCanvases(s) {
 
 // --- GPU pipeline (decision D11) -------------------------------------------------
 
-// Probe once: wgpu prefers WebGPU but its detection is the source of truth
-// at attach time — this cheap JS probe only gates the G switch (and names
-// the expected backend in status messages).
-function probeGpuBackend() {
-  if (!eng.gpuProbePromise) {
-    eng.gpuProbePromise = (async () => {
-      if (navigator.gpu) {
-        try {
-          const adapter = await navigator.gpu.requestAdapter();
-          if (adapter) return 'WebGPU';
-        } catch (e) { /* fall through to WebGL2 */ }
-      }
-      try {
-        const probe = document.createElement('canvas');
-        if (probe.getContext('webgl2')) return 'WebGL2';
-      } catch (e) { /* neither backend */ }
-      return null;
-    })();
+function bindGpuCanvas() {
+  gpuCanvas.addEventListener('wheel', (event) => {
+    if (!event.deltaY) return;
+    if (editIntro(event.deltaY > 0 ? 'next' : 'previous')) event.preventDefault();
+  }, { passive: false });
+  gpuCanvas.addEventListener('click', (event) => {
+    const { width, height, left, top } = gpuCanvas.getBoundingClientRect();
+    const scale = Math.min(width / (768 * 16 / 9), height / 768);
+    if (scale <= 0) return;
+    const x = (event.clientX - left - width / 2) / scale + 768 * 8 / 9;
+    const y = (event.clientY - top - height / 2) / scale + 384;
+    if (x < 0 || x > 768 * 16 / 9 || y < 0 || y > 768) return;
+    if (editIntro('click', x, y)) gpuCanvas.focus();
+  });
+}
+
+async function attachGpu(backend) {
+  const result = await attachPreviewGpu(gpuCanvas, backend, async (canvas, webglOnly) => {
+    const device = await wasmMod.gpuInit(canvas, webglOnly);
+    return preview.gpuAttach(device);
+  });
+  if (result.canvas !== gpuCanvas) {
+    gpuCanvas.replaceWith(result.canvas);
+    gpuCanvas = result.canvas;
+    bindGpuCanvas();
   }
-  return eng.gpuProbePromise;
+  // Reuse the working backend across G toggles and session changes.
+  eng.gpuProbePromise = Promise.resolve(result.backend);
+  return result.backend;
 }
 
 // Back onto the CPU pipeline (GPU off): repaint, surface the state.
@@ -677,7 +687,7 @@ function queuedGpuBringUp(run) {
 // land here.)
 function switchToGpu(tier) {
   return queuedGpuBringUp(async () => {
-    const backend = await probeGpuBackend();
+    const backend = await (eng.gpuProbePromise ??= probeGpuBackend());
     if (!backend) {
       store.setStatus(window.I18N.t('gpu.unavailable'));
       return;
@@ -685,14 +695,14 @@ function switchToGpu(tier) {
     store.setStatus(window.I18N.t('gpu.init'));
     try {
       await ensureWasm();
-      const device = await wasmMod.gpuInit(gpuCanvas);
-      const granted = preview.gpuAttach(device);
+      const granted = await attachGpu(backend);
       store.set({ pipeline: 'gpu', gpuBackend: granted || backend, gpuTier: tier });
       preview.setGpuTier(tier);
       renderNow(store.get().nowMs);
+      if (store.get().pipeline !== 'gpu') return;
       store.setStatus(window.I18N.t('gpu.active', { backend: store.get().gpuBackend ?? '?' }));
     } catch (e) {
-      store.set({ pipeline: 'cpu' });
+      store.set({ pipeline: 'cpu', gpuBackend: null });
       renderNow(store.get().nowMs);
       store.setStatus(`${window.I18N.t('gpu.initFailed')}: ${e?.message ?? e}`);
     }
@@ -709,19 +719,19 @@ function reattachAfterReload(wasGpu) {
       // The renderer handed over by setSession, else a fresh bring-up.
       let granted = null;
       if (!preview.gpuAttached()) {
-        const device = await wasmMod.gpuInit(gpuCanvas);
-        granted = preview.gpuAttach(device);
+        granted = await attachGpu(s.gpuBackend);
       }
       store.set({ pipeline: 'gpu', gpuBackend: granted || s.gpuBackend });
       preview.setGpuTier(s.gpuTier); // fresh session — re-apply the tier
       renderNow(store.get().nowMs);
+      if (store.get().pipeline !== 'gpu') return;
       store.setStatus(window.I18N.t('gpu.tierActive', {
         tier: s.gpuTier,
         backend: store.get().gpuBackend ?? '?',
         n: eng.gpuSprites,
       }));
     } catch (e) {
-      store.set({ gpuBackend: null });
+      store.set({ pipeline: 'cpu', gpuBackend: null });
       renderNow(store.get().nowMs);
       store.setStatus(`${window.I18N.t('gpu.initFailed')}: ${e?.message ?? e}`);
     }
@@ -1777,19 +1787,7 @@ export default {
     };
     document.addEventListener?.('visibilitychange', resetPerf);
     ctx.flow = { exitResults, get SELECT_MS() { return SELECT_MS; }, get RESULTS_MS() { return RESULTS_MS; } };
-    gpuCanvas.addEventListener('wheel', (event) => {
-      if (!event.deltaY) return;
-      if (editIntro(event.deltaY > 0 ? 'next' : 'previous')) event.preventDefault();
-    }, { passive: false });
-    gpuCanvas.addEventListener('click', (event) => {
-      const { width, height, left, top } = gpuCanvas.getBoundingClientRect();
-      const scale = Math.min(width / (768 * 16 / 9), height / 768);
-      if (scale <= 0) return;
-      const x = (event.clientX - left - width / 2) / scale + 768 * 8 / 9;
-      const y = (event.clientY - top - height / 2) / scale + 384;
-      if (x < 0 || x > 768 * 16 / 9 || y < 0 || y > 768) return;
-      if (editIntro('click', x, y)) gpuCanvas.focus();
-    });
+    bindGpuCanvas();
     pipelineBtn.addEventListener('click', () => {
       pipelineBtn.blur(); // keep Space = play/pause (docs/dev/frontend.md §14)
       void togglePipeline();

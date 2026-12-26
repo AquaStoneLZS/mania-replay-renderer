@@ -254,6 +254,10 @@ export default {
     });
   },
   onState(s) {
+    if (s.gpuBackend !== seen.gpuBackend) {
+      seen.gpuBackend = s.gpuBackend;
+      if (s.gpuBackend) logLine('status', `Preview GPU: ${s.gpuBackend}`);
+    }
     if (s.statusSeq !== seen.statusSeq) {
       seen.statusSeq = s.statusSeq;
       showStatus(s.status);

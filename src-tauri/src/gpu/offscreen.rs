@@ -12,6 +12,31 @@ use super::pipeline::{GpuFrame, GpuRenderer, sampler_anisotropy};
 const VIRTUAL_SIZE: (u32, u32) = (1920, 1080);
 const BUFFER_COUNT: usize = 3;
 
+// The HD 630 report ends after Vulkan adapter selection. Bypass device
+// creation because a process-level driver failure cannot be retried.
+fn avoid_vulkan(vendor: u32, name: &str) -> bool {
+    vendor == 0x8086 && name.ends_with(" HD Graphics 630")
+}
+
+async fn hardware_adapter(backends: wgpu::Backends) -> Result<wgpu::Adapter, String> {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = backends;
+    let instance = wgpu::Instance::new(descriptor);
+    let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }).await.map_err(|e| format!("GPU adapter: {e}"))?;
+    let info = adapter.get_info();
+    if info.device_type == wgpu::DeviceType::Cpu {
+        return Err("no hardware GPU adapter for export".into());
+    }
+    eprintln!(
+        "GPU: {} ({:?}), vendor={:#06x}, device={:#06x}, driver={} {}",
+        info.name, info.backend, info.vendor, info.device, info.driver, info.driver_info,
+    );
+    Ok(adapter)
+}
+
 struct Nv12Converter {
     pipeline: wgpu::ComputePipeline,
     bindings: wgpu::BindGroup,
@@ -38,6 +63,7 @@ impl Nv12Converter {
             eprintln!("GPU NV12 unavailable, using RGBA: {error}");
             return None;
         }
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let packed = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("NV12 frame"),
             size: nv12_bytes(size),
@@ -52,6 +78,10 @@ impl Nv12Converter {
                 wgpu::BindGroupEntry { binding: 1, resource: packed.as_entire_binding() },
             ],
         });
+        if let Some(error) = validation.pop().await {
+            eprintln!("GPU NV12 bindings unavailable, using RGBA: {error}");
+            return None;
+        }
         Some(Self { pipeline, bindings, packed, size })
     }
 
@@ -100,6 +130,7 @@ impl OffscreenRenderer {
 
     pub(crate) fn for_export(full_power: bool, scale: f32) -> Result<Self, String> {
         pollster::block_on(Self::request(full_power, scale))
+            .map_err(|error| format!("export GPU initialization failed: {error}"))
     }
 
     /// The frame size in pixels.
@@ -112,24 +143,43 @@ impl OffscreenRenderer {
     }
 
     async fn request(full_power: bool, scale: f32) -> Result<Self, String> {
+        eprintln!("GPU init: selecting adapter");
+        // Allow a process-local DX12 comparison without loading Vulkan at all.
+        let backends = if cfg!(windows) && wgpu::Backends::from_env() == Some(wgpu::Backends::DX12) {
+            wgpu::Backends::DX12
+        } else {
+            wgpu::Backends::default()
+        };
+        let adapter = hardware_adapter(backends).await?;
+        let info = adapter.get_info();
+        if !cfg!(windows) || info.backend != wgpu::Backend::Vulkan {
+            return Self::create(adapter, full_power, scale).await;
+        }
+        if avoid_vulkan(info.vendor, &info.name) {
+            eprintln!("GPU init: bypassing Vulkan device creation on Intel HD 630, selecting DX12");
+            drop(adapter);
+        } else {
+            match Self::create(adapter, full_power, scale).await {
+                Ok(renderer) => return Ok(renderer),
+                Err(error) => eprintln!("GPU init: Vulkan failed ({error}), retrying DX12"),
+            }
+        }
+        let dx12 = hardware_adapter(wgpu::Backends::DX12).await?;
+        Self::create(dx12, full_power, scale).await
+    }
+
+    async fn create(adapter: wgpu::Adapter, full_power: bool, scale: f32) -> Result<Self, String> {
         let scaled = |v: u32| (v as f32 * scale).round() as u32;
         let (width, height) = (scaled(VIRTUAL_SIZE.0), scaled(VIRTUAL_SIZE.1));
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            ..Default::default()
-        }).await.map_err(|e| format!("GPU adapter: {e}"))?;
-        let info = adapter.get_info();
-        if info.device_type == wgpu::DeviceType::Cpu {
-            return Err("no hardware GPU adapter for export".into());
-        }
-        eprintln!("GPU: {} ({:?})", info.name, info.backend);
+        eprintln!("GPU init: requesting device");
         let limits = adapter.limits();
         let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("mania export"),
             required_limits: wgpu::Limits::default().using_resolution(limits.clone()),
             ..Default::default()
         }).await.map_err(|e| format!("GPU device: {e}"))?;
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        eprintln!("GPU init: render target {width}x{height}");
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
         if full_power {
@@ -146,16 +196,26 @@ impl OffscreenRenderer {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        let nv12 = if full_power { Nv12Converter::new(&device, &view, (width, height)).await } else { None };
+        let nv12 = if full_power {
+            eprintln!("GPU init: NV12 converter");
+            Nv12Converter::new(&device, &view, (width, height)).await
+        } else {
+            None
+        };
+        eprintln!("GPU init: readback buffers");
         let buffers = (0..BUFFER_COUNT).map(|_| device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("mania export readback"),
             size: if nv12.is_some() { nv12_bytes((width, height)) } else { u64::from(width) * 4 * u64::from(height) },
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })).collect();
+        eprintln!("GPU init: render pipelines");
         let gpu = GpuRenderer::new(
             device, queue, format, limits.max_texture_dimension_2d, sampler_anisotropy(&adapter), scale,
         )?;
+        if let Some(error) = validation.pop().await {
+            return Err(format!("GPU pipeline: {error}"));
+        }
         Ok(Self { gpu, texture, view, nv12, buffers, pending: VecDeque::new() })
     }
 
@@ -258,5 +318,18 @@ impl Pending {
         };
         buffer.unmap();
         result.map_err(|e| format!("write video frame: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::avoid_vulkan;
+
+    #[test]
+    fn only_the_reported_intel_hd_630_bypasses_vulkan() {
+        assert!(avoid_vulkan(0x8086, "Intel(R) HD Graphics 630"));
+        assert!(!avoid_vulkan(0x8086, "Intel(R) UHD Graphics 630"));
+        assert!(!avoid_vulkan(0x8086, "Intel(R) HD Graphics 620"));
+        assert!(!avoid_vulkan(0x10de, "Intel(R) HD Graphics 630"));
     }
 }

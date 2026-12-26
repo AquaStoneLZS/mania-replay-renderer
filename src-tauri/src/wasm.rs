@@ -579,12 +579,12 @@ pub struct GpuDeviceHandle {
     inner: crate::gpu::pipeline::GpuDevice,
 }
 
-/// GPU init: request an adapter against `canvas` (WebGPU preferred,
-/// wgpu's WebGL2 backend as fallback) — JS awaits the returned Promise.
+/// JS retries with a fresh canvas and an explicit WebGL2 instance when
+/// WebGPU is present but cannot create a device.
 /// Rejections carry the reason for the status line.
 #[wasm_bindgen(js_name = gpuInit)]
-pub async fn gpu_init(canvas: web_sys::HtmlCanvasElement) -> Result<GpuDeviceHandle, JsValue> {
-    let inner = crate::gpu::pipeline::request(canvas)
+pub async fn gpu_init(canvas: web_sys::HtmlCanvasElement, webgl_only: bool) -> Result<GpuDeviceHandle, JsValue> {
+    let inner = crate::gpu::pipeline::request(canvas, webgl_only)
         .await
         .map_err(|e| JsValue::from_str(&e))?;
     Ok(GpuDeviceHandle { inner })

@@ -2,8 +2,7 @@
 //!
 //! Renders a [`Sprite`] list into a dedicated `<canvas>` via WebGPU, with
 //! wgpu's WebGL2 backend (feature `webgl`) as the automatic fallback —
-//! both backends requested from the same instance, whichever adapter the
-//! browser grants wins. Design points:
+//! including an explicit WebGL2 retry on a fresh canvas. Design points:
 //!
 //! - **Premultiplied src-over**: skin textures are premultiplied RGBA8
 //!   (tiny-skia's native layout), so blending is `(ONE,
@@ -59,19 +58,16 @@ pub struct GpuDevice {
     backend: String,
 }
 
-/// Ask the browser for an adapter against `canvas`, preferring WebGPU and
-/// letting wgpu fall back to its WebGL2 backend. Every error is a String —
-/// the caller turns it into a CPU fallback + status message.
+/// A WebGL2 retry must exclude WebGPU even if navigator.gpu is available.
 #[cfg(target_arch = "wasm32")]
-pub async fn request(canvas: web_sys::HtmlCanvasElement) -> Result<GpuDevice, String> {
-    // new_instance_with_webgpu_detection probes WebGPU PROPERLY (a request
-    // against navigator.gpu, whose mere presence proves nothing — see the
-    // wgpu docs) and drops BROWSER_WEBGPU from the instance when it fails,
-    // leaving the `webgl` backend for request_adapter.
-    let instance = wgpu::util::new_instance_with_webgpu_detection(
-        wgpu::InstanceDescriptor::new_without_display_handle(),
-    )
-    .await;
+pub async fn request(canvas: web_sys::HtmlCanvasElement, webgl_only: bool) -> Result<GpuDevice, String> {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    let instance = if webgl_only {
+        desc.backends = wgpu::Backends::GL;
+        wgpu::Instance::new(desc)
+    } else {
+        wgpu::util::new_instance_with_webgpu_detection(desc).await
+    };
     let surface = instance
         .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
         .map_err(|e| format!("create_surface: {e}"))?;
