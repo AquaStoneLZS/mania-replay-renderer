@@ -267,6 +267,7 @@ input[type="range"].dock-slider:active::-webkit-slider-thumb {
   background: var(--osu-accent);
 }
 
+.panel-select.qs-select:disabled,
 input[type="range"].dock-slider:disabled {
   cursor: not-allowed;
   opacity: 0.45;

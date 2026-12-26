@@ -47,6 +47,7 @@ let scoreMeter;
 let scoreMeterSize;
 let progressBar;
 let scoreMeterSizeValue;
+let lastLazerHud;
 let lastMeterMode;
 let lastMeterSize;
 let lastProgressBar;
@@ -509,10 +510,32 @@ export default {
       }
     }
     renderSkip(s);
+    const lazerHud = s.renderMode === 'lazer';
+    if (lastLazerHud !== lazerHud || lastMeterMode !== s.scoreMeter) {
+      scoreMeterSize.disabled = lazerHud || s.scoreMeter === 'off';
+    }
+    if (lastLazerHud !== lazerHud || s.locale !== lastLocale) {
+      // Settings search reads textContent, including hidden descendants.
+      $('lazer-meter-size-hint').textContent = lazerHud ? window.I18N.t('meter.lazerSize') : '';
+      if (searchInput.value.trim()) applySearch();
+    }
+    if (lastLazerHud !== lazerHud) {
+      lastLazerHud = lazerHud;
+      scoreMeter.disabled = lazerHud;
+      progressBar.disabled = lazerHud;
+      $('lazer-hud-hint').hidden = !lazerHud;
+      $('lazer-meter-size-hint').hidden = !lazerHud;
+      for (const control of [scoreMeter, progressBar, scoreMeterSize]) {
+        if (lazerHud) {
+          control.setAttribute('aria-describedby', control === scoreMeterSize ? 'lazer-meter-size-hint' : 'lazer-hud-hint');
+        } else {
+          control.removeAttribute('aria-describedby');
+        }
+      }
+    }
     if (lastMeterMode !== s.scoreMeter) {
       lastMeterMode = s.scoreMeter;
       scoreMeter.value = s.scoreMeter;
-      scoreMeterSize.disabled = s.scoreMeter === 'off';
     }
     if (lastProgressBar !== s.progressBar) {
       lastProgressBar = s.progressBar;

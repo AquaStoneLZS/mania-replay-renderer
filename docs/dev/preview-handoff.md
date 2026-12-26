@@ -43,12 +43,28 @@ CPU 会推进判定和计分，但不记录 lazer HUD 历史。切回 GPU 时，
 
 **CPU 光效的画面与内存对照**。内置皮肤和有色轨道光效共对照 352 帧，新旧版逐像素一致。用内置皮肤轮换加载 11 条真实回放共 44 次，新旧版 WASM 线性内存峰值均为 73.38 MiB。
 
+## [Issue #4](https://github.com/AquaStoneLZS/mania-replay-renderer/issues/4) 专项复验
+
+**图 1 的 GPU 跨判定组合**。同一条 4K 长回放（+HT），在 Chromium WebGPU 下以 1080p 调用[预览循环的渲染入口](../../src/js/core/loop.js)，模拟 240 Hz 的绘制请求和 100 Hz 的时钟更新，让相邻请求读到重复时刻。每种组合在各时点附近采集 960 帧。
+
+| 画面与判定 | 71 秒 | 265 秒 | 473 秒 |
+|---|---:|---:|---:|
+| lazer 默认 Triangles HUD、V1，未加载完整本机字体和贴图 | 0.305 ms | 0.910 ms | 1.795 ms |
+| stable 内置皮肤、V2 | 0.010 ms | 0.005 ms | 0.015 ms |
+
+表中为采集耗时中位数。5,760 次采集均低于 16.7 ms，6 个检查点的新旧版画面和公开状态一致。采集耗时不能换算成桌面帧率。lazer 后段耗时增长的部分原因是 [Triangles 默认布局](../../src-tauri/src/lazer_play/hud/defaults.rs)中的两条[判定条](../../src-tauri/src/lazer_play/hud/bar_error.rs)和[血条](../../src-tauri/src/lazer_play/hud/health.rs)每帧重算历史事件。
+
+**图 2、3 的 CPU 密集段（C3）**。缺少原谱和回放，用 3 套皮肤分别测试 4 条真实回放（DT V2 长条、V1 密集 Jack、HT 长回放、V1 长条）。每组取 61 个顺播样本和 10 个含回拖的样本，852 组新旧版像素和公开状态均一致，WASM 线性内存容量未增加。[跳过离屏绘制](rendering.md#cpu-音符与长条绘制)的收益集中在漏击较多的 Jack 段，长条密集段仍待优化。
+
+Node 直接调用正式构建的 WASM，使用 stable 画面、流速 24，新旧版交替各测 244 帧。内置皮肤下，Jack、DT 长条、V1 长条的 `framePrepare` 耗时中位数分别从 8.287、9.602、9.662 ms 变为 3.880、9.044、9.676 ms。箭头皮肤下，V1 长条的新版 P95 仍达 20.136 ms。
+
 ## 复验与待查
 
 - 前端运行 `node --test tools/tests/*.test.mjs`。重点看 [音效失效与异步取消](../../tools/tests/preview-cues.test.mjs) 和 [拖动边界](../../tools/tests/timeline-scrub.test.mjs)。这两组测试使用模拟接口，真实回放仍需单独测。
 - [CPU 画布测试](../../tools/tests/cpu-frame.test.mjs) 覆盖 WASM 内存增长、会话切换和像素边界。用真实回放复测时，在长条段切到 CPU，继续播放或回拖，再切回 GPU。与全程 GPU 到达同一时点的结果对照，除最高连击和分数外，还要检查 HUD 事件与画面。`renderState()` 不包含完整的 HUD 历史。
 - 性能验收用 `.\build-all.cmd -Dist -Tools`。按 [CLI 文档](cli.md) 用 `replay-check` 自动配对真实回放与谱面，覆盖 SS 和三种计分模式。若改判定恢复，比较从头播放与反复回拖到同一时点的判定序列、分数、连击、血量、长条状态、HUD 和像素。样本留在 `testdata/`，临时产物放 `temp/`。
-- Rust 全套基线为 628 通过、3 失败、8 忽略。已有失败涉及 [本机 lazer 谱面文件与回放配对](../../src-tauri/tests/lazer_realm.rs) 两项及 [内置皮肤回退](../../src-tauri/tests/lazer_skin_chain.rs) 一项。改 Rust 后重跑并核对失败项。
+- Rust 全套基线为 630 通过、3 失败、8 忽略。已有失败涉及 [本机 lazer 谱面文件与回放配对](../../src-tauri/tests/lazer_realm.rs) 两项及 [内置皮肤回退](../../src-tauri/tests/lazer_skin_chain.rs) 一项。改 Rust 后重跑并核对失败项。
 - [recent::stable 的回放扫描测试](../../src-tauri/src/recent/stable.rs) 只查 `src-tauri/tests/fixtures/` 和 `testdata/` 顶层，两处合计至少需要 3 条真实 mania 回放，子目录中的样本不计入。
 - 换肤后旧纹理已回收。固定皮肤连续播放两分钟未复现 Windows 句柄持续增长，仍需在反馈设备上长测。
-- [Issue #4](https://github.com/AquaStoneLZS/mania-replay-renderer/issues/4) 的其余画面兼容项另行处理。结算页的「已运行」仅记录原因，[时钟组件](../../src-tauri/src/lazer_play/select/chrome.rs) 将时、分写死为零，278 秒显示为 `00:00:278`，应为 `00:04:38`。维护者要求暂不修改。
+- Issue #4 的判定条和进度条由 lazer HUD 布局控制，使用 lazer 画面时[相关设置](frontend.md)禁用并提示原因，切回 stable 保留原值。新版 HUD 组件和结算画面兼容性另行处理。
+- 结算页的「已运行」暂缓修改。[时钟组件](../../src-tauri/src/lazer_play/select/chrome.rs)将时、分写死为零，278 秒显示为 `00:00:278`，应为 `00:04:38`。

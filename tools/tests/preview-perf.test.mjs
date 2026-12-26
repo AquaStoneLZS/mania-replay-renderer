@@ -162,22 +162,38 @@ test('the bilingual HUD shows missing data, timing breakdown and the window size
   perf.toggleHud();
 });
 
-test('advanced stats refresh on entry, language changes and 2 Hz polls only', async t => {
-  const { default: drawer } = await import('../../src/js/features/drawer/index.js');
-  let reads = 0;
+async function setupDrawer(t, stats = perf.stats) {
+  // The drawer caches its last rendered values at module scope.
+  const { default: drawer } = await import(`../../src/js/features/drawer/index.js?${encodeURIComponent(t.name)}`);
   let poll;
-  const debug = {};
+  const nodes = new Map();
   t.mock.method(globalThis, 'setInterval', (fn, ms) => {
     assert.equal(ms, 500);
     poll = fn;
   });
-  t.mock.method(document, 'getElementById', id => id === 'debug-stats' ? debug : {
-    children: [], classList: { toggle() {} }, addEventListener() {}, setAttribute() {},
-    querySelectorAll: () => [], querySelector: () => ({ dataset: { tab: 'play' } }), closest: () => ({}),
+  t.mock.method(document, 'getElementById', id => {
+    if (!nodes.has(id)) {
+      const attributes = new Map();
+      nodes.set(id, {
+        id, value: '', children: [], classList: { toggle() {} }, addEventListener() {},
+        setAttribute: (key, value) => attributes.set(key, String(value)),
+        getAttribute: key => attributes.get(key) ?? null,
+        removeAttribute: key => attributes.delete(key),
+        querySelectorAll: () => [], querySelector: () => ({ dataset: { tab: 'play' } }), closest: () => ({}),
+      });
+    }
+    return nodes.get(id);
   });
-  const ui = { store, perf: { stats() { reads++; return perf.stats(); } } };
+  const ui = { store, perf: { stats } };
   drawer.init(ui);
   t.after(store.subscribe(s => drawer.onState(s)));
+  return { ui, poll };
+}
+
+test('advanced stats refresh on entry, language changes and 2 Hz polls only', async t => {
+  let reads = 0;
+  const { ui, poll } = await setupDrawer(t, () => { reads++; return perf.stats(); });
+  const debug = document.getElementById('debug-stats');
   ui.drawer.toggle();
   ui.drawer.openTab('advanced');
   assert.equal(reads, 1);
@@ -195,4 +211,39 @@ test('advanced stats refresh on entry, language changes and 2 Hz polls only', as
   ui.drawer.toggle();
   assert.equal(reads, 4);
   ui.drawer.close();
+});
+
+test('lazer HUD controls follow the render mode and preserve stable settings', async t => {
+  await setupDrawer(t);
+  const meter = document.getElementById('score-meter');
+  const progress = document.getElementById('progress-bar');
+  const size = document.getElementById('score-meter-size');
+  const hint = document.getElementById('lazer-hud-hint');
+  const sizeHint = document.getElementById('lazer-meter-size-hint');
+  const controls = [meter, progress, size];
+  store.set({ scoreMode: 'lazer', scoreMeter: 'colour', progressBar: 'bottomright', scoreMeterSize: 1.7 });
+  assert.deepEqual(controls.map(c => c.disabled), [false, false, false]);
+  store.set({ renderMode: 'lazer', scoreMode: 'v1' });
+  assert.deepEqual(controls.map(c => c.disabled), [true, true, true]);
+  assert.deepEqual(controls.map(c => c.getAttribute('aria-describedby')), [hint.id, hint.id, sizeHint.id]);
+  assert.equal(hint.hidden, false);
+  assert.equal(sizeHint.hidden, false);
+  assert.match(sizeHint.textContent, /跟随 lazer/);
+  window.I18N.locale = 'en';
+  store.set({ locale: 'en' });
+  assert.match(sizeHint.textContent, /follows your lazer HUD/);
+  store.set({ renderMode: 'stable' });
+  assert.deepEqual(controls.map(c => c.disabled), [false, false, false]);
+  assert.deepEqual(controls.map(c => c.value), ['colour', 'bottomright', '1.7']);
+  assert.deepEqual(controls.map(c => c.getAttribute('aria-describedby')), [null, null, null]);
+  assert.equal(hint.hidden, true);
+  assert.equal(sizeHint.hidden, true);
+  assert.equal(sizeHint.textContent, '');
+  store.set({ scoreMeter: 'off' });
+  assert.equal(size.disabled, true);
+  store.set({ renderMode: 'lazer' });
+  store.set({ renderMode: 'stable' });
+  assert.deepEqual(controls.map(c => c.disabled), [false, false, true]);
+  store.set({ scoreMeter: 'error' });
+  assert.equal(size.disabled, false);
 });
