@@ -63,8 +63,9 @@ Node 直接调用正式构建的 WASM，使用 stable 画面、流速 24，新�
 - 前端运行 `node --test tools/tests/*.test.mjs`。重点看 [音效失效与异步取消](../../tools/tests/preview-cues.test.mjs) 和 [拖动边界](../../tools/tests/timeline-scrub.test.mjs)。这两组测试使用模拟接口，真实回放仍需单独测。
 - [CPU 画布测试](../../tools/tests/cpu-frame.test.mjs) 覆盖 WASM 内存增长、会话切换和像素边界。用真实回放复测时，在长条段切到 CPU，继续播放或回拖，再切回 GPU。与全程 GPU 到达同一时点的结果对照，除最高连击和分数外，还要检查 HUD 事件与画面。`renderState()` 不包含完整的 HUD 历史。
 - 性能验收用 `.\build-all.cmd -Dist -Tools`。按 [CLI 文档](cli.md) 用 `replay-check` 自动配对真实回放与谱面，覆盖 SS 和三种计分模式。若改判定恢复，比较从头播放与反复回拖到同一时点的判定序列、分数、连击、血量、长条状态、HUD 和像素。样本留在 `testdata/`，临时产物放 `temp/`。
-- Rust 全套基线为 630 通过、3 失败、8 忽略。已有失败涉及 [本机 lazer 谱面文件与回放配对](../../src-tauri/tests/lazer_realm.rs) 两项及 [内置皮肤回退](../../src-tauri/tests/lazer_skin_chain.rs) 一项。改 Rust 后重跑并核对失败项。
+- 用带背景图的真实 SS 回放复验[背景暗化](lazer-mode.md)。固定计分模式和游玩时刻，对比 lazer 默认亮度与手动调整后的画面。点「恢复跟随 lazer」后应与默认画面一致，切回 stable 应保留其原有亮度，各次判定结果均应一致。
+- Rust 全套基线为 634 通过、3 失败、8 忽略。已有失败涉及 [本机 lazer 谱面文件与回放配对](../../src-tauri/tests/lazer_realm.rs) 两项及 [内置皮肤回退](../../src-tauri/tests/lazer_skin_chain.rs) 一项。改 Rust 后重跑并核对失败项。
 - [recent::stable 的回放扫描测试](../../src-tauri/src/recent/stable.rs) 只查 `src-tauri/tests/fixtures/` 和 `testdata/` 顶层，两处合计至少需要 3 条真实 mania 回放，子目录中的样本不计入。
 - 换肤后旧纹理已回收。固定皮肤连续播放两分钟未复现 Windows 句柄持续增长，仍需在反馈设备上长测。
 - Issue #4 的判定条和进度条由 lazer HUD 布局控制，使用 lazer 画面时[相关设置](frontend.md)禁用并提示原因，切回 stable 保留原值。新版 HUD 组件和结算画面兼容性另行处理。
-- 结算页的「已运行」暂缓修改。[时钟组件](../../src-tauri/src/lazer_play/select/chrome.rs)将时、分写死为零，278 秒显示为 `00:00:278`，应为 `00:04:38`。
+- lazer [工具栏](../../src-tauri/src/lazer_play/select/chrome.rs)的「已运行」按 `hh:mm:ss` 显示累计时长，278 秒显示为 `00:04:38`，满 24 小时不归零。本地时钟仍遵循 12 或 24 小时制设置。

@@ -102,7 +102,7 @@ fn main() -> ExitCode {
     let mut stage_centered = true;
     let mut stage_override = None;
     let mut stage_pan_x: f32 = 0.0;
-    let mut bg_brightness = f64::from(DEFAULT_BG_BRIGHTNESS);
+    let mut bg_brightness = None;
     let mut bench_frames: Option<u32> = None;
     let mut gpu = false;
     let mut score_mode = "v1";
@@ -169,7 +169,7 @@ fn main() -> ExitCode {
             }
             "--bg-brightness" if i + 1 < args.len() => {
                 match args[i + 1].parse::<f64>() {
-                    Ok(value) => bg_brightness = value,
+                    Ok(value) => bg_brightness = Some(value),
                     Err(_) => {
                         eprintln!("--bg-brightness needs a number");
                         return ExitCode::from(2);
@@ -255,7 +255,9 @@ fn main() -> ExitCode {
             if replay.resources.preview_time_ms >= 0 {
                 session.set_audition_ms(f64::from(replay.resources.preview_time_ms));
             }
-            session.set_bg_brightness(bg_brightness);
+            if let Some(brightness) = bg_brightness {
+                session.set_bg_brightness(brightness);
+            }
             session.set_render_mode(render_mode);
             if render_mode == osr_reply_loader::session::RenderMode::Lazer {
                 let spec = osr_reply_loader::lazer::play::scene_spec(&replay.chart_path, lazer_stack.as_deref(), None, Some(Path::new(path)))?;
@@ -490,7 +492,7 @@ fn main() -> ExitCode {
         skin_stack.read(name)
     };
     let mut renderer = StageRenderer::with_probe(&loaded_skin, &probe);
-    let bg_brightness = normalize_bg_brightness(bg_brightness);
+    let bg_brightness = bg_brightness.map_or(DEFAULT_BG_BRIGHTNESS, normalize_bg_brightness);
     let mut notes = match note_data(&chart) {
         Ok(n) => n,
         Err(e) => {

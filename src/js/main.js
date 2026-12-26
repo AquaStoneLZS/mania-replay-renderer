@@ -64,6 +64,7 @@ async function bootstrap() {
       scoreMeterSize: Number.isFinite(cfg.score_meter_size) ? Math.min(5, Math.max(0.5, cfg.score_meter_size)) : 1,
       progressBar: ['topright', 'bottomright', 'bottom'].includes(cfg.progress_bar) ? cfg.progress_bar : 'pie',
       bgBrightness: normalizeBgBrightness(cfg.bg_brightness ?? DEFAULT_BG_BRIGHTNESS),
+      lazerBgBrightness: cfg.lazer_bg_brightness == null ? null : normalizeBgBrightness(cfg.lazer_bg_brightness),
       uiSounds: cfg.ui_sounds !== false,
       uiVolume: Number.isFinite(cfg.ui_volume) ? Math.min(1, Math.max(0, cfg.ui_volume)) : DEFAULT_UI_VOLUME,
       renderMode: RENDER_MODES.some((m) => m.value === cfg.render_mode) && !lazerFellBack

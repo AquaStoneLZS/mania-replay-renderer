@@ -429,7 +429,7 @@ impl Toolbar {
         let analog = matches!(self.clock_mode.as_str(), "Analog" | "Full");
         let digital = self.clock_mode != "Analog";
         let show_runtime = matches!(self.clock_mode.as_str(), "Full" | "DigitalWithRuntime");
-        let runtime = format!("{} 00:00:{:02}", self.runtime, (t.max(0.0) / 1000.0) as u32);
+        let runtime = runtime_text(&self.runtime, t);
         let digital_width = if digital { pen.measure(MEDIUM, &clock_text, clock_font)[0] } else { 0.0 };
         let runtime_width = if show_runtime { pen.measure(SEMIBOLD, &runtime, style(10.0))[0] } else { 0.0 };
         let clock_width = 2.0 * (10.0 + TOOL_PAD) + if analog { 22.0 } else { 0.0 }
@@ -493,6 +493,11 @@ impl Toolbar {
     }
 }
 
+fn runtime_text(label: &str, elapsed_ms: f64) -> String {
+    let seconds = (elapsed_ms.max(0.0) / 1000.0) as u32;
+    format!("{label} {:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
+}
+
 fn clock_text(seconds: u32, prefer_24h: bool) -> String {
     let hours = seconds / 3600 % 24;
     let minutes = seconds / 60 % 60;
@@ -550,6 +555,21 @@ mod tests {
     fn filter_fits_its_source_height_with_hidden_top_corner() {
         let full = 15.0 + FILTER_SEARCH_HEIGHT + FILTER_PAD + 30.0 + FILTER_PAD + 30.0 + 2.0;
         assert_eq!(full - 10.0, super::super::FILTER_HEIGHT_FROM_SCREEN_TOP);
+    }
+
+    #[test]
+    fn toolbar_runtime_counts_total_hours_and_whole_seconds() {
+        for (ms, expected) in [
+            (-1_000.0, "00:00:00"),
+            (59_999.0, "00:00:59"),
+            (60_000.0, "00:01:00"),
+            (278_000.0, "00:04:38"),
+            (3_599_000.0, "00:59:59"),
+            (3_600_000.0, "01:00:00"),
+            (90_062_000.0, "25:01:02"),
+        ] {
+            assert_eq!(runtime_text("Runtime", ms), format!("Runtime {expected}"));
+        }
     }
 
     #[test]

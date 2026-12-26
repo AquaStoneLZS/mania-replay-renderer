@@ -42,6 +42,9 @@ pub struct Config {
     pub stage_pan_x: Option<f32>,
     #[serde(default, deserialize_with = "deserialize_bg_brightness")]
     pub bg_brightness: Option<f32>,
+    /// None follows the current lazer scene's DimLevel.
+    #[serde(default, deserialize_with = "deserialize_bg_brightness")]
+    pub lazer_bg_brightness: Option<f32>,
     #[serde(default)]
     pub score_meter: Option<String>,
     #[serde(default)]
@@ -120,6 +123,7 @@ impl Default for Config {
             stage_follow_skin: None,
             stage_pan_x: None,
             bg_brightness: None,
+            lazer_bg_brightness: None,
             score_meter: None,
             score_meter_size: None,
             progress_bar: None,
@@ -247,6 +251,20 @@ mod tests {
         ] {
             let config: Config = serde_json::from_str(value).unwrap();
             assert_eq!(config.bg_brightness, expected);
+        }
+    }
+
+    #[test]
+    fn lazer_brightness_override_is_independent_and_nullable() {
+        let old: Config = serde_json::from_value(json!({"bg_brightness": 0.25})).unwrap();
+        assert_eq!(old.lazer_bg_brightness, None);
+        let mut value = serde_json::to_value(old).unwrap();
+        for (input, expected) in [(json!(-1), Some(0.0)), (json!(2), Some(1.0)), (Value::Null, None)] {
+            value["lazer_bg_brightness"] = input;
+            let config: Config = serde_json::from_value(value).unwrap();
+            assert_eq!(config.bg_brightness, Some(0.25));
+            assert_eq!(config.lazer_bg_brightness, expected);
+            value = serde_json::to_value(config).unwrap();
         }
     }
 

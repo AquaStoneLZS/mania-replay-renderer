@@ -13,7 +13,7 @@ import {
   invoke, unwrap, errorMessage, localizeError, saveConfig, pickSaveFile, videoDir, revealInFolder, channel,
 } from '../../core/ipc.js';
 import { sessionRebuildActive } from '../../core/session-gate.js';
-import { playbackOffsets } from '../../core/store.js';
+import { effectiveBgBrightness, playbackOffsets } from '../../core/store.js';
 import { play as playSound } from '../../core/sfx.js';
 
 let ctx = null;
@@ -442,7 +442,7 @@ async function startExport() {
       introActions: s.introActions,
       lazerIntroActions: s.lazerIntroActions,
       lazerClockStart: s.lazerClockStart,
-      bgBrightness: s.bgBrightness,
+      bgBrightness: effectiveBgBrightness(s),
       stageFollowSkin: s.stageFollowSkin,
       stagePanX: s.stagePanX,
       ...playbackOffsets(s),

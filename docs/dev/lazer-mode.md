@@ -49,7 +49,7 @@
 - **卷速**：可见时长 = 11485 ÷ 卷速 × 倍率 × (768 − 判定线位置) ÷ (768 − 124.8)，钳在 1–11485（lazer `DrawableManiaRuleset.updateTimeRange`，移植在 `lazer_play/timing.rs`）。卷速设置范围 1–40、精度 0.1，前端的流速滑块同精度。
 - **SV 滚动**用 lazer 的 Sequential 算法，以最常见的拍长为基准。
 - **随机数**：lazer 用无种子随机的地方（打击光角度、判定环飞散方向等），改为按判定的（时间, 列）播种、按时间闭式计算。分布相同，而且任意跳帧结果一致（`lazer_play/judgement.rs`）。
-- **背景**：压暗与模糊读本机 lazer 的 DimLevel / BlurLevel，休息段提亮（LightenDuringBreaks）。不做 storyboard 与背景视频（D7）。
+- **背景暗化**默认跟随本机 lazer 的 `DimLevel`。回放面板手动调整后，[游玩场景](../../src-tauri/src/lazer_play/scene.rs)按 `DimLevel = 1 − 亮度` 更新画面和加载页滑杆，点「恢复跟随 lazer」可撤销覆盖。模糊（`BlurLevel`）和休息段提亮（`LightenDuringBreaks`）仍跟随本机设置。不做 storyboard 与背景视频（D7）。
 - **失败层**（低血量时轨道变淡）和 **HUD 显示模式**（Never / HideDuringGameplay / Always）照 lazer。
 
 ### 5.1 lazer 回放的准确率
@@ -91,7 +91,7 @@
 | 项 | stable 模式 | lazer 模式 |
 |---|---|---|
 | 皮肤栈底层 | 应用内置的默认皮肤 | lazer 自身回退（Classic → Triangles） |
-| 背景明暗 | 回放面板的「背景暗化」滑杆 | 本机 lazer 的 DimLevel / BlurLevel |
+| 背景暗化 | 默认全暗，可单独调整 | 默认跟随本机 lazer，可单独调整并恢复跟随 |
 | 游玩 HUD、判定条、进度条 | 前端的「判定条」「进度条」设置 | lazer 的布局 json 与本机设置 |
 | 片头 | stable 选曲页，固定 4200 谱面毫秒 | 新版选曲 + PlayerLoader（`intro_ms`） |
 | 结算段 | 6500 谱面毫秒，皮肤掌声 | 6500 真实毫秒，无掌声，时刻表音效 |

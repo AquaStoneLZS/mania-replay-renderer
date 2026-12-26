@@ -20,7 +20,7 @@
 import { $ } from '../../core/dom.js';
 import { errorMessage, saveConfig } from '../../core/ipc.js';
 import { applyBgBrightness, applyProgressBar, applyScoreboard, applyScoreMeter, applySkip, applyStageLayout, STAGE_PAN_LIMIT } from '../../core/loop.js';
-import { normalizeBgBrightness } from '../../core/store.js';
+import { effectiveBgBrightness, normalizeBgBrightness } from '../../core/store.js';
 import { perfLines } from '../../core/preview-perf.js';
 import { play as playSound } from '../../core/sfx.js';
 
@@ -62,6 +62,7 @@ let stageSaveTimer = null;
 
 let bgDimSlider = null;
 let bgDimValue = null;
+let bgDimReset;
 let bgDimTimer = null;
 let lastBgBrightness = null;
 
@@ -273,26 +274,35 @@ function renderBgDimValue() {
   bgDimSlider.setAttribute('aria-valuetext', value);
 }
 
-function applyBgDim() {
+function applyBgDim(brightness = normalizeBgBrightness(1 - Number(bgDimSlider.value) / 100)) {
   clearTimeout(bgDimTimer);
   bgDimTimer = null;
-  const brightness = normalizeBgBrightness(1 - Number(bgDimSlider.value) / 100);
-  if (ctx.store.get().bgBrightness !== brightness) {
-    ctx.store.set({ bgBrightness: brightness });
+  const key = ctx.store.get().renderMode === 'lazer' ? 'lazerBgBrightness' : 'bgBrightness';
+  if (ctx.store.get()[key] !== brightness) {
+    ctx.store.set({ [key]: brightness });
     applyBgBrightness();
   }
-  return brightness;
 }
 
 function onBgDimInput() {
+  if (ctx.store.get().renderMode === 'lazer') {
+    applyBgDim();
+    return;
+  }
   renderBgDimValue();
   // Static-stage rebuilds and GPU uploads are costlier than updating the label.
   if (bgDimTimer === null) bgDimTimer = setTimeout(applyBgDim, 100);
 }
 
 function onBgDimChange() {
-  const brightness = applyBgDim();
-  void saveConfig({ bg_brightness: brightness }).catch((error) => {
+  applyBgDim();
+  saveBgDim();
+}
+
+function saveBgDim() {
+  const s = ctx.store.get();
+  const patch = s.renderMode === 'lazer' ? { lazer_bg_brightness: s.lazerBgBrightness } : { bg_brightness: s.bgBrightness };
+  void saveConfig(patch).catch((error) => {
     ctx.store.setStatus(errorMessage(error));
   });
 }
@@ -356,6 +366,7 @@ export default {
     stagePanValue = $('stage-pan-value');
     bgDimSlider = $('bg-dim-slider');
     bgDimValue = $('bg-dim-value');
+    bgDimReset = $('bg-dim-reset');
     scoreModeGroup = $('score-mode-group');
     scoreMeter = $('score-meter');
     scoreMeterSize = $('score-meter-size');
@@ -420,6 +431,11 @@ export default {
     stagePanSlider.addEventListener('pointerup', onStagePanPointerUp);
     bgDimSlider.addEventListener('input', onBgDimInput);
     bgDimSlider.addEventListener('change', onBgDimChange);
+    bgDimReset.addEventListener('click', () => {
+      applyBgDim(null);
+      saveBgDim();
+      bgDimReset.blur();
+    });
     scoreModeGroup.addEventListener('click', (e) => {
       const b = e.target.closest('[data-mode]');
       if (!b) return;
@@ -495,9 +511,19 @@ export default {
       stagePanSlider.value = String(pan);
       stagePanValue.textContent = fmtPan(pan);
     }
-    if (s.bgBrightness !== lastBgBrightness) {
-      lastBgBrightness = s.bgBrightness;
-      bgDimSlider.value = String(Math.round((1 - s.bgBrightness) * 100));
+    const lazerHud = s.renderMode === 'lazer';
+    if (lastLazerHud !== lazerHud) {
+      // A pending stable redraw must never read the new mode's slider.
+      clearTimeout(bgDimTimer);
+      bgDimTimer = null;
+      bgDimReset.hidden = !lazerHud;
+    }
+    const following = s.lazerBgBrightness === null;
+    if (bgDimReset.disabled !== following) bgDimReset.disabled = following;
+    const brightness = effectiveBgBrightness(s);
+    if (lastLazerHud !== lazerHud || brightness !== lastBgBrightness) {
+      lastBgBrightness = brightness;
+      bgDimSlider.value = String(Math.round((1 - brightness) * 100));
       renderBgDimValue();
     }
     // 计分模式：选中态（值不变不写 DOM——store 每 tick 广播）。
@@ -510,7 +536,6 @@ export default {
       }
     }
     renderSkip(s);
-    const lazerHud = s.renderMode === 'lazer';
     if (lastLazerHud !== lazerHud || lastMeterMode !== s.scoreMeter) {
       scoreMeterSize.disabled = lazerHud || s.scoreMeter === 'off';
     }

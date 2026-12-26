@@ -68,7 +68,7 @@ Pass an `.osu` beatmap as the first argument to export its Auto play (`--rate` s
 | `--full-power` | Full-power mode: NV12 conversion on the GPU, less transfer |
 | `--score-meter`, `--score-meter-size`, `--progress-bar` | Hit-error bar and progress bar styles |
 | `--stage center`, `--stage-pan` | Stage position: centered, then panned |
-| `--bg-brightness` | Gameplay background brightness, `0` = dark (default), `1` = full |
+| `--bg-brightness` | Gameplay background brightness from `0` (fully dimmed) to `1` (full brightness). By default, stable uses `0` and lazer follows your local game settings. |
 | `--ffmpeg` | Path to `ffmpeg.exe`, default `tools/ffmpeg/` next to the program |
 
 Run `export-replay --help` for the full list. Progress is printed in the terminal; Ctrl+C cancels.

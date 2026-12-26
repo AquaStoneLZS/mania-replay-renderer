@@ -27,6 +27,7 @@ const { transport, perf } = app;
 
 function open() {
   setSession({
+    setBgBrightness() {},
     openingCues: () => '[]', gameplayAudio: () => '{}', lazerEffectGain: () => 1,
     framePrepareGpu() { clock += 2; }, gpuDraw() { clock += 1; },
     gpuSpriteCount: () => 42, gpuTransferTo() {}, free() {},
@@ -174,13 +175,13 @@ async function setupDrawer(t, stats = perf.stats) {
   t.mock.method(document, 'getElementById', id => {
     if (!nodes.has(id)) {
       const attributes = new Map();
-      nodes.set(id, {
-        id, value: '', children: [], classList: { toggle() {} }, addEventListener() {},
+      nodes.set(id, Object.assign(new EventTarget(), {
+        id, value: '', children: [], classList: { toggle() {} }, blur() {},
         setAttribute: (key, value) => attributes.set(key, String(value)),
         getAttribute: key => attributes.get(key) ?? null,
         removeAttribute: key => attributes.delete(key),
         querySelectorAll: () => [], querySelector: () => ({ dataset: { tab: 'play' } }), closest: () => ({}),
-      });
+      }));
     }
     return nodes.get(id);
   });
@@ -246,4 +247,44 @@ test('lazer HUD controls follow the render mode and preserve stable settings', a
   assert.deepEqual(controls.map(c => c.disabled), [false, false, true]);
   store.set({ scoreMeter: 'error' });
   assert.equal(size.disabled, false);
+});
+
+test('dim overrides persist separately and can return to the current lazer setting', async t => {
+  const patches = [];
+  window.__TAURI__.core.invoke = async (cmd, { patch }) => {
+    assert.equal(cmd, 'config_save');
+    patches.push(patch);
+    return { success: true };
+  };
+  t.after(() => { delete window.__TAURI__.core.invoke; });
+  await setupDrawer(t);
+  const slider = document.getElementById('bg-dim-slider');
+  const reset = document.getElementById('bg-dim-reset');
+  store.set({ renderMode: 'stable', bgBrightness: 0.25, lazerDimLevel: 0.4, lazerBgBrightness: null });
+  assert.equal(slider.value, '75');
+  assert.equal(reset.hidden, true);
+  slider.value = '50';
+  slider.dispatchEvent(new Event('change'));
+  store.set({ renderMode: 'lazer' });
+  assert.equal(slider.value, '40');
+  assert.equal(reset.disabled, true);
+  for (const dim of [100, 0]) {
+    slider.value = String(dim);
+    slider.dispatchEvent(new Event('input'));
+    assert.equal(store.get().lazerBgBrightness, 1 - dim / 100);
+    slider.dispatchEvent(new Event('change'));
+  }
+  store.set({ renderMode: 'stable' });
+  assert.equal(slider.value, '50');
+  store.set({ renderMode: 'lazer' });
+  assert.equal(slider.value, '0');
+  assert.equal(reset.hidden, false);
+  assert.equal(reset.disabled, false);
+  reset.dispatchEvent(new Event('click'));
+  assert.equal(slider.value, '40');
+  assert.equal(reset.disabled, true);
+  assert.deepEqual(patches, [
+    { bg_brightness: 0.5 }, { lazer_bg_brightness: 0 },
+    { lazer_bg_brightness: 1 }, { lazer_bg_brightness: null },
+  ]);
 });

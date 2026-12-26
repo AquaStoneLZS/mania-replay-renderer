@@ -157,7 +157,8 @@ pub struct RenderSession {
     /// 手动平移量（osu units，仅居中模式生效；setStageLayout 摄入
     /// clamp+NaN 归 0——静态层键的有限值契约）。
     stage_pan_x: f32,
-    bg_brightness: f32,
+    /// Without an override, stable uses its default and lazer reads the scene's DimLevel.
+    bg_brightness: Option<f64>,
     render_mode: RenderMode,
     missing: Vec<String>,
     processor: Option<Processor>,
@@ -457,7 +458,7 @@ impl RenderSession {
             keys,
             stage_follow_skin: true,
             stage_pan_x: 0.0,
-            bg_brightness: crate::render::DEFAULT_BG_BRIGHTNESS,
+            bg_brightness: None,
             render_mode: RenderMode::Stable,
             missing,
             processor: None,
@@ -607,7 +608,7 @@ impl RenderSession {
             keys,
             stage_follow_skin: true,
             stage_pan_x: 0.0,
-            bg_brightness: crate::render::DEFAULT_BG_BRIGHTNESS,
+            bg_brightness: None,
             render_mode: RenderMode::Stable,
             missing,
             processor: None,
@@ -1117,7 +1118,7 @@ impl RenderSession {
                 since_hold_release_ms,
                 since_key_release_ms,
             },
-            bg_brightness: self.bg_brightness,
+            bg_brightness: self.bg_brightness.map_or(crate::render::DEFAULT_BG_BRIGHTNESS, |b| b as f32),
             hub: {
                 // display 先于 snapshot：hold tick 的 max_combo 折入要被
                 // 本帧快照看到。
@@ -1437,7 +1438,7 @@ impl RenderSession {
             pressed: 0,
             hit_elapsed_ms: Vec::new(),
             light_fx: crate::render::LightFx::default(),
-            bg_brightness: self.bg_brightness,
+            bg_brightness: self.bg_brightness.map_or(crate::render::DEFAULT_BG_BRIGHTNESS, |b| b as f32),
             hub: None,
         };
         self.renderer.static_layer_rgba(&params);
@@ -1654,7 +1655,15 @@ impl RenderSession {
     }
 
     pub fn set_bg_brightness(&mut self, brightness: f64) {
-        self.bg_brightness = crate::render::normalize_bg_brightness(brightness);
+        let brightness = if brightness.is_finite() {
+            brightness.clamp(0.0, 1.0)
+        } else {
+            f64::from(crate::render::DEFAULT_BG_BRIGHTNESS)
+        };
+        self.bg_brightness = Some(brightness);
+        if let Some(scene) = &mut self.lazer.scene {
+            scene.set_bg_brightness(brightness);
+        }
     }
 
     pub fn set_render_mode(&mut self, mode: RenderMode) {
@@ -1779,7 +1788,7 @@ impl RenderSession {
         let assets = self.gpu_skin.load_lazer_assets(&mut spec);
         // Key presses stay in their recorded columns (Mirror and Random
         // move the notes only, as the judge does).
-        self.lazer.scene = Some(crate::lazer_play::LazerPlay::new(
+        let mut scene = crate::lazer_play::LazerPlay::new(
             spec,
             assets,
             &chart,
@@ -1787,7 +1796,11 @@ impl RenderSession {
             f64::from(self.rate),
             &self.key_events,
             self.hub_params.drain_rate,
-        ));
+        );
+        if let Some(brightness) = self.bg_brightness {
+            scene.set_bg_brightness(brightness);
+        }
+        self.lazer.scene = Some(scene);
         self.update_lazer_scroll();
         self.lazer.completed_at = self.last_judgement_ms();
         self.apply_play_timing();
@@ -1860,6 +1873,16 @@ impl RenderSession {
             }
         }
         lazer.consumed = processor.events.len();
+    }
+
+    // Lazer only reads the static layer's size. A dim change affects its
+    // background quad, not the stable texture cached for the CPU fallback.
+    fn ensure_lazer_static_layer(&mut self) {
+        let scale = self.gpu_skin.render_scale();
+        let size = [1920.0, 1080.0].map(|v| (v * scale).round() as u32);
+        if !self.renderer.cached_static_layer().is_some_and(|(_, w, h, _)| [w, h] == size) {
+            self.select_static_layer();
+        }
     }
 
     /// The gameplay frame; without `background` only the player's own
@@ -1956,7 +1979,7 @@ impl RenderSession {
             angle: 0.0,
             mode: crate::gpu::SpriteBlend::Normal,
         });
-        self.renderer.static_layer_rgba(&params);
+        self.ensure_lazer_static_layer();
     }
 
     /// lazer's song select; `now_ms` runs up to 0 at play start.
@@ -1980,7 +2003,7 @@ impl RenderSession {
             angle: 0.0,
             mode: crate::gpu::SpriteBlend::Normal,
         });
-        self.select_static_layer();
+        self.ensure_lazer_static_layer();
     }
 
     /// lazer's results screen; `ms` is chart ms since the push.
@@ -2005,7 +2028,6 @@ impl RenderSession {
             self.lazer.blur_layers.clear();
             Vec::new()
         };
-        let params = self.advance(self.duration_ms());
         let fin = self.lazer_final();
         // The toolbar's clock runs on through song select, the loader and
         // the played video; the track plays on from the play's end.
@@ -2030,7 +2052,7 @@ impl RenderSession {
             angle: 0.0,
             mode: crate::gpu::SpriteBlend::Normal,
         });
-        self.renderer.static_layer_rgba(&params);
+        self.ensure_lazer_static_layer();
     }
 
     fn prepare_gpu_stable(&mut self, frame: SceneFrame) {
@@ -2617,6 +2639,84 @@ fn cpu_preview_reuses_canvas_and_matches_fresh_frames() {
         let ptr = actual.data().as_ptr();
         assert_eq!(ptr, *storage.get_or_insert(ptr));
     }
+}
+
+#[test]
+fn background_override_follows_lazer_scene_and_loader() {
+    use crate::lazer_play::{SceneSpec, select::{SelectSpec, loader::{Group, LoaderSpec, Setting}}, spec::StageSpec};
+
+    let scene = |dim| {
+        let mut spec = SceneSpec::new(StageSpec::unskinned(4), Default::default());
+        spec.settings.dim_level = dim;
+        spec.settings.blur_level = 0.4;
+        let slider = |value| Setting { slider: true, value, ..Default::default() };
+        let group = Group { items: vec![slider(dim as f32), slider(0.4)], ..Default::default() };
+        spec.select = Some(SelectSpec {
+            loader: Some(LoaderSpec { groups: vec![group], ..Default::default() }),
+            ..Default::default()
+        });
+        spec
+    };
+    let check = |s: &RenderSession, dim: f64, changed| {
+        let spec = s.lazer.scene.as_ref().unwrap().spec();
+        assert_eq!(spec.settings.dim_level, dim);
+        assert_eq!(spec.settings.blur_level, 0.4);
+        assert!(spec.settings.lighten_during_breaks);
+        let items = &spec.select.as_ref().unwrap().loader.as_ref().unwrap().groups[0].items;
+        assert_eq!((items[0].value, items[0].changed), (dim as f32, changed));
+        assert_eq!((items[1].value, items[1].changed), (0.4, false));
+    };
+    let mut s = replay_session();
+    assert_eq!(s.advance(0.0).bg_brightness, crate::render::DEFAULT_BG_BRIGHTNESS);
+    s.set_lazer_scene(scene(0.35)).unwrap();
+    check(&s, 0.35, false);
+    s.set_render_mode(RenderMode::Lazer);
+    s.set_bg_brightness(0.3);
+    check(&s, 0.7, false);
+    s.set_bg_brightness(0.123456789);
+    check(&s, 1.0 - 0.123456789, true);
+    s.set_lazer_scene(scene(0.6)).unwrap();
+    check(&s, 1.0 - 0.123456789, true);
+    for (brightness, dim) in [(-0.2, 1.0), (0.0, 1.0), (1.0, 0.0), (1.2, 0.0)] {
+        s.set_bg_brightness(brightness);
+        check(&s, dim, true);
+    }
+    let mut early = replay_session();
+    early.set_bg_brightness(0.25);
+    assert_eq!(early.advance(0.0).bg_brightness, 0.25);
+    early.set_lazer_scene(scene(0.1)).unwrap();
+    check(&early, 0.75, true);
+}
+
+#[test]
+fn lazer_brightness_changes_only_the_background_at_fixed_time() {
+    use crate::lazer_play::{SceneSpec, spec::{StageSpec, TextureRef}};
+
+    let mut s = replay_session();
+    let mut spec = SceneSpec::new(StageSpec::unskinned(4), Default::default());
+    spec.settings.lighten_during_breaks = false;
+    spec.textures.push(TextureRef { file: "bg".into(), scale: 1.0 });
+    spec.files.insert("bg".into(), tiny_skia::Pixmap::new(4, 4).unwrap().encode_png().unwrap());
+    spec.background = Some(0);
+    s.set_render_mode(RenderMode::Lazer);
+    s.set_lazer_scene(spec).unwrap();
+    s.set_bg_brightness(0.0);
+    s.prepare_gpu(SceneFrame::Play(15_000.0));
+    let state = s.render_state();
+    let version = s.gpu_frame().unwrap().static_layer.3;
+    let revision = s.gpu_skin.lazer.revision;
+    let before = s.lazer.quads.clone();
+    assert_eq!(before[0].colours[0], [0.0, 0.0, 0.0, 1.0]);
+    s.set_bg_brightness(1.0);
+    s.prepare_gpu(SceneFrame::Play(15_000.0));
+    assert_eq!(s.lazer.quads[0].colours[0], [1.0; 4]);
+    assert_eq!(&s.lazer.quads[1..], &before[1..]);
+    assert_eq!(s.render_state(), state);
+    assert_eq!(s.gpu_frame().unwrap().static_layer.3, version);
+    assert_eq!(s.gpu_skin.lazer.revision, revision);
+    s.set_render_mode(RenderMode::Stable);
+    s.prepare_gpu(SceneFrame::Play(15_000.0));
+    assert_ne!(s.gpu_frame().unwrap().static_layer.3, version);
 }
 
 #[test]

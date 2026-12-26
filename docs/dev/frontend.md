@@ -122,7 +122,7 @@ Inter，本地打包的 woff2（OFL），可变字重 400–600。标题与重�
 | 项 | 形态 | 行为 |
 |---|---|---|
 | 流速 | 滑块 + 可输入数值 + 「恢复默认」 | 范围 1–40；stable 取整数，lazer 取 0.1 精度。手调只覆盖当前谱面；恢复默认回到会话自带的设置（lazer 会话 = 本机 lazer 的卷速设置） |
-| 背景暗化 | 0–100% 滑块 | 作用于 stable 画面；lazer 模式的背景明暗与模糊跟随本机 lazer 设置 |
+| 背景暗化 | 0–100% 滑块 | 越高越暗，两种画面分别记忆。stable 默认全暗。lazer 默认跟随本机设置，手动调整后可点「恢复跟随 lazer」 |
 | 皮肤 | 显示当前生效的最上层皮肤 | 点击打开设置并切到皮肤分区 |
 | 计分模式 | V1 / V2 / V3 分段按钮 | 换规则会重判当前回放（判定层与 HUD 在会话内重建），不落盘。打开回放时跟随回放本身：stable ScoreV2 回放 → V2，lazer 回放 → V3，其余 V1 |
 | 判定条 | UR 条 / 判定色条 / 关闭 | 作用于 stable 画面。lazer 画面下禁用控件，提示跟随 lazer 的 HUD 布局，切回 stable 后保留原值 |
@@ -199,6 +199,8 @@ Inter，本地打包的 woff2（OFL），可变字重 400–600。标题与重�
 ### 保存
 
 设置项按字段合并保存进 `config.json`（键如 `stage_follow_skin`、`score_meter`、`bg_brightness`、`ui_sounds`、`render_mode`、`scene_font`、`profile_*`、`export_*`、`guide_done`），保存失败以消息提示显示。播放音量与静音存 localStorage。
+
+背景暗化按亮度保存（1 − 暗化比例）。stable 用 `bg_brightness`，lazer 用 `lazer_bg_brightness`。后者缺失或为 `null` 时跟随本机 lazer 的 `DimLevel`，加载场景前暂用 70% 暗化。预览和导出使用当前渲染模式的有效亮度。
 
 ## 8. 皮肤栈
 

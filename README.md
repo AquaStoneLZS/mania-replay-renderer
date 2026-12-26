@@ -68,7 +68,7 @@ export-replay "<回放.osr>" "<皮肤目录>" "<输出.mp4>" --osu "<osu! 安装
 | `--full-power` | 启用全力模式：GPU 侧转 NV12，减少传输量 |
 | `--score-meter`、`--score-meter-size`、`--progress-bar` | 判定条与进度条样式 |
 | `--stage center`、`--stage-pan` | 轨道位置：居中后平移 |
-| `--bg-brightness` | 游玩背景亮度，`0` 全暗（默认），`1` 全亮 |
+| `--bg-brightness` | 游玩背景亮度，`0` 全暗，`1` 全亮。省略时 stable 默认全暗，lazer 跟随本机游戏设置 |
 | `--ffmpeg` | 指定 `ffmpeg.exe`，默认在程序同目录的 `tools/ffmpeg/` |
 
 完整参数见 `export-replay --help`。进度显示在终端，Ctrl+C 取消。

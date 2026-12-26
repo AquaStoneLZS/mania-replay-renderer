@@ -33,7 +33,7 @@ globalThis.AudioContext = class {
   createChannelMerger() { return { connect() {} }; }
 };
 
-const { default: loop, setSession, applyLazerScene, applyRenderMode, applySkip, setScoreMode } =
+const { default: loop, setSession, applyLazerScene, applyRenderMode, applyBgBrightness, applySkip, setScoreMode } =
   await import('../../src/js/core/loop.js');
 const app = {};
 loop.init(app);
@@ -41,6 +41,7 @@ const { transport } = app;
 const sounds = ['missing', 'tone'];
 const cues = [0, 1].map(sound => ({ sound, time: 1500, gain: [1, 1] }));
 const skin = name => ({ sounds: { files: sounds }, files: { tone: btoa(name) } });
+let brightness;
 
 async function open(name = 'first', gameplay = cues) {
   transport.stop();
@@ -53,6 +54,7 @@ async function open(name = 'first', gameplay = cues) {
   });
   const reads = { gameplay: 0, ui: 0, scenes: 0 };
   setSession({
+    setBgBrightness(value) { brightness = value; },
     gameplayAudio() { reads.gameplay++; return JSON.stringify({ sounds, cues: gameplay }); },
     uiAudio() { reads.ui++; return JSON.stringify(cues); },
     openingCues: () => '[]', lazerEffectGain: () => 1,
@@ -129,6 +131,28 @@ test('score, scene and session changes invalidate tables even for identical file
   assert.deepEqual(next, { gameplay: 1, ui: 1, scenes: 1 });
 });
 
+test('scene dim follows the current skin unless overridden and resets between sessions', async () => {
+  await open();
+  assert.equal(brightness, 1 - 0.7);
+  scene = { ...skin('another'), settings: { dim_level: 0.25 } };
+  await applyLazerScene();
+  assert.equal(brightness, 0.75);
+  const delayed = Promise.withResolvers();
+  scene = delayed.promise;
+  const loading = applyLazerScene();
+  store.set({ lazerBgBrightness: 0 });
+  applyBgBrightness();
+  assert.equal(brightness, 0);
+  delayed.resolve({ ...skin('late'), settings: { dim_level: 0 } });
+  await loading;
+  assert.equal(brightness, 0);
+  store.set({ lazerBgBrightness: null });
+  applyBgBrightness();
+  assert.equal(brightness, 1);
+  await open();
+  assert.equal(brightness, 1 - 0.7);
+});
+
 test('a late scene cannot install after switching back to stable', async () => {
   const reads = await open();
   await play();
@@ -137,10 +161,11 @@ test('a late scene cannot install after switching back to stable', async () => {
   const delayed = Promise.withResolvers();
   scene = delayed.promise;
   const loading = applyLazerScene();
-  store.set({ renderMode: 'stable' });
+  store.set({ renderMode: 'stable', bgBrightness: 0.125 });
   applyRenderMode();
   delayed.resolve(skin('late'));
   await loading;
+  assert.equal(brightness, 0.125);
   assert.equal(reads.scenes, 1);
   await play();
   transport.stop();

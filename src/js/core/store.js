@@ -20,6 +20,11 @@ export function normalizeBgBrightness(value) {
   return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : DEFAULT_BG_BRIGHTNESS;
 }
 
+export function effectiveBgBrightness(s) {
+  if (s.renderMode !== 'lazer') return s.bgBrightness;
+  return s.lazerBgBrightness ?? normalizeBgBrightness(1 - (s.lazerDimLevel ?? 0.7));
+}
+
 export function formatScrollSetting(s) {
   const setting = s.scrollOverride ?? s.scrollSetting;
   return String(Number(setting.toFixed(s.renderMode === 'lazer' ? 1 : 0)));
@@ -100,6 +105,8 @@ const initialState = {
   stageFollowSkin: true,
   stagePanX: 0,
   bgBrightness: DEFAULT_BG_BRIGHTNESS,
+  lazerBgBrightness: null, // Optional manual override for the lazer look.
+  lazerDimLevel: null, // The current scene's unmodified DimLevel.
   scoreMeter: 'error',
   scoreMeterSize: 1,
   progressBar: 'pie',

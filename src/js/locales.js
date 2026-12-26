@@ -69,6 +69,7 @@ window.LOCALES = {
     "stage.follow": "跟随皮肤轨道位置",
     "stage.pan": "轨道平移",
     "background.dim": "背景暗化",
+    "background.reset": "恢复跟随 lazer",
 
     "scoremode.title": "计分模式",
     "meter.title": "判定条",
@@ -285,7 +286,7 @@ window.LOCALES = {
     "guide.tune.title": "回放面板：边看边调",
     "guide.tune.pinText": "点一下，面板就一直显示；再点一下取消。",
     "guide.tune.scrollText": "音符下落的快慢，只改当前谱面。点「恢复默认流速」变回原来的。",
-    "guide.tune.dimText": "100% 是全黑，调低就能看到谱面背景。只对 stable 画面有效。",
+    "guide.tune.dimText": "数值越高，背景越暗。stable 和 lazer 分开记忆。lazer 默认跟随游戏设置，手动调整后可以点「恢复跟随 lazer」。",
     "guide.look.title": "回放面板：皮肤和显示",
     "guide.look.skinText": "显示正在用的皮肤，点一下去设置里换。",
     "guide.look.scoreText": "V1、V2 是 stable 的两种计分，V3 是 lazer 的。打开回放时会自动选好，换一种就按那种规则重新判定。",
@@ -372,6 +373,7 @@ window.LOCALES = {
     "stage.follow": "Follow the skin's stage position",
     "stage.pan": "Stage offset",
     "background.dim": "Background dim",
+    "background.reset": "Follow lazer settings again",
 
     "scoremode.title": "Score mode",
     "meter.title": "Score meter",
@@ -588,7 +590,7 @@ window.LOCALES = {
     "guide.tune.title": "Replay panel: adjust while watching",
     "guide.tune.pinText": "Click to keep the panel on screen, click again to let it hide.",
     "guide.tune.scrollText": "How fast the notes fall, for this beatmap only. \"Reset scroll speed\" brings back the original.",
-    "guide.tune.dimText": "100% is black; lower it to see the beatmap background. Only for the stable look.",
+    "guide.tune.dimText": "Higher values darken the background. Each render mode remembers its own setting. The lazer look follows the game by default. After adjusting it, click “Follow lazer settings again” to reset.",
     "guide.look.title": "Replay panel: skin and display",
     "guide.look.skinText": "The skin in use. Click to change it in Settings.",
     "guide.look.scoreText": "V1 and V2 are stable's two scoring systems, V3 is lazer's. The right one is picked when a replay opens; choosing another judges the replay again by its rules.",

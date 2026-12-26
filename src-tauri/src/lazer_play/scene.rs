@@ -208,6 +208,21 @@ impl LazerPlay {
         }
     }
 
+    pub(crate) fn set_bg_brightness(&mut self, brightness: f64) {
+        let dim = 1.0 - brightness;
+        self.spec.settings.dim_level = dim;
+        // lazer/select/loader.rs resolves the dim slider first in Visual Settings.
+        let slider = self.spec.select.as_mut()
+            .and_then(|select| select.loader.as_mut())
+            .and_then(|loader| loader.groups.first_mut())
+            .and_then(|group| group.items.first_mut())
+            .filter(|item| item.slider);
+        if let Some(slider) = slider {
+            slider.value = dim as f32;
+            slider.changed = (dim - 0.7).abs() >= 1e-6;
+        }
+    }
+
     /// Applies the session's scroll override, or falls back to the user's lazer setting.
     pub fn set_scroll_setting(&mut self, setting: Option<f64>, rate: f32) {
         let speed = setting.unwrap_or(self.spec.settings.scroll_speed);

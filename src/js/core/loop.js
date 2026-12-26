@@ -5,7 +5,7 @@
 // The clock, servo and scrub semantics ARE the acceptance criteria — do
 // not "simplify" them.
 
-import store, { playbackOffsets } from './store.js';
+import store, { effectiveBgBrightness, playbackOffsets } from './store.js';
 import { convertFileSrc, errorMessage, invoke, unwrap } from './ipc.js';
 import { sessionRebuildActive, waitSessionIdle } from './session-gate.js';
 import { createSoundCache } from './sound-cache.js';
@@ -90,6 +90,9 @@ export function setSession(next, scrollOverride = null) {
   if (old && old !== next && store.get().pipeline === 'gpu') old.gpuTransferTo(next);
   preview = next;
   if (old !== next) {
+    // Replay auto-detection can change the render mode after construction.
+    if (store.get().lazerDimLevel !== null) store.set({ lazerDimLevel: null });
+    next.setBgBrightness(effectiveBgBrightness(store.get()));
     resetSceneAudio();
     if (store.get().scrubbing) {
       eng.scrubWasPlaying = false;
@@ -160,11 +163,13 @@ async function loadLazerScene() {
     if (session.hasLazerSelect()) session.restoreIntro(JSON.stringify(store.get().lazerIntroActions));
     const settings = spec.settings || {};
     applyOffsets({
+      lazerDimLevel: settings.dim_level ?? null,
       lazerOffsets: {
         globalMs: Math.min(300, Math.max(-300, Math.round((settings.audio_offset ?? 0) + (settings.platform_offset ?? 0)))),
         localMs: Math.min(1000, Math.max(-1000, Math.round(-(spec.beatmap_offset ?? 0)))),
       },
     });
+    session.setBgBrightness(effectiveBgBrightness(store.get()));
     refreshPlayTiming();
     void refreshPlaybackCues();
     const omitted = spec.hud?.unsupported ?? [];
@@ -224,7 +229,7 @@ export function applyStageLayout() {
 }
 
 export function applyBgBrightness() {
-  preview?.setBgBrightness(store.get().bgBrightness);
+  preview?.setBgBrightness(effectiveBgBrightness(store.get()));
   scheduleSettingsRender();
 }
 
@@ -232,6 +237,7 @@ export function applyBgBrightness() {
 export function applyRenderMode() {
   const s = store.get();
   preview?.setRenderMode(s.renderMode);
+  preview?.setBgBrightness(effectiveBgBrightness(s));
   // The music's pitch and offsets follow the render mode: restart the
   // playing source.
   if (s.audioReady) applySongLength();
@@ -339,7 +345,6 @@ export function createReplayPreview(data, introActions = [], scoreMode = store.g
   // 轨道位置：新会话带上前端保存的开关/平移（默认跟随皮肤）。
   const stage = store.get();
   next.setStageLayout(stage.stageFollowSkin, stage.stagePanX);
-  next.setBgBrightness(stage.bgBrightness);
   next.setRenderMode(stage.renderMode);
   // 计分模式：重建判定层+hub。
   if (typeof next.setScoreMode === 'function') next.setScoreMode(scoreMode);
@@ -367,7 +372,6 @@ export function createAutoPreview(data, rate) {
   // 必须继承，否则一次重建就把用户摆好的轨道位置打回默认）。
   const stage = store.get();
   next.setStageLayout(stage.stageFollowSkin, stage.stagePanX);
-  next.setBgBrightness(stage.bgBrightness);
   next.setRenderMode(stage.renderMode);
   if (typeof next.setScoreMode === 'function') next.setScoreMode(stage.scoreMode || 'v1');
   next.setScoreMeter(stage.scoreMeter, stage.scoreMeterSize);

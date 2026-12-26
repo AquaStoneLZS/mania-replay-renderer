@@ -17,6 +17,7 @@ function open() {
     playStartMs: -1000, durationMs: 100000, skipPlan: null,
   });
   setSession({
+    setBgBrightness() {},
     framePrepareGpu(ms) { submitted = ms; },
     gpuSpriteCount() { return 1; },
     gpuDraw() {}, gpuTransferTo() {}, free() {},

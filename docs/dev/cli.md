@@ -23,7 +23,7 @@ export-replay <回放.osr | 谱面.osu> <皮肤目录> <输出.mp4> [选项]
 | `--score-meter error\|colour\|off`、`--score-meter-size <0.5..5>` | 判定条 |
 | `--progress-bar pie\|topright\|bottomright\|bottom`、`--no-scoreboard` | 进度条、游玩内排行榜 |
 | `--stage skin\|center`、`--stage-pan <osu 单位>` | 舞台位置：跟随皮肤，或居中后平移 |
-| `--bg-brightness <0..1>` | 游玩背景亮度 |
+| `--bg-brightness <0..1>` | 游玩背景亮度，`0` 全暗，`1` 全亮。省略时 stable 默认全暗，lazer 跟随本机设置 |
 | `--skip follow\|off\|<秒>` | 前奏跳过：跟随回放、不跳、游玩开始后第 N 秒点击 |
 | `--intro-actions <json>` | 片头动作 |
 | `--keep-music-edges` | 带上游玩段之后剩余的歌曲 |
@@ -49,7 +49,7 @@ render-frame <谱面.osu> <皮肤目录> <键数> <时刻 ms> <输出.png> [选�
 | `--stage skin`、`--stage-pan <osu 单位>` | 舞台位置 |
 | `--gpu` | 走 GPU 管线 |
 | `--score-mode v1\|v2\|lazer`、`--render-mode stable\|lazer` | 计分模式、渲染模式 |
-| `--bg-brightness <0..1>` | 背景亮度 |
+| `--bg-brightness <0..1>` | 游玩背景亮度，`0` 全暗，`1` 全亮。省略时 stable 默认全暗，lazer 跟随本机设置 |
 | `--lazer-skin <id>` | lazer 模式的皮肤栈，`lazer:<guid>` 用 `;` 分隔；不给就用 lazer 的当前皮肤 |
 | `--font <字体>`、`--font-dir <目录>` | 场景字体 |
 | `--intro-actions <json>` | 片头动作 |

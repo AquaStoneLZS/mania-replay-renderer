@@ -43,6 +43,7 @@ store.subscribe(s => timeline.onState(s));
 
 function replaceSession() {
   setSession({
+    setBgBrightness() {},
     framePrepareGpu(ms) { draws.push(ms); }, gpuDraw() {}, gpuSpriteCount: () => 1,
     gpuTransferTo() {}, free() {}, openingCues() { starts++; return '[]'; },
     gameplayAudio: () => '{}', lazerEffectGain: () => 1,
