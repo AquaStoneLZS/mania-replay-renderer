@@ -30,7 +30,7 @@ use super::{
     GPU_TIER_WHITE_RECEP,
 };
 use crate::judge::{NoteCell, NoteData};
-use crate::render::{FrameParams, PLAYFIELD_H, StageGeometry};
+use crate::render::{FrameParams, HoldSpan, PLAYFIELD_H, StageGeometry};
 use crate::skin::{ElementKind, ManiaLayout};
 
 /// Blend mode of one sprite. Blending is fixed-function (per-pipeline), so
@@ -420,12 +420,12 @@ pub fn build_frame_draw_list(
                         && head_cap_h.is_finite()
                         && head_tex.is_none_or(|t| t.covers_seam(height_width));
                     let true_top = tail_y.min(head_y);
-                    let tail_up = if tail_covers { tail_cap_h / 2.0 + 1.0 } else { 0.0 };
-                    let head_up = if head_covers { head_cap_h / 2.0 - 1.0 } else { 0.0 };
-                    let body_top = tail_y - tail_up;
-                    let body_bottom = head_y - head_up;
-                    let clip_top = body_top.max(0.0);
-                    let clip_bottom = body_bottom.min(p.canvas_h as f32);
+                    let span = HoldSpan::new(
+                        head_y, tail_y, head_covers.then_some(head_cap_h), tail_covers.then_some(tail_cap_h),
+                        (holding || settle_pending) && !body_gray,
+                    );
+                    let clip_top = span.body_top.max(0.0);
+                    let clip_bottom = span.body_bottom.min(p.canvas_h as f32);
                     if clip_bottom > clip_top {
                         // Body frames play from the hold's head time, gated
                         // on the hold being down (draw() verbatim: settle_
@@ -455,7 +455,7 @@ pub fn build_frame_draw_list(
                             push_cap(
                                 out,
                                 Some(t),
-                                [col_x, tail_y],
+                                [col_x, tail_y, span.tail_bottom],
                                 col_w,
                                 height_width,
                                 layout.note_tail_flipped,
@@ -468,13 +468,13 @@ pub fn build_frame_draw_list(
                 // once released or re-grabbed. (draw() verbatim — also
                 // drawn when tail_time is None.)
                 if !reheld_note && !dropped_note {
-                    push_cap(out, head_tex, [col_x, head_y], col_w, height_width, false, head_missed);
+                    push_cap(out, head_tex, [col_x, head_y, head_y], col_w, height_width, false, head_missed);
                 }
             } else {
                 push_cap(
                     out,
                     skin.meta_anim(&ElementKind::Note { column: k }, p.now_ms),
-                    [col_x, head_y],
+                    [col_x, head_y, head_y],
                     col_w,
                     height_width,
                     false,
@@ -649,7 +649,7 @@ fn push_receptors(
 fn push_cap(
     out: &mut Vec<Sprite>,
     tex: Option<&GpuTextureMeta>,
-    [x, bottom_y]: [f32; 2],
+    [x, bottom_y, visible_bottom]: [f32; 3],
     w: f32,
     height_width: f32,
     vflip: bool,
@@ -657,19 +657,20 @@ fn push_cap(
 ) {
     let h = tex.map_or(height_width, |m| m.cap_height(height_width));
     let top = bottom_y - h;
-    if !h.is_finite() || !top.is_finite() || tex.is_some_and(|m| !m.paints_any) {
+    if !h.is_finite() || !top.is_finite() || visible_bottom <= top || tex.is_some_and(|m| !m.paints_any) {
         return;
     }
     // miss 灰化：DarkGray 乘（lazer FadeColour(Colour4.DarkGray)，
     // "matches stable" PR#37008；tint 即逐实例颜色乘）。
     let k = if gray { 169.0 / 255.0 } else { 1.0 };
+    let visible_h = if visible_bottom < bottom_y { visible_bottom - top } else { h };
     let Some(m) = tex.filter(|m| m.decoded) else {
         let c = tex.map_or(FALLBACK_CAP, |m| m.fallback);
         out.push(solid(
             x,
             top,
             w,
-            h,
+            visible_h,
             [
                 (c[0] as f32 * k) as u8,
                 (c[1] as f32 * k) as u8,
@@ -679,7 +680,12 @@ fn push_cap(
         ));
         return;
     };
-    let mut sp = textured(m.slot, x, top, w, h, if vflip { UV_VFLIP } else { UV_FULL });
+    let mut uv = if vflip { UV_VFLIP } else { UV_FULL };
+    if visible_h < h {
+        // Preserve the scale and phase even for a vertically mirrored tail.
+        uv[3] = uv[1] + (uv[3] - uv[1]) * (visible_h / h);
+    }
+    let mut sp = textured(m.slot, x, top, w, visible_h, uv);
     sp.tint = [k, k, k, 1.0];
     out.push(sp);
 }

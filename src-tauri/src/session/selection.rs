@@ -17,6 +17,9 @@ pub(super) struct SongSelect {
     pulse: Option<Pulse>,
     od: f32,
     hp: f32,
+    counts: (usize, usize),
+    length_ms: f32,
+    bpm_text: String,
 }
 
 /// The info line describes the chart up to the last object, excluding
@@ -37,7 +40,7 @@ impl SongSelect {
         info: SceneInfo<'_>,
     ) -> Self {
         let chart = info.chart;
-        let font = setup_scene_assets(gpu_skin, images, info);
+        let font = setup_scene_assets(gpu_skin, images, &info);
         Self {
             font,
             data: None,
@@ -47,6 +50,9 @@ impl SongSelect {
             pulse: None,
             od: chart.overall_difficulty,
             hp: chart.hp_drain,
+            counts: info.counts,
+            length_ms: info.length_ms,
+            bpm_text: info.bpm_text,
         }
     }
 }
@@ -94,7 +100,12 @@ impl RenderSession {
             add_play_board(gpu_skin, font, data, &self.player_name);
         }
         // The empty-list art uses a text fallback.
-        add_text(gpu_skin, font, "__ss_lb_title", "本地排行", &TextStyle::new(14.0).shadow());
+        let labels = &data.captions;
+        add_text(gpu_skin, font, "__ss_lb_title", &labels.local, &TextStyle::new(14.0).shadow());
+        let info = info_lines(data, self.select.counts, self.select.length_ms, &self.select.bpm_text);
+        for (i, text) in info.iter().enumerate() {
+            add_text(gpu_skin, font, &format!("__ss_info{i}"), text, &c::INFO_STYLES[i]);
+        }
         add_scene_line(gpu_skin, font, "__ss_lb_empty", "No records set!", c::LB_EMPTY_TEXT.2, false);
         let stars = data.diffs.iter().find(|d| d.selected).and_then(|d| d.stars);
         let text = info_stats_text(
@@ -103,15 +114,25 @@ impl RenderSession {
         add_text(gpu_skin, font, "__ss_info4", &text, &c::INFO_STYLES[4]);
         add_text(gpu_skin, font, "__ss_group", &data.group_label, &TextStyle::new(13.0).shadow());
         add_text(gpu_skin, font, "__ss_sort", &data.sort_label, &TextStyle::new(13.0).shadow());
-        if gpu_skin.stable_selection_tab {
-            for (name, caption) in c::TAB_TEXT.into_iter().zip(&data.tab_labels) {
-                add_text(gpu_skin, font, name, caption, &TextStyle::new(10.0).bold().shadow());
-            }
+        // Tab dimensions arrive later in the deferred preview batch.
+        // Rasterise labels once and let the draw list decide which are visible.
+        for (name, caption) in c::TAB_TEXT.into_iter().zip(&labels.tabs) {
+            add_text(gpu_skin, font, name, caption, &TextStyle::new(10.0).bold().shadow());
         }
+        for (name, caption) in [("__ss_group_title", &labels.group), ("__ss_sort_title", &labels.sort)] {
+            add_text(gpu_skin, font, name, caption, &TextStyle::new(22.0).shadow());
+        }
+        for (name, caption) in [("__ss_search", &labels.search), ("__ss_search_hint", &labels.hint)] {
+            add_text(gpu_skin, font, name, caption, &TextStyle::new(13.0).bold().shadow());
+        }
+        add_text(gpu_skin, font, "__ss_back", &labels.back, &TextStyle::new(16.0).shadow());
         add_carousel_rows(gpu_skin, font, data);
 
         let profile = &data.profile;
         add_text(gpu_skin, font, "__ss_user_name", &profile.name, &TextStyle::new(14.0).shadow());
+        if let Some(rank) = profile.rank {
+            add_text(gpu_skin, font, "__ss_user_rank", &format!("#{rank}"), &TextStyle::new(28.0));
+        }
         let stats: Vec<String> = [
             profile.pp.map(|pp| format!("Performance:{}pp", group_digits(pp.round() as usize))),
             profile.accuracy.map(|acc| format!("Accuracy:{acc:.2}%")),
@@ -229,7 +250,7 @@ fn add_local_scores(gpu_skin: &mut crate::gpu::GpuSkin, font: &SceneFont, data: 
             .map_or("-".to_string(), |next| format!("+{}", group_thousands(score.score - next.score)));
         let right = format!("{} {:.2}% {diff}", crate::mods::short_string(score.mods), score.acc);
         add_text(gpu_skin, font, &format!("__ss_lb{r}_name"), &score.player, &TextStyle::new(16.0).shadow());
-        let line = format!("得分：{}\u{3000}({}x)", group_thousands(score.score), group_thousands(score.combo));
+        let line = format!("{}{}\u{3000}({}x)", data.captions.score, group_thousands(score.score), group_thousands(score.combo));
         add_text(gpu_skin, font, &format!("__ss_lb{r}_line"), &line, &TextStyle::new(12.0).shadow());
         add_text(gpu_skin, font, &format!("__ss_lb{r}_right"), &right,
             &TextStyle::new(10.0).outline().word_lines(100.0).far());
@@ -306,7 +327,7 @@ fn add_carousel_rows(gpu_skin: &mut crate::gpu::GpuSkin, font: &SceneFont, data:
 fn setup_scene_assets(
     gpu_skin: &mut crate::gpu::GpuSkin,
     images: &HashMap<String, Vec<u8>>,
-    info: SceneInfo<'_>,
+    info: &SceneInfo<'_>,
 ) -> Option<SceneFont> {
     if let Some(bytes) = images.get("__bg__.png") {
         if let Some(pm) = crate::render::decode_pixmap_bytes(bytes) {
@@ -324,7 +345,7 @@ fn setup_scene_assets(
     }
     add_select_art(gpu_skin);
     let font = SceneFont::from_images(images)?;
-    let SceneInfo { chart, player, date_text, counts: (taps, holds), length_ms, bpm_text } = info;
+    let SceneInfo { chart, player, date_text, .. } = info;
     let Beatmap { artist, title, version, creator, .. } = chart;
     // Three title lines without shadows (stable 实机录像反推).
     let lines = [
@@ -336,28 +357,22 @@ fn setup_scene_assets(
         let style = TextStyle::new(crate::gpu::results_draw::c::TITLE_SIZES[i]);
         add_text(gpu_skin, &font, &format!("__res_title{i}"), text, &style);
     }
-    // Display chart length through the last object, without lead-in or padding.
-    let length_s = (length_ms.max(0.0) / 1000.0) as u64;
-    let minutes = length_s / 60;
-    let seconds = length_s % 60;
-    let info = [
-        format!("{artist} - {title} [{version}]"),
-        format!("作者：{creator}"),
-        format!(
-            "长度：{minutes:02}:{seconds:02}\u{3000}BPM：{bpm_text}\u{3000}物件数：{}",
-            group_digits(taps + holds)
-        ),
-        format!(
-            "圈数：{}\u{3000}滑条数：{}\u{3000}转盘数：0",
-            group_digits(taps),
-            group_digits(holds)
-        ),
-    ];
-    use crate::gpu::songselect_draw::c::INFO_STYLES;
-    for (i, text) in info.iter().enumerate() {
-        add_text(gpu_skin, &font, &format!("__ss_info{i}"), text, &INFO_STYLES[i]);
-    }
     Some(font)
+}
+
+// Build once after the native loader has supplied the local language and
+// original-language metadata. Chart length excludes lead-in and padding.
+fn info_lines(data: &SsData, (taps, holds): (usize, usize), length_ms: f32, bpm: &str) -> [String; 4] {
+    let l = &data.captions;
+    let seconds = (length_ms.max(0.0) / 1000.0) as u64;
+    [
+        data.info_title.clone(),
+        format!("{}{}", l.mapper, data.creator),
+        format!("{}{:02}:{:02}\u{3000}{}{bpm}\u{3000}{}{}",
+            l.length, seconds / 60, seconds % 60, l.bpm, l.objects, group_digits(taps + holds)),
+        format!("{}{}\u{3000}{}{}\u{3000}{}0",
+            l.circles, group_digits(taps), l.sliders, group_digits(holds), l.spinners),
+    ]
 }
 
 /// Uninherited timing points as (time, beat length), in chart order.
@@ -443,6 +458,7 @@ fn add_select_art(gpu_skin: &mut crate::gpu::GpuSkin) {
         (name::NORECORDS, art::norecords_box(px(nw), px(nh), c::LB_EMPTY_BORDER * k)),
         (name::TROPHY, art::trophy(px(tw), px(th))),
         (name::PIANO, art::piano(px(iw), px(ih))),
+        (name::BACK_ICON, art::back_icon(px(20.0))),
         (name::AVATAR, art::avatar(px(aw), px(ah))),
         // Text-style shadow offset: 1 px at 1080p for an 18 pt icon.
         (name::NEW_SCORE, art::new_score_arrow(px(arrow_d + 2.0 * c::LB_ARROW_MARGIN), c::LB_ARROW_MARGIN * k, scale)),
@@ -495,6 +511,24 @@ fn group_digits(n: usize) -> String {
 mod info_text_tests {
     use super::{bpm_display_text, info_stats_text};
     use crate::mods::{bits, ReplayMods};
+
+    #[test]
+    fn localised_metadata_keeps_the_same_counts_and_song_time() {
+        let labels: serde_json::Value =
+            serde_json::from_str(include_str!("../../assets/songselect-tabs.json")).unwrap();
+        for (language, mapper, length, circles) in [
+            ("en", "Mapped by C", "Length: 01:23　BPM: 120　Objects: 1,040", "Circles: 1,000　Sliders: 40　Spinners: 0"),
+            ("zh", "作者：C", "长度：01:23　BPM：120　物件数：1,040", "圈数：1,000　滑条数：40　转盘数：0"),
+        ] {
+            let data = super::SsData {
+                captions: serde_json::from_value(labels[language]["captions"].clone()).unwrap(),
+                creator: "C".into(),
+                info_title: "T".into(),
+                ..Default::default()
+            };
+            assert_eq!(super::info_lines(&data, (1000, 40), 83999.0, "120"), ["T", mapper, length, circles]);
+        }
+    }
 
     #[test]
     fn stats_line_follows_the_mods() {

@@ -140,6 +140,7 @@ fn element_name(kind: &ElementKind) -> String {
             .unwrap_or_default(),
         ElementKind::SelectionTab => "selection-tab".into(),
         ElementKind::Cursor => "cursor".into(),
+        ElementKind::SelectExtra(extra) => extra.name().into(),
         ElementKind::MenuBack => "menu-back".into(),
         ElementKind::PlaySkip => "play-skip".into(),
         ElementKind::ScoreEntryGlyph(i) => format!("scoreentry-{}", osr_reply_loader::gpu::scoreboard_draw::GLYPH_NAMES[*i]),

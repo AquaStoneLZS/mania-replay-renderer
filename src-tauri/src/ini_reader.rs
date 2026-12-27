@@ -54,7 +54,16 @@ pub fn parse_ini(content: &str) -> Vec<Section> {
             let kv = split_kv(line);
             if let Some((k, v)) = kv {
                 if k.chars().next().map(|c| c.is_alphabetic()).unwrap_or(false) {
-                    result[idx].keys.insert(k, v);
+                    // stable 实机录像反推: the first song-select tint wins.
+                    // Other sections retain their own duplicate-key semantics.
+                    let section = &mut result[idx];
+                    if section.section.eq_ignore_ascii_case("Colours")
+                        && matches!(k.as_str(), "SongSelectActiveText" | "SongSelectInactiveText")
+                    {
+                        section.keys.entry(k).or_insert(v);
+                    } else {
+                        section.keys.insert(k, v);
+                    }
                 }
             }
         }

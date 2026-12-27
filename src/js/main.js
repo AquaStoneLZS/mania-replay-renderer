@@ -56,6 +56,7 @@ async function bootstrap() {
     lazerFellBack = cfg.render_mode === 'lazer' && !lazerInstalled;
     store.set({
       lazerInstalled,
+      lazerDataPath: cfg.lazer_data_path || null,
       globalOffsetOverride: Number.isInteger(cfg.global_offset_ms)
         ? Math.min(300, Math.max(-300, cfg.global_offset_ms)) : null,
       aspectChoice: normalizeAspect(cfg.aspect_ratio, 'auto'),

@@ -27,6 +27,17 @@ fn path(skin: &LoadedSkin, kind: ElementKind) -> String {
 }
 
 #[test]
+fn global_text_colours_fall_through_independently_of_mania_layouts() {
+    let map = stacked(&[
+        ("[Colours]\nSongSelectActiveText: 21,22,23\n", &[]),
+        ("[Mania]\nKeys: 4\n[Colours]\nSongSelectActiveText: 1,2,3\nSongSelectInactiveText: 4,5,6\n", &[]),
+    ]);
+    let layout = load(&map, 4).layout;
+    assert_eq!(layout.song_select_active_text, [21, 22, 23, 255]);
+    assert_eq!(layout.song_select_inactive_text, [4, 5, 6, 255]);
+}
+
+#[test]
 fn missing_elements_fall_through_to_the_next_layer() {
     let map = stacked(&[
         ("", &["mania-note1.png"]),
@@ -285,6 +296,23 @@ fn client_default_frames_and_layer_provenance_survive_preview_handover() {
         assert!(loaded.missing.is_empty());
         assert!(handover.missing.is_empty());
         assert_eq!(path(&loaded, MenuBack), "skin1/menu-back@2x.png");
+        for extra in [skin::SelectExtra::Logo, skin::SelectExtra::BackLayer, skin::SelectExtra::Forum,
+                      skin::SelectExtra::CursorMiddle, skin::SelectExtra::LevelBar, skin::SelectExtra::StarBurst] {
+            let kind = SelectExtra(extra);
+            assert!(loaded.from_stable.contains(&kind));
+            assert_eq!(loaded.path_of(&kind), handover.path_of(&kind));
+        }
+        let mut custom = stacked(&[("", &["menu-back-0.png", "cursor.png", "star2.png"])]);
+        for (key, data) in bytes {
+            let key = key.replacen("skin1/", "skin2/", 1).replacen("skin0/", "skin1/", 1);
+            custom.insert(key, data);
+        }
+        let custom = load(&custom, 4);
+        for extra in [skin::SelectExtra::BackLayer, skin::SelectExtra::CursorMiddle] {
+            assert!(custom.path_of(&SelectExtra(extra)).is_none());
+        }
+        assert_eq!(path(&custom, SelectExtra(skin::SelectExtra::StarBurst)), "skin0/star2.png");
+        assert!(custom.from_stable.contains(&SelectExtra(skin::SelectExtra::Logo)));
         let top = stack.read(&path(&loaded, SongselectTop)).unwrap();
         let top = image::load_from_memory(&top).unwrap().into_rgba8();
         let scale = if mode == Hd { 2 } else { 1 };

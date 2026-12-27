@@ -117,12 +117,35 @@ pub enum ElementKind {
     ModIcon(u32),
     /// 分组 tab（osu 官方 wiki：142×24、左上锚、按窗宽 4–5 个）。
     SelectionTab,
+    /// Optional song-select art. Missing decorations never replace gameplay textures.
+    SelectExtra(SelectExtra),
     /// 光标（选曲片头随点击动作移动）。
     Cursor,
     /// 返回钮（选曲/结算左下，粉底白字）。
     MenuBack,
     /// 排行榜行内小徽章 `ranking-{grade}-small`。
     RankingGradeSmall { grade: usize },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SelectExtra {
+    Logo, BackLayer, Forum, CursorMiddle, StarBurst, LevelBar, LevelBackground, SilverX, SilverS,
+}
+
+impl SelectExtra {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Logo => "menu-osu",
+            Self::BackLayer => "back-button-layer",
+            Self::Forum => "rank-forum",
+            Self::CursorMiddle => "cursormiddle",
+            Self::StarBurst => "star2",
+            Self::LevelBar => "levelbar",
+            Self::LevelBackground => "levelbar-bg",
+            Self::SilverX => "ranking-xh-small",
+            Self::SilverS => "ranking-sh-small",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -269,6 +292,7 @@ pub fn family_of(kind: &ElementKind) -> u8 {
         | ElementKind::ModeManiaSmall
         | ElementKind::ModeMania
         | ElementKind::SelectionTab
+        | ElementKind::SelectExtra(_)
         | ElementKind::Cursor
         // Results uses it too: the select batch always arrives first.
         | ElementKind::MenuBack
@@ -527,6 +551,16 @@ fn load_elements(probe: elements::Probe, keys: usize, results_wide: Option<bool>
             fallback,
         );
     }
+    // Optional static textures, including fully transparent skin overrides.
+    use SelectExtra::*;
+    for extra in [Logo, BackLayer, Forum, CursorMiddle, StarBurst, LevelBar, LevelBackground, SilverX, SilverS] {
+        if matches!(extra, Logo | BackLayer) && ini_text.as_bytes() != STABLE_DEFAULT_INI {
+            continue;
+        }
+        if let Ok(path) = elements::search_texture(probe, extra.name(), None) {
+            found.push((ElementKind::SelectExtra(extra), PathBuf::from(path)));
+        }
+    }
     // The warning arrow uses a single image (osu! wiki).
     match elements::search_texture(probe, &layout.warning_arrow, Some(&defaults.warning_arrow)) {
         Ok(path) => found.push((ElementKind::WarningArrow, PathBuf::from(path))),
@@ -618,6 +652,8 @@ fn resolve_stack(probe: elements::Probe, keys: usize, valid: impl Fn(&str) -> bo
         return load_with(probe, keys);
     }
     let mut stable_layer = None;
+    let mut active_text = None;
+    let mut inactive_text = None;
     let mut results_wide = None;
     let layers: Vec<(LoadedSkin, bool)> = (0..count)
         .map(|i| {
@@ -628,13 +664,25 @@ fn resolve_stack(probe: elements::Probe, keys: usize, valid: impl Fn(&str) -> bo
             }
             let sections = ini_reader::read_skin_ini_text(&String::from_utf8_lossy(&ini));
             let skin = load_elements(&layer_probe, keys, results_wide);
+            // Global colours belong to the first layer specifying each
+            // value, independently of the first matching Mania layout.
+            if let Some(colours) = sections.iter().find(|s| s.section.eq_ignore_ascii_case("Colours")) {
+                if colours.keys.contains_key("SongSelectActiveText") {
+                    active_text.get_or_insert(skin.layout.song_select_active_text);
+                }
+                if colours.keys.contains_key("SongSelectInactiveText") {
+                    inactive_text.get_or_insert(skin.layout.song_select_inactive_text);
+                }
+            }
             results_wide = Some(skin.results_wide);
             (skin, ManiaLayout::has_section(&sections, keys))
         })
         .collect();
     let user_layers = stable_layer.unwrap_or(count - 1);
     let layout_from = layers.iter().position(|(_, has)| *has).unwrap_or(count - 1);
-    let layout = layers[layout_from].0.layout.clone();
+    let mut layout = layers[layout_from].0.layout.clone();
+    if let Some(colour) = active_text { layout.song_select_active_text = colour; }
+    if let Some(colour) = inactive_text { layout.song_select_inactive_text = colour; }
     let prefixed = |i: usize, name: &Path| PathBuf::from(layer_key(i, &name.to_string_lossy()));
 
     // Original effects travel outside the skin layers. Include them even
@@ -700,6 +748,18 @@ fn resolve_stack(probe: elements::Probe, keys: usize, valid: impl Fn(&str) -> bo
             out.missing.push((kind, tried));
             continue;
         };
+        // A custom cursor is complete without the client cross. The
+        // client back mask is only used when no custom button was supplied.
+        if Some(i) == stable_layer {
+            let parent = match kind {
+                ElementKind::SelectExtra(SelectExtra::CursorMiddle) => Some(ElementKind::Cursor),
+                ElementKind::SelectExtra(SelectExtra::BackLayer) => Some(ElementKind::MenuBack),
+                _ => None,
+            };
+            if parent.is_some_and(|p| layers[..i].iter().any(|(s, _)| s.path_of(&p).is_some())) {
+                continue;
+            }
+        }
         let skin = &layers[i].0;
         for (k, name) in &skin.found {
             if *k == kind {
@@ -713,7 +773,7 @@ fn resolve_stack(probe: elements::Probe, keys: usize, valid: impl Fn(&str) -> bo
         let optional = matches!(
             kind,
             ElementKind::ModIcon(_) | ElementKind::ScoreEntryGlyph(_) | ElementKind::ScoreboardExplosion(_)
-                | ElementKind::RankingBackgroundOverlay
+                | ElementKind::RankingBackgroundOverlay | ElementKind::SelectExtra(_)
         );
         if Some(i) == stable_layer {
             out.from_stable.push(kind);
@@ -983,6 +1043,7 @@ pub(crate) fn all_kinds() -> Vec<ElementKind> {
         EditorRateArrow,
         ModIcon(1),
         SelectionTab,
+        SelectExtra(self::SelectExtra::Forum),
         Cursor,
         MenuBack,
         RankingGradeSmall { grade: 0 },
@@ -1050,6 +1111,7 @@ mod tests {
             ModeManiaSmall,
             ModeMania,
             SelectionTab,
+            SelectExtra(self::SelectExtra::Forum),
             Cursor,
             MenuBack,
             RankingGradeSmall { grade: 0 },

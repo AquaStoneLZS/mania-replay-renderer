@@ -1160,6 +1160,42 @@ fn manual_lane_colours_are_linear_scoped_and_cached() {
     assert_eq!(sample(&colours), (skin, restored));
 }
 
+#[test]
+fn a_tail_cannot_peek_through_the_lower_corners_of_a_held_head() {
+    let notes = ln_chart();
+    let empty = HashSet::new();
+    let hit = HashSet::from([(0, 0)]);
+    for flip in ["0", "1"] {
+        let extra = [
+            ("NoteFlipWhenUpsideDownT", flip),
+            ("NoteImage0H", "note"),
+            ("KeyImage0", "blank"),
+            ("KeyImage0D", "blank"),
+        ];
+        let files = ln_fixture(&extra);
+        // The exposed side strips model the transparent corners of a round head.
+        let probe = |name: &str| match name {
+            "note.png" => Some(png_bytes(10, 10, |x, _| {
+                if (2..8).contains(&x) { [0, 200, 0, 255] } else { [0; 4] }
+            })),
+            "blank.png" => Some(png_bytes(1, 1, |_, _| [0; 4])),
+            _ => files(name),
+        };
+        let mut renderer = StageRenderer::with_probe(&skin::load_with(&probe, 4), &probe);
+        let mut p = stage_params(true, 0.0);
+        for (now, held) in [(3490.0, true), (3490.0, false), (3500.0, true), (3510.0, true)] {
+            p.now_ms = now;
+            p.pressed = u16::from(held);
+            let frame = renderer.render(
+                &notes, &hit, if held { &hit } else { &empty }, &empty, &empty, &empty, &p,
+            );
+            assert_eq!(px_at(&frame, 500, 650), GREEN);
+            assert_eq!(px_at(&frame, 473, 605), if flip == "1" { MAGENTA } else { CYAN });
+            assert_eq!(px_at(&frame, 473, 650), (0, 0, 0), "tail leaked at {now}");
+        }
+    }
+}
+
 /// ReleaseAccepted (release within the tail window): the LN keeps its
 /// held LOOK — head pinned at the line, body shrinking — until the tail
 /// reaches the line, where it vanishes (stable on-screen behaviour:

@@ -185,6 +185,54 @@
   }
 }
 
+/* Native details remains usable on WebViews without animated intrinsic sizes. */
+@supports selector(details::details-content) and (interpolate-size: allow-keywords) {
+  .export-advanced::details-content {
+    height: 0;
+    opacity: 0;
+    overflow: clip;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .export-advanced::details-content {
+      transition: height 240ms var(--ease-out), opacity var(--dur-out) var(--ease-out),
+        content-visibility 240ms allow-discrete;
+    }
+  }
+
+  .export-advanced[open]::details-content {
+    height: auto;
+    opacity: 1;
+  }
+}
+
+.recent-empty,
+#directory-status,
+#stage-pan-block,
+#skip-time,
+#export-quality-field,
+#skin-apply-bar {
+  transition: opacity var(--dur-fade) var(--ease-out), translate var(--dur-fade) var(--ease-out);
+}
+
+@starting-style {
+  .recent-empty,
+  #directory-status,
+  #stage-pan-block,
+  #skip-time,
+  #export-quality-field,
+  #skin-apply-bar {
+    opacity: 0;
+    translate: 0 -5px;
+  }
+}
+
+.skin-item,
+.skin-act,
+.export-advanced summary {
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
 /* --- first-run guide: fades in; the card glides from step to step -------------- */
 
 .guide {

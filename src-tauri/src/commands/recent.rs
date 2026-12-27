@@ -229,7 +229,7 @@ fn recent_list(app: &AppHandle, limit: usize, query: Option<&recent::Query>) -> 
 
     let mut stable_status = recent::SourceStatus::default();
     let (stable_list, stable_has_more) = match &osu_dir {
-        Some(dir) if dir.is_dir() => {
+        Some(dir) if shell::osu_path::is_osu_root(dir) => {
             stable_status.found = true;
             if dir.join("Data").join("r").is_dir() {
                 // No readable osu!.db still lists the replays, without

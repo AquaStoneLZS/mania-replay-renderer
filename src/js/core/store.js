@@ -43,6 +43,7 @@ export function playbackOffsets(s) {
 const initialState = {
   // shell
   osuPath: null,
+  lazerDataPath: null,
   lazerInstalled: true, // main.js probes the local lazer install at start-up
   status: '',
   statusSeq: 0, // bumps on every setStatus, so a repeated text still toasts

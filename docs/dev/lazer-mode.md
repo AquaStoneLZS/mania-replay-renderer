@@ -22,6 +22,8 @@
 | `game.ini` 与 realm 里的规则集设置 | 卷速、下落方向、HUD 模式、DimLevel / BlurLevel、打击音量、皮肤 / 颜色 / 音效的查找开关等 |
 | `framework.ini`（宿主存储） | 本地化、窗口模式、显示器和分辨率 |
 
+桌面端可在启动页或「设置 → 常规」指定含 `client.realm` 的数据目录。自动检测读取 `storage.ini` 的 `FullPath`，空值使用默认目录（lazer 源码 `osu.Game/Configuration/StorageConfigManager.cs`）。命令行工具始终自动检测。手选目录只改变数据读取位置，资源 DLL 仍从本机安装目录读取。
+
 没装 lazer 时 lazer 模式不可用：启动回退 stable 并提示；已存的配置保留，装好后恢复。
 
 [本机谱面库测试](../../src-tauri/tests/lazer_realm.rs)按谱包的 `Files` 核对音频。谱面写有音频名但包内未列出时，应解析为空。已列出的音频必须解析到正确的存储路径且文件存在。回放按存储哈希核对路径，文件确实缺失时检查最近列表已排除该条目。其他读取错误、解析失败和谱面 MD5 不符仍会报错。依据为 lazer 源码 `osu.Game/Beatmaps/BeatmapSetInfoExtensions.cs`、`osu.Game/Extensions/ModelExtensions.cs` 和 `osu.Game/Scoring/ScoreInfo.cs`。

@@ -18,6 +18,7 @@ pub(crate) fn chart_files(chart_path: &Path, chart_md5: &str) -> Result<SetFiles
 pub(crate) fn read_skin_files(
     stack: &skin::SkinStack,
     loaded: skin::LoadedSkin,
+    songselect: &crate::songselect_data::SongSelect,
     mut consume: impl FnMut(Option<skin::ElementKind>, String, Vec<u8>),
 ) -> Result<(), String> {
     for layer in 0..stack.layers() {
@@ -26,6 +27,7 @@ pub(crate) fn read_skin_files(
         consume(None, key, bytes);
     }
     for (kind, name) in loaded.found {
+        if !songselect.needs_texture(&kind) { continue; }
         let name = name.to_string_lossy().to_string();
         let bytes = stack
             .read(&name)
@@ -222,6 +224,7 @@ fn chart_entries(
             .unwrap_or(120.0);
         out.push(osu_db::BeatmapEntry {
             md5,
+            set_id: chart.set_id,
             filename,
             folder_name: folder_name.clone(),
             mode: 3,
@@ -248,6 +251,7 @@ fn chart_entries(
             modified: 0,
             last_played: 0,
             status: 0,
+            mania_grade: 9,
         });
     }
     // 目录序不稳定（写入/索引顺序）：按文件名排序保确定性。
@@ -270,7 +274,7 @@ mod auto_set_tests {
         std::fs::create_dir_all(&dir).unwrap();
         image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 40, 40, 255])).save(dir.join("bg.png")).unwrap();
         let text = |version: &str| format!(
-            "osu file format v14\n\n[General]\nMode: 3\n\n[Metadata]\nTitle:T\nArtist:A\nCreator:C\nVersion:{version}\n\n\
+            "osu file format v14\n\n[General]\nMode: 3\n\n[Metadata]\nTitle:T\nArtist:A\nCreator:C\nVersion:{version}\nBeatmapSetID:42\n\n\
              [Difficulty]\nCircleSize:4\nOverallDifficulty:8\n\n[Events]\n0,0,\"bg.png\",0,0\n\n\
              [TimingPoints]\n0,500,4,1,0,50,1,0\n\n[HitObjects]\n64,192,1000,1,0,0:0:0:0:\n"
         );
@@ -287,7 +291,7 @@ mod auto_set_tests {
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().all(|e| Path::new(&e.filename).is_file()), "absolute paths");
         let select = songselect_data::build(
-            &entries, folder.as_deref(), &md5, &osu::Beatmap::parse(&text("Hard")).unwrap(), &chart_path, &files,
+            &entries, folder.as_deref(), &md5, &osu::Beatmap::parse(&text("Hard")).unwrap(), &files,
             Path::new("."), "", &Default::default(), &[], None, 1.0,
         );
         assert!(select.images.iter().any(|(name, _)| name == "__ss_thumb0__.png"));

@@ -17,6 +17,8 @@ use tauri::{AppHandle, Manager};
 pub struct Config {
     #[serde(default)]
     pub osu_path: Option<String>,
+    #[serde(default)]
+    pub lazer_data_path: Option<String>,
     /// Old single-skin pick; the front end migrates it to `skin_stack`.
     #[serde(default)]
     pub last_skin: Option<String>,
@@ -98,6 +100,8 @@ pub struct Config {
     pub profile_accuracy: Option<f64>,
     #[serde(default)]
     pub profile_level: Option<f64>,
+    #[serde(default)]
+    pub profile_rank: Option<u32>,
     /// 头像图片文件路径。
     #[serde(default)]
     pub profile_avatar: Option<String>,
@@ -122,6 +126,7 @@ impl Config {
             pp: finite(self.profile_pp),
             accuracy: finite(self.profile_accuracy),
             level: finite(self.profile_level),
+            rank: self.profile_rank.filter(|&rank| rank > 0),
             avatar: self.profile_avatar.as_ref().filter(|p| !p.is_empty()).map(PathBuf::from),
         }
     }
@@ -131,6 +136,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             osu_path: None,
+            lazer_data_path: None,
             last_skin: None,
             skin_stack: None,
             stable_skin_source: None,
@@ -162,6 +168,7 @@ impl Default for Config {
             profile_pp: None,
             profile_accuracy: None,
             profile_level: None,
+            profile_rank: None,
             profile_avatar: None,
             ui_sounds: None,
             ui_volume: None,
@@ -229,6 +236,14 @@ fn write_patch(path: &Path, patch: Map<String, Value>) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn profile_rank_is_optional_and_positive() {
+        for (input, expected) in [(json!({}), None), (json!({"profile_rank":0}), None), (json!({"profile_rank":42}), Some(42))] {
+            let cfg: Config = serde_json::from_value(input).unwrap();
+            assert_eq!(cfg.profile().rank, expected);
+        }
+    }
 
     #[test]
     fn preview_preferences_are_independent_of_export_resolution() {

@@ -91,6 +91,10 @@ let toastEntry = null;
 let toastTimer = 0;
 let lastLocale = null;
 let lastOsuPath;
+let lastLazerPath;
+let folderBusy = false;
+let folderError = '';
+const dismissed = new Set();
 let lastOpen = null;
 let lastExporting = false;
 
@@ -235,6 +239,7 @@ async function fetchList() {
         const reply = unwrap(await invoke('recent_replays_list', { limit }));
         if (epoch === listEpoch) applyList(reply);
       } catch (e) {
+        if (epoch !== listEpoch) continue;
         // A failed load-more gives its page back, so scrolling (or the next
         // poll, which re-lists while there is an error) asks again.
         if (growthFrom !== null) {
@@ -382,6 +387,17 @@ function onKeyCapture(e) {
   const shown = startScreenShown() && !s.drawerOpen && !s.exporting;
   if (shown) {
     const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
+    if (plain && tabsEl.contains(e.target) && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      // Handle this before the overlay swallows shortcuts or the player seeks.
+      e.preventDefault();
+      e.stopPropagation();
+      const tabs = [...tabsEl.children];
+      const step = e.key === 'ArrowRight' ? 1 : -1;
+      const next = tabs[(tabs.indexOf(e.target) + step + tabs.length) % tabs.length];
+      setFilter(next.dataset.filter);
+      next.focus();
+      return;
+    }
     if (e.key === 'f' && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
       e.preventDefault();
       e.stopPropagation();
@@ -538,29 +554,88 @@ function buildGroup(group) {
   return node;
 }
 
-function emptyState(textKey, vars, withSettings) {
-  return el('div', { class: 'recent-empty' }, [
-    el('p', { text: t(textKey, vars) }),
-    withSettings ? el('button', {
-      type: 'button', class: 'qs-btn', text: t('recent.openSettings'), onclick: openOsuSettings,
-    }) : null,
+function emptyState(textKey, vars) {
+  return el('div', { class: 'recent-empty' }, el('p', { text: t(textKey, vars) }));
+}
+
+function refreshSources() {
+  skipAnnounce = true;
+  listEpoch += 1;
+  noGrowth = searchNoGrowth = false;
+  growthFrom = searchGrowthFrom = null;
+  thumbUrls.clear();
+  void fetchList();
+  if (query) {
+    found = null;
+    searchSeq += 1;
+    void fetchSearch();
+  }
+}
+
+async function locate(source, automatic) {
+  if (folderBusy) return;
+  folderBusy = true;
+  folderError = '';
+  renderNotes();
+  try {
+    const epoch = listEpoch;
+    const selected = await ctx.settings.chooseDirectory(source, automatic);
+    // A reconnected drive can have exactly the same configured path.
+    if (selected && epoch === listEpoch) refreshSources();
+  } catch (error) {
+    folderError = localizeError(error.message || error);
+  } finally {
+    folderBusy = false;
+    renderNotes();
+  }
+}
+
+function sourceNote(source, error, compact) {
+  const label = t('recent.choose', { source });
+  const text = error ? t('recent.sourceError', { source, error }) : t('recent.sourceMissing', { source });
+  const retry = error ? refreshSources : () => locate(source, true);
+  return el('div', { class: 'recent-source-note' + (error ? ' has-error' : '') }, [
+    el('div', { class: 'recent-source-info' }, [
+      el('strong', { text }),
+      !error ? el('span', { text: t('recent.hint.' + source) }) : null,
+    ]),
+    el('div', { class: 'recent-source-actions' }, [
+      el('button', { type: 'button', class: 'qs-btn', text: label, disabled: folderBusy,
+        onclick: () => locate(source, false) }),
+      el('button', { type: 'button', class: 'link-btn', text: t(error ? 'recent.retry' : 'recent.detect'),
+        disabled: folderBusy, onclick: retry }),
+      compact && !error ? el('button', {
+        type: 'button', class: 'icon-btn', text: '×', 'aria-label': t('recent.dismiss', { source }),
+        onclick: () => { dismissed.add(source); renderNotes(); },
+      }) : null,
+    ]),
   ]);
 }
 
 function renderNotes() {
   notesEl.replaceChildren();
   if (listError) {
-    notesEl.append(el('div', { class: 'recent-note', text: t('recent.listFailed', { error: listError }) }));
+    notesEl.append(el('div', { class: 'recent-note' }, [
+      t('recent.listFailed', { error: listError }),
+      el('button', { type: 'button', class: 'link-btn', text: t('recent.retry'), onclick: refreshSources }),
+    ]));
   }
-  const source = statusSource();
-  if (!source) return;
+  const status = statusSource();
+  if (!status) return;
   for (const src of ['stable', 'lazer']) {
-    const status = source[src];
-    if (status?.error) {
-      notesEl.append(el('div', {
-        class: 'recent-note', text: t('recent.sourceError', { source: t(`recent.filter.${src}`), error: status.error }),
-      }));
+    if (filter !== 'all' && filter !== src) continue;
+    const state = status[src];
+    if (state?.found && !state.error) {
+      dismissed.delete(src);
+      continue;
     }
+    const compact = filter === 'all' && sourceOk(status, src === 'stable' ? 'lazer' : 'stable');
+    if (compact && !state?.error && dismissed.has(src)) continue;
+    notesEl.append(sourceNote(src, state?.error, compact));
+  }
+  if (folderError || folderBusy) {
+    notesEl.append(el('div', { class: folderError ? 'recent-note' : 'recent-checking',
+      text: folderError || t('recent.checking') }));
   }
 }
 
@@ -576,10 +651,9 @@ function render() {
   if (!data) {
     if (listError) nodes.push(emptyState('recent.unavailable'));
     else nodes.push(el('div', { class: 'recent-empty' }, el('p', { text: t('recent.loading') })));
-  } else if (!statusSource().stable?.found && !statusSource().lazer?.found) {
-    nodes.push(emptyState('recent.noSource', null, true));
-  } else if (filter !== 'all' && !statusSource()[filter]?.found) {
-    nodes.push(emptyState('recent.sourceMissing', { source: t(`recent.filter.${filter}`) }, true));
+  } else if (filter === 'all' ? !statusSource().stable?.found && !statusSource().lazer?.found
+      : !statusSource()[filter]?.found) {
+    nodes.push(emptyState('recent.dropInstead'));
   } else if (query && (!found || foundError)) {
     nodes.push(el('div', { class: 'recent-empty' }, el('p', {
       text: foundError ? t('recent.listFailed', { error: foundError }) : t('recent.searching'),
@@ -587,10 +661,14 @@ function render() {
   } else {
     const view = shownList();
     const groups = groupReplays(visibleReplays());
-    if (groups.length === 0 && !view.hasMore) {
+    // A failed source must not page through the other client's entire library.
+    const available = filter === 'all' ? ['stable', 'lazer'].some(src => sourceOk(view, src)) : sourceOk(view, filter);
+    const more = available && (query ? !!currentFound()?.hasMore && !searchNoGrowth : data.hasMore && !noGrowth);
+    if (groups.length === 0 && !more) {
       // Results of the previous query (still loading the new one) never
       // conclude "no match".
-      if (!query) nodes.push(emptyState('recent.empty'));
+      if (!available) nodes.push(emptyState('recent.unavailable'));
+      else if (!query) nodes.push(emptyState('recent.empty'));
       else if (currentFound()) nodes.push(emptyState('recent.noMatch', { query }));
       else nodes.push(el('div', { class: 'recent-empty' }, el('p', { text: t('recent.searching') })));
     }
@@ -598,10 +676,9 @@ function render() {
       groupsByMd5.set(group.md5, group);
       nodes.push(buildGroup(group));
     }
-    if (query && currentFound() && (groups.length || view.hasMore)) {
-      searchCount.textContent = t(view.hasMore ? 'recent.searchCountMore' : 'recent.searchCount', { n: groups.length });
+    if (query && currentFound() && (groups.length || more)) {
+      searchCount.textContent = t(more ? 'recent.searchCountMore' : 'recent.searchCount', { n: groups.length });
     }
-    const more = query ? !!currentFound()?.hasMore && !searchNoGrowth : data.hasMore && !noGrowth;
     if (more) {
       const sentinel = el('div', { class: 'recent-more', text: t('recent.loading') });
       nodes.push(sentinel);
@@ -682,14 +759,24 @@ function updateTimes() {
   }
 }
 
+function alignFilter() {
+  const current = tabsEl.querySelector('.is-current');
+  if (!current?.offsetWidth) return;
+  tabsEl.style.setProperty('--tab-left', current.offsetLeft + 'px');
+  tabsEl.style.setProperty('--tab-width', current.offsetWidth + 'px');
+}
+
 function setFilter(next) {
   if (next === filter) return;
   filter = next;
+  folderError = '';
   for (const tab of tabsEl.querySelectorAll('.recent-tab')) {
     const on = tab.dataset.filter === next;
     tab.classList.toggle('is-current', on);
     tab.setAttribute('aria-selected', String(on));
+    tab.tabIndex = on ? 0 : -1;
   }
+  alignFilter();
   listEl.scrollTop = 0;
   animateNext = true;
   render();
@@ -707,12 +794,6 @@ async function openEntry(entry) {
     player: entry.player,
     beatmap: entry.beatmap,
   });
-}
-
-// "Set the osu! folder": Settings → General, where #osu-dir-btn lives.
-function openOsuSettings() {
-  hideOverlay(); // the settings panel sits below the overlay
-  ctx.drawer?.openTab?.('general');
 }
 
 // --- overlay over an open session ----------------------------------------------
@@ -833,6 +914,8 @@ export default {
       if (entries.some((e) => e.isIntersecting)) loadMore();
     }, { root: listEl, rootMargin: '300px 0px' });
 
+    const resize = new ResizeObserver(alignFilter);
+    for (const tab of tabsEl.children) resize.observe(tab);
     tabsEl.addEventListener('click', (e) => {
       const tab = e.target.closest('.recent-tab');
       if (tab) setFilter(tab.dataset.filter);
@@ -874,18 +957,12 @@ export default {
       lastOpen = s.open;
       dockBtn.disabled = !s.open;
     }
-    if (s.osuPath !== lastOsuPath) {
+    if (s.osuPath !== lastOsuPath || s.lazerDataPath !== lastLazerPath) {
       const first = lastOsuPath === undefined;
       lastOsuPath = s.osuPath;
-      if (!first) {
-        skipAnnounce = true; // another install: its replays are not new
-        listEpoch += 1;
-        void fetchList();
-        if (query) {
-          searchSeq += 1;
-          void fetchSearch();
-        }
-      }
+      lastLazerPath = s.lazerDataPath;
+      folderError = '';
+      if (!first) refreshSources();
     }
     // The export dialog opening (every export starts there) or closing:
     // drop the toast, so it never sits under the export card or offers a

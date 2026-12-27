@@ -74,6 +74,7 @@ const KNOWN_ERRORS = [
   [/^missing bundled FFmpeg: (.+?) \(or use --ffmpeg\)$/, (m) => ['error.ffmpegMissing', { path: m[1] }]],
   [/^beatmap MD5 not found/, () => ['error.beatmapNotFound']],
   [/^osu! installation not found/, () => ['status.noOsuPath']],
+  [/^not a lazer data folder: (.+)$/, (m) => ['error.notLazerDir', { path: m[1] }]],
   [/^not an osu! folder: (.+)$/, (m) => ['error.notOsuDir', { path: m[1] }]],
   [/^the beatmap is not an osu!mania chart$/, () => ['error.notMania']],
   [/^no usable H\.264 encoder/, () => ['error.noEncoder']],

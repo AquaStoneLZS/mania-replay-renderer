@@ -398,6 +398,7 @@ mod tests {
         // osu!.db: metadata filled, converts dropped.
         let entry = |md5: &str, mode: u8| BeatmapEntry {
             md5: md5.to_uppercase(),
+            set_id: 0,
             filename: String::new(),
             folder_name: String::new(),
             mode,
@@ -424,6 +425,7 @@ mod tests {
             modified: 0,
             last_played: 0,
             status: 0,
+            mania_grade: 9,
         };
         let md5_of = |i: usize| all[i].beatmap_md5.clone();
         let db = [entry(&md5_of(0), 3), entry(&md5_of(1), 0)];

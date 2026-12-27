@@ -308,6 +308,7 @@ function syncAdvanced() {
   const count = Number(fullPowerSwitch.checked) + Number(override) + Number(qualitySel.value === 'supersample');
   $('export-advanced-count').textContent = count ? t('export.advancedCount', { count }) : '';
   resetAdvancedBtn.disabled = !count;
+  resetAdvancedBtn.textContent = t(count ? 'export.resetAdvanced' : 'export.atDefaults');
 }
 
 // Texture overrides and supersampling last for one export only.

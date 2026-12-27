@@ -118,6 +118,10 @@ function jumpTo(name, smooth = false) {
   bottomTarget = y >= body.scrollHeight - body.clientHeight - 1 ? name : null;
   const animate = smooth && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   body.scrollTo({ top: y, behavior: animate ? 'smooth' : 'auto' });
+  if (animate) {
+    panel.animate([{ opacity: 0.6, translate: '8px 0' }, { opacity: 1, translate: '0 0' }],
+      { duration: 320, easing: getComputedStyle(drawer).getPropertyValue('--ease-out') });
+  }
   setCurrent(name);
 }
 
@@ -576,6 +580,7 @@ export default {
     // exist (pure-chart Auto has no replay to return to).
     autoSwitch.checked = isAuto;
     autoSwitch.disabled = !(isAuto ? s.osrPath : s.sessionKind === 'replay' && s.replayChartPath);
+    $('auto-hint').hidden = !autoSwitch.disabled;
     if (scoreboardSwitch.checked !== s.scoreboard) scoreboardSwitch.checked = s.scoreboard;
 
     if (lastAspectChoice !== s.aspectChoice || lastDetectedAspect !== s.detectedAspect || s.locale !== lastLocale) {
@@ -643,9 +648,12 @@ export default {
     if (lastLazerHud !== lazerHud || lastMeterMode !== s.scoreMeter) {
       scoreMeterSize.disabled = lazerHud || s.scoreMeter === 'off';
     }
-    if (lastLazerHud !== lazerHud || s.locale !== lastLocale) {
-      // Settings search reads textContent, including hidden descendants.
-      $('lazer-meter-size-hint').textContent = lazerHud ? window.I18N.t('meter.lazerSize') : '';
+    if (lastLazerHud !== lazerHud || s.locale !== lastLocale || lastMeterMode !== s.scoreMeter) {
+      const sizeHint = $('lazer-meter-size-hint');
+      sizeHint.hidden = !scoreMeterSize.disabled;
+      sizeHint.textContent = sizeHint.hidden ? '' : window.I18N.t(lazerHud ? 'meter.lazerSize' : 'meter.enableSize');
+      if (sizeHint.hidden) scoreMeterSize.removeAttribute('aria-describedby');
+      else scoreMeterSize.setAttribute('aria-describedby', sizeHint.id);
       if (searchInput.value.trim()) applySearch();
     }
     if (lastLazerHud !== lazerHud) {
@@ -653,10 +661,9 @@ export default {
       scoreMeter.disabled = lazerHud;
       progressBar.disabled = lazerHud;
       $('lazer-hud-hint').hidden = !lazerHud;
-      $('lazer-meter-size-hint').hidden = !lazerHud;
-      for (const control of [scoreMeter, progressBar, scoreMeterSize]) {
+      for (const control of [scoreMeter, progressBar]) {
         if (lazerHud) {
-          control.setAttribute('aria-describedby', control === scoreMeterSize ? 'lazer-meter-size-hint' : 'lazer-hud-hint');
+          control.setAttribute('aria-describedby', 'lazer-hud-hint');
         } else {
           control.removeAttribute('aria-describedby');
         }

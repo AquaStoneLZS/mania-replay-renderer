@@ -23,8 +23,30 @@
   height: min(340px, 100%);
 }
 
+.start-screen .drop-hint-title {
+  text-wrap: balance;
+}
+
 .start-screen .drop-hint-rule {
   width: 40px;
+}
+
+@media (max-width: 1200px) {
+  .start-screen .drop-hint-card {
+    padding-inline: 16px;
+  }
+
+  .start-screen .drop-hint-title {
+    font-size: 18px;
+  }
+
+  .start-screen .drop-hint-formats {
+    gap: 8px;
+  }
+
+  .start-screen .drop-hint-rule {
+    width: 14px;
+  }
 }
 
 .recent-panel {
@@ -67,6 +89,7 @@
 }
 
 .recent-tabs {
+  position: relative;
   display: flex;
   gap: 4px;
   padding: 3px;
@@ -74,7 +97,20 @@
   background: var(--osu-bg);
 }
 
+.recent-tabs::before {
+  content: "";
+  position: absolute;
+  inset: 3px auto 3px 0;
+  width: var(--tab-width, 0px);
+  translate: var(--tab-left, 3px) 0;
+  border-radius: 6px;
+  background: var(--osu-accent);
+  pointer-events: none;
+  transition: translate 220ms var(--ease-out), width 220ms var(--ease-out);
+}
+
 .recent-tab {
+  position: relative;
   height: 26px;
   padding: 0 14px;
   border: 0;
@@ -95,7 +131,6 @@
 }
 
 .recent-tab.is-current {
-  background: var(--osu-accent);
   color: var(--osu-bg);
   font-weight: 600;
 }
@@ -201,6 +236,8 @@
 }
 
 .recent-notes {
+  max-height: 60%;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -209,6 +246,67 @@
 
 .recent-notes:not(:empty) {
   padding-bottom: 8px;
+}
+
+.recent-source-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  flex: none;
+  gap: 8px 12px;
+  padding: 11px 14px;
+  border: 1px solid var(--osu-border);
+  border-left: 3px solid var(--osu-accent);
+  border-radius: var(--radius-control);
+  background: var(--osu-surface);
+}
+
+.recent-source-note.has-error {
+  border-left-color: var(--osu-danger);
+}
+
+.recent-source-info {
+  flex: 1 1 236px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--osu-text-muted);
+}
+
+.recent-source-info strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--osu-text);
+}
+
+.recent-source-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.recent-source-actions .qs-btn {
+  height: 32px;
+}
+
+.recent-source-actions .link-btn {
+  align-self: center;
+  min-height: 32px;
+}
+
+.recent-source-actions .icon-btn {
+  font-size: 20px;
+}
+
+.recent-checking {
+  color: var(--osu-text-muted);
+  font-size: 12px;
+}
+
+.recent-note .link-btn {
+  margin-left: 8px;
 }
 
 .recent-note {

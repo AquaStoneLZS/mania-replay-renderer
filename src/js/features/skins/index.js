@@ -279,8 +279,37 @@ function move(from, to) {
 
 // Every list edit lands in the shown mode's draft; nothing is loaded yet.
 function editShown(next) {
+  const animate = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const ids = [...shownStack(), null];
+  const before = new Map();
+  if (animate) {
+    ids.forEach((id, i) => before.set(id, stackEl.children[i].getBoundingClientRect().top));
+  }
+  const focused = document.activeElement;
+  const row = focused?.closest('#skin-stack .skin-item');
+  const index = row ? [...stackEl.children].indexOf(row) : -1;
+  const action = row ? [...row.children].indexOf(focused) : -1;
   setDraftFor(isLazer(), next);
   renderAll();
+  if (animate) {
+    const easing = getComputedStyle(stackEl).getPropertyValue('--ease-out');
+    const rows = [...stackEl.children];
+    const tops = rows.map(node => node.getBoundingClientRect().top);
+    rows.forEach((node, i) => {
+      const id = next[i] ?? null;
+      const dy = before.get(id) - tops[i];
+      if (!before.has(id) || dy) {
+        const start = before.has(id) ? { translate: '0 ' + dy + 'px' } : { opacity: 0, translate: '-12px 0' };
+        node.animate([start, { opacity: 1, translate: '0 0' }], { duration: 220, easing });
+      }
+    });
+  }
+  if (action >= 0) {
+    const to = next.indexOf(ids[index]);
+    const target = stackEl.children[to >= 0 ? to : Math.min(index, next.length - 1)];
+    const button = target?.children[action];
+    (button && !button.disabled ? button : target?.querySelector('button:enabled') || search).focus();
+  }
 }
 
 // Put an available skin on top of the shown draft.
@@ -527,7 +556,8 @@ async function initShell() {
     }
   }
   if (!osuPath) {
-    ctx.store.setStatus(t('status.noOsuPath'));
+    // Recent provides inline setup actions for each missing client.
+    ctx.store.setStatus(t('status.ready'));
     return;
   }
   ctx.store.set({ osuPath });

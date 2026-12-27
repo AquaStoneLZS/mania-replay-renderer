@@ -103,6 +103,7 @@ pub fn run() {
         })
         .setup(|app| {
             let config = shell::config_store::load(app.handle());
+            lazer::install::set_data_override(config.lazer_data_path.map(Into::into));
             if let Some(p) = &config.osu_path {
                 println!("config: osu path = {p}");
             } else if let Some(p) = shell::osu_path::auto_detect() {
@@ -113,6 +114,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::settings::osu_detect_path,
             commands::settings::osu_resolve_path,
+            commands::settings::lazer_resolve_path,
             commands::settings::lazer_installed,
             commands::settings::osu_global_offset,
             commands::settings::game_aspect_ratio,

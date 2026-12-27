@@ -7,15 +7,18 @@
 //! 出处：常量注释里的"实机"= stable 实机录像反推；"wiki"
 //! = osu 官方 wiki（Skinning/Interface 选曲段、skin.ini [Colours]）。
 //!
-//! 皮肤贴图层一律**原尺寸、不裁剪**：投皮把整页装饰画进 `selection-mode`
-//! （左下锚）与 `mode-*-small`（模式钮中心锚）两张大图，stable 照原样画。
+//! Full-screen artwork in selection-mode and mode-*-small keeps its
+//! original dimensions and anchors, as do the difficulty badges.
 //! Draw order: carousel, bars, profile, skin tabs, mode buttons, mode-small,
 //! client tabs, info / scores / dropdowns, back, scrollbar, cursor.
 //!
 //! After confirmation the select UI retires over gameplay for one second.
 
 use super::{GpuSkin, Sprite, SpriteBlend, SLOT_WHITE};
-use crate::skin::ElementKind;
+use crate::skin::{ElementKind, SelectExtra};
+
+mod controls;
+pub(crate) use controls::draw_back;
 
 /// 选曲布局锚（x768 逻辑单位，屏宽随纵横比）。
 pub mod c {
@@ -120,6 +123,8 @@ pub mod c {
     /// < 0.05 单位；lazer 的圆弧公式与实机不符，不用）。
     pub const ARC_SLOPE: f32 = 0.1544;
     pub const ARC_CENTRE: f32 = 384.0;
+    // stable 实机录像反推: focus at 220/480, arc centred at 240/480.
+    pub const FOCUS_Y: f32 = 352.0;
     /// 行距：难度行之后 92.8、曲包行之后 76.8（x480 58 / 48）。
     pub const PITCH_AFTER_DIFF: f32 = 92.8;
     pub const PITCH_AFTER_SET: f32 = 76.8;
@@ -144,14 +149,12 @@ pub mod c {
     pub const COL_SIBLING: [f32; 4] = [0.0, 150.0 / 255.0, 236.0 / 255.0, 240.0 / 255.0];
     pub const COL_SELECTED: [f32; 4] = [1.0, 1.0, 1.0, 220.0 / 255.0];
     pub const COL_PLAYED: [f32; 4] = [1.0, 166.0 / 255.0, 173.0 / 255.0, 240.0 / 255.0];
-    pub const COL_UNPLAYED: [f32; 4] = [1.0, 153.0 / 255.0, 88.0 / 255.0, 240.0 / 255.0];
+    pub const COL_UNPLAYED: [f32; 4] = [1.0, 120.0 / 255.0, 0.0, 240.0 / 255.0];
     /// 兄弟难度行的标题/艺术家行压暗（实机：近乎隐没，难度名全亮）：文字色
     /// 与行色各半、α 0.45。
     pub const DIM_ALPHA: f32 = 0.45;
-    /// 段位小徽章（x480 T+4, L+14）。
-    pub const CAR_BADGE_DX: f32 = 126.4;
-    pub const CAR_BADGE_DY: f32 = 22.4;
-    pub const CAR_BADGE_H: f32 = 38.4;
+    /// Left edge and vertical centre (T+4, L+14 at 480, stable 实机录像反推).
+    pub const CAR_BADGE_LEFT: (f32, f32) = (126.4, 22.4);
     /// 星行（stable 实机行为）：y = 行中心 +28.8；x 起点 = 三行文字左缘，
     /// 步距 = 星宽 ×0.6。底星 = 原图 ×0.21、加色 α 30/255；亮星 = 原图
     /// ×0.36 ×max(0.5, min(1, 星级 − j) + 0.04j)，乘该行文字色。
@@ -236,10 +239,12 @@ pub struct SsDiff {
     /// 有游玩记录（osu!.db last played）。
     #[serde(default)]
     pub played: bool,
-    /// 本地最佳成绩徽章（0=SS..5=D）——payload 不下发，徽章恒不画。
+    /// Best local grade, from SS (0) to D (5).
     #[serde(default)]
     pub rank: Option<usize>,
-    /// 缩略图动态纹理名（谱面 BG 的 115:85 居中裁切）。
+    #[serde(default)]
+    pub silver: bool,
+    /// Dynamic texture name shared by the difficulties of an online set.
     #[serde(default)]
     pub thumb: Option<String>,
 }
@@ -295,13 +300,37 @@ pub struct SsProfile {
     pub accuracy: Option<f64>,
     #[serde(default)]
     pub level: Option<f64>,
+    #[serde(default)]
+    pub rank: Option<u32>,
     /// 头像动态纹理名；None = 程序化默认头像。
     #[serde(default)]
     pub avatar: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct SsCaptions {
+    pub tabs: Vec<String>,
+    pub group: String,
+    pub sort: String,
+    pub search: String,
+    pub hint: String,
+    pub local: String,
+    pub back: String,
+    pub mapper: String,
+    pub length: String,
+    pub bpm: String,
+    pub objects: String,
+    pub circles: String,
+    pub sliders: String,
+    pub spinners: String,
+    pub score: String,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
 pub struct SsData {
+    #[serde(default)]
+    pub info_title: String,
     #[serde(default)]
     pub set_title: String,
     #[serde(default)]
@@ -329,7 +358,7 @@ pub struct SsData {
     #[serde(default)]
     pub sort_label: String,
     #[serde(default)]
-    pub tab_labels: Vec<String>,
+    pub captions: SsCaptions,
     /// osu! 设置 SongSelectThumbnails（与皮肤版本门一起决定缩略图）。
     #[serde(default)]
     pub thumbnails: bool,
@@ -395,6 +424,7 @@ pub mod art {
     pub const TROPHY: &str = "__ss_art_trophy";
     pub const PIANO: &str = "__ss_art_piano";
     pub const AVATAR: &str = "__ss_art_avatar";
+    pub const BACK_ICON: &str = "__ss_art_back_icon";
     pub const NEW_SCORE: &str = "__ss_art_new_score";
 }
 
@@ -545,7 +575,7 @@ fn arc_x(w768: f32, from_right: f32, y: f32) -> f32 {
     w768 - from_right + c::ARC_SLOPE * (y - c::ARC_CENTRE).abs()
 }
 
-/// carousel 行位（纯函数）：选中组的首行中心 = 屏幕中线 − scroll；展开的
+/// The first row is at FOCUS_Y minus scroll.
 /// 难度行间距 92.8，曲包行之后 76.8；入场时难度行自组首行位置摊开。
 pub fn carousel_layout(
     n_diffs: usize,
@@ -558,7 +588,7 @@ pub fn carousel_layout(
     let fan = 1.0 - approach(c::ENTER_Y_K, t_ms);
     let reveal = selection.reveal.clamp(0.0, 1.0);
     let spread = reveal * fan;
-    let first = c::ARC_CENTRE - selection.scroll;
+    let first = c::FOCUS_Y - selection.scroll;
     let mut rows = Vec::with_capacity(n_diffs + n_above + n_below + 1);
     for j in (0..n_above).rev() {
         let y = first - c::PITCH_AFTER_SET * (j + 1) as f32;
@@ -704,18 +734,20 @@ pub(crate) fn build_interactive_draw_list(
     }
     out.push(solid(0.0, 0.0, canvas_w, canvas_h, [0.0, 0.0, 0.0, c::BG_DIM_ALPHA]));
 
-    // 模式水印（屏幕中央；转场变蓝放大旋转淡出）。
-    if let Some(meta) = gpu_skin.meta(&ElementKind::ModeMania).filter(|m| m.decoded) {
+    // stable 实机录像反推: natural size, +18 on a white watermark pixel.
+    // The skin's transparent padding remains part of its centred footprint.
+    if let Some(meta) = gpu_skin.meta(&ElementKind::ModeMania).filter(|m| m.decoded && m.paints_any) {
         let exit = in_t / 4000.0;
-        let scale = 0.12 * k * if exiting {
+        let scale = k * if exiting {
             1.0 + ease_out_quad(exit)
         } else {
             (1.0 - approach(c::ENTER_X_K, t)).min(1.0)
         };
         let (w, h) = (tex_w(meta) * scale, tex_h(meta) * scale);
-        let alpha = fade(c::TRANSITION_MS) * (70.0 / 255.0) * a;
+        let alpha = fade(c::TRANSITION_MS) * (18.0 / 255.0) * a;
         let colour = in_t / c::TRANSITION_MS;
         let mut sprite = textured(meta, (canvas_w - w) / 2.0, (canvas_h - h) / 2.0, w, h, alpha);
+        sprite.mode = SpriteBlend::Additive;
         sprite.tint[0] *= 1.0 - colour * (1.0 - 135.0 / 255.0);
         sprite.tint[1] *= 1.0 - colour * (1.0 - 206.0 / 255.0);
         sprite.tint[2] *= 1.0 - colour * (1.0 - 235.0 / 255.0);
@@ -727,6 +759,7 @@ pub(crate) fn build_interactive_draw_list(
     let start = out.len();
     if a > 0.001 {
         draw_carousel(out, gpu_skin, k, w768, t, data, selection, a);
+        controls::star_burst(out, gpu_skin, k, w768, t, actions, a);
     }
     mark(out, start, Group::Carousel);
 
@@ -765,11 +798,14 @@ pub(crate) fn build_interactive_draw_list(
     }
     mark(out, start, Group::Down);
 
-    if !gpu_skin.stable_selection_tab {
-        let start = out.len();
-        draw_tabs(out, gpu_skin, w768, k, compact, a);
-        mark(out, start, Group::Up);
-    }
+    // These controls sit behind screen-sized mode artwork. Its opaque
+    // regions replace them while the transparent areas reveal the client.
+    let start = out.len();
+    controls::draw_underlay(out, gpu_skin, w768, k, compact, a);
+    mark(out, start, Group::Up);
+    let start = out.len();
+    controls::draw_logo(out, gpu_skin, w768, k, t, data.pulse, a);
+    mark(out, start, Group::Down);
 
     // ================= 底栏四钮 + 模式小图标（皮肤贴图原尺寸、不裁剪）
     let start = out.len();
@@ -796,9 +832,7 @@ pub(crate) fn build_interactive_draw_list(
 
     // The mode art may have an opaque backing underneath the client tabs.
     let start = out.len();
-    if gpu_skin.stable_selection_tab {
-        draw_tabs(out, gpu_skin, w768, k, compact, a);
-    }
+    controls::draw_headers(out, gpu_skin, w768, k, compact, a);
     // ================= 信息栏 + 下拉框（压在皮肤大图之上）
     if data.ranked {
         push_art(out, gpu_skin, art::RANKED, c::RANKED_ICON, k, a);
@@ -811,7 +845,9 @@ pub(crate) fn build_interactive_draw_list(
             _ => None,
         };
         let rgb = colour.map_or([1.0; 3], |c| c.map(|v| f32::from(v) / 255.0));
-        push_text(out, gpu_skin, &format!("__ss_info{i}"), x, y, Origin::TopLeft, k, a, rgb);
+        let right = if i == 0 { w768 } else { w768 - c::DROP_GROUP.0 - 72.0 };
+        let key = format!("__ss_info{i}");
+        controls::label(out, gpu_skin, &key, (x * 1.6, y * 1.6), right - x * 1.6, k, a, rgb);
     }
     for (rect_from_right, name, text) in [
         (c::DROP_GROUP, art::DROP_GROUP, "__ss_group"),
@@ -820,7 +856,7 @@ pub(crate) fn build_interactive_draw_list(
         let (from_right, y, w, h) = rect_from_right;
         let x = w768 - from_right;
         push_art(out, gpu_skin, name, (x, y, w, h), k, a);
-        push_text(out, gpu_skin, text, x / 1.6, c::DROP_TEXT_Y, Origin::TopLeft, k, a, [1.0; 3]);
+        controls::label(out, gpu_skin, text, (x, c::DROP_TEXT_Y * 1.6), w - 30.0, k, a, [1.0; 3]);
         let (cw, ch, inset) = c::CHEVRON;
         push_art(out, gpu_skin, art::CHEVRON, (x + w - inset - cw, y + (h - ch) / 2.0, cw, ch), k, a);
     }
@@ -835,12 +871,7 @@ pub(crate) fn build_interactive_draw_list(
 
     // ================= 返回钮（动画帧、自然尺寸、左下贴屏角）
     let start = out.len();
-    if let Some(meta) = gpu_skin.meta_anim(&ElementKind::MenuBack, t).filter(|m| m.decoded) {
-        let (w, h) = (tex_w(meta), tex_h(meta));
-        if w > 0.0 && h > 0.0 {
-            out.push(textured(meta, 0.0, (c::BAR_BTN_BOTTOM - h) * k, w * k, h * k, a));
-        }
-    }
+    draw_back(out, gpu_skin, t, k, a);
     mark(out, start, Group::Down);
 
     // ================= 滚动条（实机：屏幕右缘小白标；位置 = 选中谱面在列表中的比例）
@@ -867,6 +898,10 @@ pub(crate) fn build_interactive_draw_list(
         let (w, h) = (tex_w(meta), tex_h(meta));
         let (x, y) = if layout.cursor_centre { (px - w / 2.0, py - h / 2.0) } else { (px, py) };
         out.push(textured(meta, x * k, y * k, w * k, h * k, a));
+        if let Some(middle) = controls::extra(gpu_skin, SelectExtra::CursorMiddle) {
+            let (w, h) = (tex_w(middle) * k, tex_h(middle) * k);
+            out.push(textured(middle, px * k - w / 2.0, py * k - h / 2.0, w, h, a));
+        }
     }
     mark(out, start, Group::Cursor);
 
@@ -888,28 +923,6 @@ pub(crate) fn build_interactive_draw_list(
                 Group::Cursor => sp.tint = sp.tint.map(|ch| ch * f),
                 Group::Scrollbar => {}
             }
-        }
-    }
-}
-
-fn draw_tabs(out: &mut Vec<Sprite>, skin: &GpuSkin, width: f32, k: f32, compact: bool, alpha: f32) {
-    let Some(meta) = skin.meta(&ElementKind::SelectionTab).filter(|m| m.decoded) else { return };
-    let (w, h) = (tex_w(meta), tex_h(meta));
-    for (i, centre) in c::TAB_CENTRES_FROM_RIGHT.into_iter().enumerate().skip(usize::from(compact)) {
-        let (x, y) = if skin.stable_selection_tab {
-            let from_right = (c::TAB_CENTRES_FROM_RIGHT.len() - i - 1) as f32;
-            (width - c::CLIENT_TAB_RIGHT_INSET - from_right * c::CLIENT_TAB_STEP, c::CLIENT_TAB_TOP)
-        } else {
-            (width - centre - w / 2.0, c::TAB_CENTRE_Y - h / 2.0)
-        };
-        let mut tab = textured(meta, x * k, y * k, w * k, h * k, alpha);
-        if skin.stable_selection_tab {
-            tab.tint = c::CLIENT_TAB_TINT.map(|v| v * alpha);
-        }
-        out.push(tab);
-        if skin.stable_selection_tab {
-            let cx = x + c::CLIENT_TAB_STEP / 2.0;
-            push_text(out, skin, c::TAB_TEXT[i], cx / 1.6, c::TAB_CENTRE_Y / 1.6, Origin::Centre, k, alpha, [1.0; 3]);
         }
     }
 }
@@ -1000,10 +1013,15 @@ fn draw_user_panel(out: &mut Vec<Sprite>, skin: &GpuSkin, k: f32, data: &SsData,
     let avatar = profile.avatar.as_deref().filter(|n| skin.meta_dynamic(n).is_some()).unwrap_or(art::AVATAR);
     push_art(out, skin, avatar, c::AVATAR, k, a);
     let (px, py) = c::PANEL;
+    if profile.rank.is_some() || profile.level.is_some() || profile.pp.is_some() || profile.accuracy.is_some() {
+        controls::piano(out, skin, (912.0, 696.0, 30.0, 27.0), k, 0.28 * a, [1.0; 3]);
+        push_text(out, skin, "__ss_user_rank", 594.0, 444.0, Origin::TopRight, k, 0.32 * a, [1.0; 3]);
+    }
     for (name, (dx, dy)) in [("__ss_user_name", c::PANEL_NAME), ("__ss_user_stats", c::PANEL_STATS)] {
         push_text(out, skin, name, px + dx, py + dy, Origin::TopLeft, k, a, [1.0; 3]);
     }
     if let Some(level) = profile.level {
+        if controls::level_bar(out, skin, k, level.fract() as f32, a) { return; }
         let (x, y, w, h) = c::LEVEL_BAR;
         let fill = level.fract() as f32;
         out.push(solid(x * k, y * k, w * k, h * k, [0.0, 0.0, 0.0, 0.5 * a]));
@@ -1087,6 +1105,16 @@ fn draw_carousel(
             }
         };
         let x = row.x;
+        let mut thumbnail = thumb.filter(|_| thumbs_on).and_then(|n| skin.meta_dynamic(n))
+            .filter(|m| m.decoded).map(|meta| {
+                let (dx, tw, th) = c::THUMB;
+                textured(meta, (x + dx) * k, (row.y - th / 2.0) * k, tw * k, th * k, a * thumb_a)
+            });
+        // The collapsed panel tints its cover with the skin's own artwork.
+        let expanded = matches!(row.kind, PanelKind::Diff(_));
+        if !expanded {
+            out.extend(thumbnail.take());
+        }
         let bar_tint = [col[0] * col[3] * a, col[1] * col[3] * a, col[2] * col[3] * a, col[3] * a];
         match bar {
             Some(meta) => {
@@ -1103,19 +1131,14 @@ fn draw_carousel(
             None => out.push(solid(x * k, (row.y - c::PANEL_H_FALLBACK / 2.0) * k, c::PANEL_W_FALLBACK * k,
                 c::PANEL_H_FALLBACK * k, bar_tint)),
         }
-        // 缩略图（谱面 BG 115:85 居中裁切，native 预缩放）。
-        if thumbs_on {
-            if let Some(meta) = thumb.and_then(|n| skin.meta_dynamic(n)).filter(|m| m.decoded) {
-                let (dx, tw, th) = c::THUMB;
-                out.push(textured(meta, (x + dx) * k, (row.y - th / 2.0) * k, tw * k, th * k, a * thumb_a));
-            }
-        }
+        out.extend(thumbnail);
         // 模式图标：带难度名的行才有（多难度收起组只有两行文字、无图标）。
         // 三行文字左缘（480）：T + (带模式图标 25 / 否则 8)。
         let text_t = if thumbs_on { c::CAR_TEXT_T.0 } else { c::CAR_TEXT_T.1 };
+        let icon_shift = if thumbs_on { 0.0 } else { -112.0 };
         let shift = if version_line {
             let (dx, dy, iw, ih) = c::ICON;
-            push_art(out, skin, art::PIANO, (x + dx, row.y + dy, iw, ih), k, a);
+            controls::piano(out, skin, (x + dx + icon_shift, row.y + dy, iw, ih), k, a, if selected { active } else { inactive });
             c::CAR_TEXT_SHIFT.0
         } else {
             c::CAR_TEXT_SHIFT.1
@@ -1135,12 +1158,20 @@ fn draw_carousel(
         if version_line {
             push_text(out, skin, &format!("{prefix}_ver"), tx + 1.0, ty + y_ver, Origin::CentreLeft, k, a, text);
         }
-        // 段位小徽章（payload 不下发 rank → 恒不画；路径保留）。
-        if let Some(rank) = rank {
-            if let Some(meta) = skin.meta(&ElementKind::RankingGradeSmall { grade: rank.min(5) }).filter(|m| m.decoded) {
-                let h = c::CAR_BADGE_H;
-                let w = h * (meta.w as f32 / meta.h as f32);
-                out.push(textured(meta, (x + c::CAR_BADGE_DX) * k, (row.y + c::CAR_BADGE_DY - h / 2.0) * k, w * k, h * k, a));
+        if let (Some(rank), PanelKind::Diff(i)) = (rank, row.kind) {
+            let silver = match (rank, data.diffs[i].silver) {
+                (0, true) => skin.meta(&ElementKind::SelectExtra(SelectExtra::SilverX)),
+                (1, true) => skin.meta(&ElementKind::SelectExtra(SelectExtra::SilverS)),
+                _ => None,
+            };
+            let badge = silver.filter(|m| m.decoded)
+                .or_else(|| skin.meta(&ElementKind::RankingGradeSmall { grade: rank }));
+            if let Some(meta) = badge.filter(|m| m.decoded && m.paints_any) {
+                // The leaderboard uses the centre of the same image. A tall
+                // left-side badge can cover the piano drawn underneath it.
+                let (dx, dy) = c::CAR_BADGE_LEFT;
+                let (w, h) = (tex_w(meta), tex_h(meta));
+                out.push(textured(meta, (x + dx + icon_shift) * k, (row.y + dy - h / 2.0) * k, w * k, h * k, a));
             }
         }
         // 星行（10 颗底星 + 按星级点亮，补间 50+80j/500ms OutBack；末颗按

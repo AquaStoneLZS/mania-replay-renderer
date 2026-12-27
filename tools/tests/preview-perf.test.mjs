@@ -414,6 +414,9 @@ test('lazer HUD controls follow the render mode and preserve stable settings', a
   assert.equal(sizeHint.textContent, '');
   store.set({ scoreMeter: 'off' });
   assert.equal(size.disabled, true);
+  assert.equal(sizeHint.hidden, false);
+  assert.match(sizeHint.textContent, /Turn on the score meter/);
+  assert.equal(size.getAttribute('aria-describedby'), sizeHint.id);
   store.set({ renderMode: 'lazer' });
   store.set({ renderMode: 'stable' });
   assert.deepEqual(controls.map(c => c.disabled), [false, false, true]);

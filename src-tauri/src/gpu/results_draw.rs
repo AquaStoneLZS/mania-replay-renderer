@@ -692,12 +692,9 @@ pub fn build_results_draw_list(
         }
     }
 
-    // --- 返回钮：与选曲页同一个 menu-back（动画帧、自然尺寸、左下贴屏角），
-    // 压在整页之上、白闪之下（stable 实机行为）---
+    // The shared back button sits above the page but below the white flash.
     if scene_a > 0.0 {
-        if let Some(meta) = scene.gpu_skin.meta_anim(&ElementKind::MenuBack, t_rel).filter(|m| m.decoded) {
-            out.push(textured(meta, 0.0, canvas_h - tex_h(meta) * k, scene_a, k));
-        }
+        super::songselect_draw::draw_back(out, scene.gpu_skin, t_rel, k, scene_a);
     }
 
     // --- depth 1.0：白闪 α0.5→0（grade 落定同刻起跳、1400ms——stable 实机

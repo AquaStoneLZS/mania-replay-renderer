@@ -20,7 +20,7 @@ An offline replay renderer for osu!mania, built entirely by AI: drop in a `.osr`
 1. Download `mania-replay-renderer-v<version>.zip` from [Releases](https://github.com/AquaStoneLZS/mania-replay-renderer/releases/latest), **extract the whole archive**, then run `mania-replay-renderer.exe`. Keep the `tools` folder next to the exe.
 2. Windows 10 / 11 x64 and the WebView2 runtime are required (Windows 11 and recently updated Windows 10 already include it).
 3. Having osu!stable installed and launched at least once is recommended, so beatmaps are found automatically. It also works without stable: beatmaps are looked up in imported packs and your local osu!lazer, and the stable render mode then only has the built-in default skin.
-4. Drop an `.osr` onto the window, or pick a replay from the list on the start page.
+4. Drop an `.osr` onto the window, or pick a replay from the list on the start page. If the app can't find a folder, click **Scan again** or choose it manually. For stable, select the installation folder containing `osu!.exe` or `osu!.db`. For lazer, select the data folder containing `client.realm`. You can also change these folders in **Settings → General**.
 5. Choose a skin in **Settings → Skins**. Preview and export follow the gameplay aspect ratio of the selected osu! client by default, with 16:9 as the fallback. You can lock the ratio to 16:9, 4:3 or 16:10 in **Settings → Display & rendering**. Close Settings and scrub the timeline to preview. Click **Export MP4** in the bottom bar and pick resolution, frame rate, bitrate and destination.
 6. See the [user guide (Chinese)](docs/release/使用说明.txt) for export settings, offset, hit-error bars, scene fonts and command-line options.
 
@@ -52,6 +52,8 @@ Playback shortcuts are suspended while a text field has focus.
 Press `Ctrl+O` to open Settings. Scroll through all eight sections or click an icon on the left to jump to a section. You can also start typing to search. Try “offset” to see both the local song offset and the global offset. See the [user guide (Chinese)](docs/release/使用说明.txt) for details.
 
 **Settings → Skins → Default skin source** defaults to **Auto (prefer osu!stable)**. Song select, gameplay and results use your enabled skins first. Missing textures come from your local osu!stable installation when available. The built-in green skin fills any remaining gaps. Select **Built-in (green)** to keep the previous look. This setting does not affect lazer.
+
+The stable intro follows local language, original title and key count grouping settings. Difficulties in the same beatmap set share a thumbnail and keep their individual gameplay backgrounds. Difficulty badges use grades from your local beatmap database. Some skins have badges that cover the piano icon. You can enter a global rank under **Settings → Profile** or leave it blank to hide it. The renderer never looks up ranks online.
 
 **Settings → Display & rendering → Preview resolution** affects the preview only. If playback stutters, try 720 or 540 pixels high. You can still export at 4K. **Settings → Skins → Skin textures** follows osu! by default. You can also select HD or SD manually.
 

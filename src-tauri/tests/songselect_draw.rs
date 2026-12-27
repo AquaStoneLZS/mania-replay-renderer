@@ -121,22 +121,19 @@ fn standard_select_shifts_the_bottom_group_and_keeps_the_four_rightmost_tabs() {
         let tab = skin.meta(&ElementKind::SelectionTab).unwrap().slot;
         let xs: Vec<_> = list.iter().filter(|sp| sp.tex == tab).map(|sp| sp.dst[0] / K).collect();
         assert_eq!(xs.len(), tabs);
-        assert!((xs[tabs - 1] - (width / K - 85.2 - 71.0)).abs() < 0.01);
+        assert!((xs[tabs - 1] - (width / K - c::CLIENT_TAB_RIGHT_INSET)).abs() < 0.01);
     }
 }
 
 #[test]
-fn only_the_client_tab_is_crimson_and_drawn_above_the_mode_art() {
-    let probe = |name: &str| match name {
-        "selection-tab@2x.png" => Some(png(286, 48, [255; 4])),
-        "mode-mania-small.png" => Some(png(32, 32, [0, 0, 0, 255])),
-        _ => None,
-    };
-    let mut loaded = osr_reply_loader::skin::load_with(&probe, 4);
-    for client in [false, true] {
-        if client {
-            loaded.from_stable.push(ElementKind::SelectionTab);
-        }
+fn standard_tabs_get_labels_while_skin_highlights_stay_below_the_mode_art() {
+    for (w, h, standard) in [(286, 48, true), (280, 45, true), (204, 136, false)] {
+        let probe = |name: &str| match name {
+            "selection-tab@2x.png" => Some(png(w, h, [255; 4])),
+            "mode-mania-small.png" => Some(png(32, 32, [0, 0, 0, 255])),
+            _ => None,
+        };
+        let loaded = osr_reply_loader::skin::load_with(&probe, 4);
         let mut skin = GpuSkin::build(&loaded, &probe);
         let caption = skin.add_dynamic(c::TAB_TEXT[4], tiny_skia::Pixmap::new(50, 18).unwrap()).slot;
         let tab = skin.meta(&ElementKind::SelectionTab).unwrap().slot;
@@ -146,7 +143,7 @@ fn only_the_client_tab_is_crimson_and_drawn_above_the_mode_art() {
             build_select_draw_list(&mut list, &skin, width, 1080.0, None, &data(), SETTLED);
             let mode_index = list.iter().position(|sp| sp.tex == mode).unwrap();
             let label = list.iter().position(|sp| sp.tex == caption);
-            assert_eq!(label.is_some(), client);
+            assert_eq!(label.is_some(), standard);
             if let Some(index) = label {
                 assert!(index > list.iter().rposition(|sp| sp.tex == tab).unwrap());
                 assert!(list[index].dst[0] + list[index].dst[2] < width);
@@ -154,8 +151,8 @@ fn only_the_client_tab_is_crimson_and_drawn_above_the_mode_art() {
             let tabs: Vec<_> = list.iter().enumerate().filter(|(_, sp)| sp.tex == tab).collect();
             assert_eq!(tabs.len(), count);
             for (i, (index, sprite)) in tabs.iter().rev().enumerate() {
-                assert_eq!(*index > mode_index, client);
-                if client {
+                assert_eq!(*index > mode_index, standard);
+                if standard {
                     assert_eq!(sprite.tint, [220.0 / 255.0, 20.0 / 255.0, 60.0 / 255.0, 1.0]);
                     assert!((width - sprite.dst[0] - (156.8 + 118.4 * i as f32) * K).abs() < 0.01);
                 } else {
@@ -166,6 +163,92 @@ fn only_the_client_tab_is_crimson_and_drawn_above_the_mode_art() {
         let y = |time| build(&skin, &data(), time).into_iter().find(|sp| sp.tex == tab).unwrap().dst[1];
         assert!((y(SETTLED) - y(c::SEGMENT_MS) - c::EXIT_SHIFT * K).abs() < 0.01);
     }
+}
+
+#[test]
+fn mode_watermark_is_native_sized_centered_and_additive() {
+    for (name, w, h, density) in [("mode-mania.png", 248, 248, 1.0), ("mode-mania@2x.png", 1024, 512, 2.0)] {
+        let probe = |file: &str| (file == name).then(|| png(w, h, [255; 4]));
+        let skin = GpuSkin::build(&osr_reply_loader::skin::load_with(&probe, 4), &probe);
+        let slot = skin.meta(&ElementKind::ModeMania).unwrap().slot;
+        for width in [1440.0, 1728.0, 1920.0] {
+            let mut list = Vec::new();
+            build_select_draw_list(&mut list, &skin, width, 1080.0, None, &data(), SETTLED);
+            let sp = list.iter().find(|sp| sp.tex == slot).unwrap();
+            assert_eq!(sp.mode, SpriteBlend::Additive);
+            assert!((sp.dst[2] - w as f32 * K / density).abs() < 0.01);
+            assert!((sp.dst[3] - h as f32 * K / density).abs() < 0.01);
+            assert!((2.0 * sp.dst[0] + sp.dst[2] - width).abs() < 0.01);
+            assert!((2.0 * sp.dst[1] + sp.dst[3] - 1080.0).abs() < 0.01);
+            assert!((sp.tint[0] * 255.0 - 18.0).abs() < 0.01);
+        }
+    }
+}
+
+#[test]
+fn blank_and_fully_transparent_tabs_are_distinct() {
+    for alpha in [0, 255] {
+        let probe = |name: &str| (name == "selection-tab.png").then(|| png(141, 30, [255, 255, 255, alpha]));
+        let mut skin = GpuSkin::build(&osr_reply_loader::skin::load_with(&probe, 4), &probe);
+        let label = skin.add_dynamic(c::TAB_TEXT[3], tiny_skia::Pixmap::new(60, 18).unwrap()).slot;
+        assert_eq!(build(&skin, &data(), SETTLED).iter().any(|sp| sp.tex == label), alpha > 0);
+    }
+}
+
+#[test]
+fn an_invisible_silver_badge_does_not_reveal_the_regular_one() {
+    let probe = |name: &str| match name {
+        "ranking-s-small.png" => Some(png(38, 34, [255; 4])),
+        "ranking-sh-small.png" => Some(png(1, 1, [0; 4])),
+        _ => None,
+    };
+    let skin = GpuSkin::build(&osr_reply_loader::skin::load_with(&probe, 4), &probe);
+    let regular = skin.meta(&ElementKind::RankingGradeSmall { grade: 1 }).unwrap().slot;
+    let mut d = data();
+    d.diffs[1].rank = Some(1);
+    d.diffs[1].silver = true;
+    assert!(!build(&skin, &d, SETTLED).iter().any(|sp| sp.tex == regular));
+}
+
+#[test]
+fn difficulty_grade_uses_the_left_edge_above_the_piano_at_both_densities() {
+    for (name, w, h) in [("ranking-s-small", 40, 50), ("ranking-s-small@2x", 600, 400)] {
+        let probe = |path: &str| (path == format!("{name}.png")).then(|| png(w, h, [255; 4]));
+        let mut skin = GpuSkin::build(&osr_reply_loader::skin::load_with(&probe, 4), &probe);
+        let slot = skin.meta(&ElementKind::RankingGradeSmall { grade: 1 }).unwrap().slot;
+        let piano = skin.add_dynamic(osr_reply_loader::gpu::songselect_draw::art::PIANO,
+            tiny_skia::Pixmap::new(32, 32).unwrap()).slot;
+        let mut d = data();
+        d.diffs[1].rank = Some(1);
+        for enabled in [true, false] {
+            d.thumbnails = enabled;
+            let list = build(&skin, &d, SETTLED);
+            let (i, badge) = list.iter().enumerate().find(|(_, sp)| sp.tex == slot).unwrap();
+            let icon = list[..i].iter().rev().find(|sp| sp.tex == piano).unwrap();
+            let scale = if name.ends_with("@2x") { K / 2.0 } else { K };
+            assert_eq!(badge.uv, [0.0, 0.0, 1.0, 1.0]);
+            assert_eq!(badge.dst[2..], [w as f32 * scale, h as f32 * scale]);
+            assert!((badge.dst[0] + 4.0 * K - icon.dst[0]).abs() < 0.01);
+            assert!((badge.dst[1] + badge.dst[3] / 2.0 - icon.dst[1] - 54.0 * K).abs() < 0.01);
+            assert_eq!(badge.dst[1] < icon.dst[1], h == 400);
+        }
+    }
+}
+
+#[test]
+fn local_grades_use_the_custom_small_badge_and_follow_the_thumbnail_switch() {
+    let skin = skin_with(&[("ranking-s-small", 38, 34)], "");
+    let badge = skin.meta(&ElementKind::RankingGradeSmall { grade: 1 }).unwrap().slot;
+    let mut d = data();
+    let position = |d: &SsData| build(&skin, d, SETTLED).into_iter()
+        .filter(|sp| sp.tex == badge).map(|sp| sp.dst).collect::<Vec<_>>();
+    assert!(position(&d).is_empty());
+    d.diffs[1].rank = Some(1);
+    let shown = position(&d);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0][2], 38.0 * K);
+    d.thumbnails = false;
+    assert!((shown[0][0] - position(&d)[0][0] - 112.0 * K).abs() < 0.01);
 }
 
 #[test]
@@ -238,11 +321,22 @@ fn mode_small_icon_is_one_sprite_centred_on_the_mode_button() {
 }
 
 #[test]
+fn selected_caption_and_keys_share_the_first_active_colour() {
+    let mut skin = skin_with(&[], "[Colours]\nSongSelectActiveText: 29,248,65\nSongSelectActiveText: 255,150,250\n");
+    let piano = skin.add_dynamic(osr_reply_loader::gpu::songselect_draw::art::PIANO, tiny_skia::Pixmap::new(32, 32).unwrap()).slot;
+    let selected = skin.add_dynamic("__ss_car1_ver", tiny_skia::Pixmap::new(10, 10).unwrap()).slot;
+    let list = build(&skin, &data(), SETTLED);
+    let tint = list.iter().find(|sp| sp.tex == selected).unwrap().tint;
+    assert_eq!(tint, [29.0 / 255.0, 248.0 / 255.0, 65.0 / 255.0, 1.0]);
+    assert_eq!(list.iter().filter(|sp| sp.tex == piano).nth(1).unwrap().tint, tint);
+}
+
+#[test]
 fn carousel_layout_matches_the_stable_arc_and_pitch() {
     let rows = carousel_layout(3, 2, 2, Selection::new(1), 10_000.0, W768);
     let find = |kind| rows.iter().find(|p| p.kind == kind).copied().unwrap();
-    // The selected row sits on the vertical centre.
-    assert!((find(PanelKind::Diff(1)).y - 384.0).abs() < 0.01);
+    // stable 实机录像反推: the selected row sits at 660px on a 1440px canvas.
+    assert!((find(PanelKind::Diff(1)).y * 1440.0 / 768.0 - 660.0).abs() < 0.01);
     // Pitch: 92.8 after a difficulty row, 76.8 after a set row.
     assert!((find(PanelKind::Diff(2)).y - find(PanelKind::Diff(1)).y - 92.8).abs() < 0.01);
     assert!((find(PanelKind::Below(0)).y - find(PanelKind::Diff(2)).y - 92.8).abs() < 0.01);
@@ -272,7 +366,7 @@ fn carousel_layout_matches_the_stable_arc_and_pitch() {
 fn rows_fan_out_from_the_group_on_entry() {
     let early = carousel_layout(3, 0, 0, Selection::new(0), 6.0, W768);
     let ys: Vec<f32> = early.iter().map(|p| p.y).collect();
-    assert!(ys.iter().all(|y| (y - 384.0).abs() < 20.0), "entry: rows still bunched: {ys:?}");
+    assert!(ys.iter().all(|y| (y - c::FOCUS_Y).abs() < 20.0), "entry: rows still bunched: {ys:?}");
 }
 
 #[test]

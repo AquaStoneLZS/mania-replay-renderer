@@ -779,6 +779,25 @@ input[type="range"].dock-slider:disabled {
   gap: 10px;
 }
 
+.directory-path,
+#lazer-dir-auto {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  margin-top: -6px;
+  justify-self: start;
+}
+
+.directory-path {
+  color: var(--osu-text-muted);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+#directory-status {
+  overflow-wrap: anywhere;
+  color: var(--osu-rank-s);
+}
+
 .setting-row > .qs-btn {
   justify-self: end;
   min-width: 112px;

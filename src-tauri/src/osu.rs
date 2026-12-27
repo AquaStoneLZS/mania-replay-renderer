@@ -42,6 +42,8 @@ pub struct Beatmap {
     pub title_unicode: String,
     pub artist: String,
     pub artist_unicode: String,
+    pub source: String,
+    pub set_id: u32,
     pub creator: String,
     pub version: String,
     /// Difficulty fields, kept as floats (osu! allows decimals like HP 8.5).
@@ -365,6 +367,8 @@ impl Beatmap {
             title_unicode: string_or(&header, "TitleUnicode", ""),
             artist: string_or(&header, "Artist", ""),
             artist_unicode: string_or(&header, "ArtistUnicode", ""),
+            source: string_or(&header, "Source", ""),
+            set_id: parse_u32_or(&header, "BeatmapSetID", 0),
             creator: string_or(&header, "Creator", ""),
             version: string_or(&header, "Version", ""),
             hp_drain: parse_f32_or(&header, "HPDrainRate", 5.0),

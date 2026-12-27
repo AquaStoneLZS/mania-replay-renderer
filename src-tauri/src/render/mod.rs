@@ -21,7 +21,7 @@ mod geometry;
 mod light;
 pub mod scroll;
 
-pub(crate) use geometry::StageGeometry;
+pub(crate) use geometry::{HoldSpan, StageGeometry};
 use light::LightBlend;
 
 use std::collections::HashSet;
@@ -1185,12 +1185,12 @@ impl StageRenderer {
                             && !dropped_note
                             && head_tex.map_or(head_cap_h.is_finite(), |t| t.covers_seam(head_cap_h));
                         let true_top = tail_y.min(head_y);
-                        let tail_up = if tail_covers { tail_cap_h / 2.0 + 1.0 } else { 0.0 };
-                        let head_up = if head_covers { head_cap_h / 2.0 - 1.0 } else { 0.0 };
-                        let body_top = tail_y - tail_up;
-                        let body_bottom = head_y - head_up;
-                        let clip_top = body_top.max(0.0);
-                        let clip_bottom = body_bottom.min(p.canvas_h as f32);
+                        let span = HoldSpan::new(
+                            head_y, tail_y, head_covers.then_some(head_cap_h), tail_covers.then_some(tail_cap_h),
+                            (holding || settle_pending) && !body_gray,
+                        );
+                        let clip_top = span.body_top.max(0.0);
+                        let clip_bottom = span.body_bottom.min(p.canvas_h as f32);
                         if clip_bottom > clip_top {
                             // Body frames play from the hold's head time and
                             // only while the hold is down (lazer
@@ -1229,9 +1229,11 @@ impl StageRenderer {
                             // default, key-gated and version-gated.
                             if let Some(t) = tail_tex {
                                 let tail_cap = Cap { bottom: tail_y, ..head_cap };
-                                draw_note_cap_maybe_gray(
-                                    pm, t, tail_cap, self.layout.note_tail_flipped, body_gray,
-                                );
+                                if span.tail_bottom < tail_y {
+                                    draw_clipped_tail(pm, t, tail_cap, self.layout.note_tail_flipped, span.tail_bottom);
+                                } else {
+                                    draw_note_cap_maybe_gray(pm, t, tail_cap, self.layout.note_tail_flipped, body_gray);
+                                }
                             }
                         }
                         self.scratch = scratch;
@@ -1531,6 +1533,32 @@ fn skip_cap(pm: &Pixmap, tex: &Texture, cap: Cap, flipped: bool) -> bool {
         (top, top + span)
     };
     end < -1.0 || top > pm.height() as f32 + 1.0
+}
+
+// Limit the destination rows, not the source transform. Only clean, pinned
+// tails reach this path, so no grey copy or temporary bitmap is required.
+fn draw_clipped_tail(pm: &mut Pixmap, tex: &Texture, cap: Cap, flipped: bool, limit: f32) {
+    let h = cap_height_px(tex, cap.height_width);
+    if !tex.paints_anything() || !h.is_finite() || limit <= cap.bottom - h || cap.width <= 0.0 {
+        return;
+    }
+    let Some(src) = tex.pixmap.as_deref() else {
+        fill_block(pm, cap.x, cap.bottom - h, cap.width, limit - (cap.bottom - h), tex.fallback);
+        return;
+    };
+    let width = pm.width();
+    let rows = (limit.round() as u32).min(pm.height());
+    let n = rows as usize * width as usize * 4;
+    let Some(mut region) = tiny_skia::PixmapMut::from_bytes(&mut pm.data_mut()[..n], width, rows) else {
+        return;
+    };
+    let (y, height) = if flipped {
+        (cap.bottom, -h)
+    } else {
+        let aspect = src.height() as f32 / src.width() as f32;
+        (cap.bottom - cap.height_width * aspect, h)
+    };
+    draw_scaled_pixels(&mut region, src, cap.x, y, cap.width, height);
 }
 
 fn draw_note_cap_maybe_gray(pm: &mut Pixmap, tex: &Texture, cap: Cap, flipped: bool, gray: bool) {
@@ -1899,6 +1927,7 @@ pub(crate) fn fallback_color(kind: &ElementKind) -> [u8; 4] {
         | ElementKind::ModIcon(_)
         | ElementKind::SelectionTab
         | ElementKind::Cursor
+        | ElementKind::SelectExtra(_)
         | ElementKind::MenuBack
         | ElementKind::RankingGradeSmall { .. } => [30, 30, 34, 255],
     }

@@ -763,6 +763,38 @@ fn light_fades_reach_the_gpu_draw_list() {
     assert!(feq(adds[1].tint[0], 0.5), "fade-out glow at half alpha: {:?}", adds[1]);
 }
 
+#[test]
+fn held_tail_clips_at_the_head_centre_without_rescaling_or_losing_the_flip() {
+    let notes = chart_notes("64,192,3000,128,0,3500:0:0:0:");
+    let empty = HashSet::new();
+    let hit = HashSet::from([(0, 0)]);
+    for flipped in [false, true] {
+        let mut skin = build_skin(&map_probe(vec![
+            ("mania-note1h.png", png(4, 4, [255; 4])),
+            ("mania-note1t.png", png(4, 4, [255; 4])),
+        ]));
+        skin.layout.note_tail_flipped = flipped;
+        let slot = skin.meta(&skin::ElementKind::NoteTail { column: 0 }).unwrap().slot;
+        let tail = |now, held| {
+            let mut list = Vec::new();
+            build_frame_draw_list(
+                &mut list, &skin, &notes, &hit, if held { &hit } else { &empty },
+                &empty, &empty, &empty, &params(now, u16::from(held)), GPU_TIER_FULL,
+            );
+            list.into_iter().find(|s| s.tex == slot)
+        };
+        for (now, held) in [(3490.0, true), (3490.0, false), (3500.0, true), (3510.0, true)] {
+            let sp = tail(now, held).unwrap();
+            let top = 603.0 - (3500.0_f32 - now).max(0.0) * 0.84 - 45.0;
+            assert!(feq(sp.dst[1], top));
+            assert!(feq(sp.dst[1] + sp.dst[3], 603.0 - 22.5));
+            assert_eq!(sp.uv[1], if flipped { 1.0 } else { 0.0 });
+            assert!(feq((sp.uv[3] - sp.uv[1]).abs() * 45.0, sp.dst[3]));
+        }
+        assert!(tail(3500.0, false).is_none());
+    }
+}
+
 /// overhold（按住拖过尾）时判定线吃掉 LN——尾 cap 底边钉在判定
 /// 线（603px），而非继续下坠（无钳位时 = (402+56)×1.5 = 687px）。CPU 像素
 /// 断言在此夹具下被 fallback receptor 覆盖不可分辨，几何断言是决定性手

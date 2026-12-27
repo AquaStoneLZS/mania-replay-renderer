@@ -122,6 +122,7 @@ pub fn timing_for(
         | K::EditorRateArrow
         | K::ModIcon(_)
         | K::SelectionTab
+        | K::SelectExtra(_)
         | K::Cursor
         | K::MenuBack
         | K::RankingGradeSmall { .. } => {

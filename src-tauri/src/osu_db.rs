@@ -14,6 +14,8 @@ use std::path::Path;
 #[derive(Debug, Clone, PartialEq)]
 pub struct BeatmapEntry {
     pub md5: String,
+    /// Online beatmap set ID (osu 官方 wiki). Zero for local-only sets.
+    pub set_id: u32,
     /// Bare `.osu` file name (osu!.db keeps the set folder separately).
     pub filename: String,
     /// Set folder name relative to Songs (e.g. "2611891 Artist - Title");
@@ -61,6 +63,8 @@ pub struct BeatmapEntry {
     pub last_played: i64,
     /// Ranked status byte (4 = ranked, 5 = approved).
     pub status: u8,
+    /// The best recorded grade in the mania column, including unplayed.
+    pub mania_grade: u8,
 }
 
 /// One star-rating group: `int count`, then `count` protobuf-style tagged
@@ -145,12 +149,12 @@ pub fn read(data: &[u8]) -> Result<Vec<BeatmapEntry>, crate::osr::ParseError> {
             }
         }
         let _difficulty_id = read_i32(data, &mut pos)?;
-        let _beatmap_id = read_i32(data, &mut pos)?;
+        let set_id = u32::try_from(read_i32(data, &mut pos)?).unwrap_or_default();
         let _thread_id = read_i32(data, &mut pos)?;
         let _grade_standard = read_u8(data, &mut pos)?;
         let _grade_taiko = read_u8(data, &mut pos)?;
         let _grade_ctb = read_u8(data, &mut pos)?;
-        let _grade_mania = read_u8(data, &mut pos)?;
+        let mania_grade = read_u8(data, &mut pos)?;
         let local_offset_ms = read_i16(data, &mut pos)?;
         let _stack_leniency = read_f32(data, &mut pos)?;
         let mode = read_u8(data, &mut pos)?;
@@ -176,6 +180,7 @@ pub fn read(data: &[u8]) -> Result<Vec<BeatmapEntry>, crate::osr::ParseError> {
 
         entries.push(BeatmapEntry {
             md5,
+            set_id,
             filename,
             folder_name: folder_name_clone,
             mode,
@@ -202,6 +207,7 @@ pub fn read(data: &[u8]) -> Result<Vec<BeatmapEntry>, crate::osr::ParseError> {
             modified,
             last_played,
             status,
+            mania_grade,
         });
     }
     Ok(entries)

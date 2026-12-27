@@ -1,4 +1,77 @@
 {
-  "zh": ["收藏夹", "最近玩过的", "艺术家", "难度★", "不分组"],
-  "en": ["Collections", "Recently Played", "Artist", "Difficulty", "No Grouping"]
+  "zh": {
+    "captions": {
+      "tabs": [
+        "收藏夹",
+        "最近玩过的",
+        "艺术家",
+        "难度★",
+        "不分组"
+      ],
+      "group": "分组",
+      "sort": "排序",
+      "search": "搜索：",
+      "hint": "直接输入搜索内容",
+      "local": "本地排行",
+      "back": "返回",
+      "mapper": "作者：",
+      "length": "长度：",
+      "bpm": "BPM：",
+      "objects": "物件数：",
+      "circles": "圈数：",
+      "sliders": "滑条数：",
+      "spinners": "转盘数：",
+      "score": "得分："
+    },
+    "values": {
+      "Show_All": "不分组",
+      "Mania_Keys": "键数（osu!mania）",
+      "Title": "标题",
+      "Artist": "艺术家",
+      "Creator": "谱师",
+      "Date": "添加日期",
+      "Difficulty": "难度",
+      "Collections": "收藏夹",
+      "RecentlyPlayed": "最近玩过的",
+      "RankedStatus": "上架状态",
+      "BPM": "BPM",
+      "Length": "长度",
+      "Rank": "评级",
+      "MyMaps": "我的谱面",
+      "Mode": "模式"
+    }
+  },
+  "en": {
+    "captions": {
+      "tabs": [
+        "Collections",
+        "Recently Played",
+        "Artist",
+        "Difficulty",
+        "No Grouping"
+      ],
+      "group": "Group",
+      "sort": "Sort",
+      "search": "Search:",
+      "hint": "Type to search!",
+      "local": "Local Ranking",
+      "back": "Back",
+      "mapper": "Mapped by ",
+      "length": "Length: ",
+      "bpm": "BPM: ",
+      "objects": "Objects: ",
+      "circles": "Circles: ",
+      "sliders": "Sliders: ",
+      "spinners": "Spinners: ",
+      "score": "Score: "
+    },
+    "values": {
+      "Show_All": "No Grouping",
+      "Mania_Keys": "Keys (osu!mania)",
+      "Date": "Date Added",
+      "RankedStatus": "Ranked Status",
+      "RecentlyPlayed": "Recently Played",
+      "MyMaps": "My Maps"
+    }
+  }
 }

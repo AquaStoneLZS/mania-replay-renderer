@@ -21,6 +21,8 @@ let uiSoundsSwitch = null;
 let uiVolume = null;
 let uiVolumeValue = null;
 let lastOsuPath = null;
+let lastLazerPath;
+let picking = false;
 let offsetReadId = 0;
 let globalOffsetControl;
 let localOffsetControl;
@@ -76,6 +78,7 @@ const PROFILE_FIELDS = [
   { id: 'profile-name', key: 'profile_name', hint: 'profile.name', text: true },
   { id: 'profile-pp', key: 'profile_pp', hint: 'profile.pp' },
   { id: 'profile-acc', key: 'profile_accuracy', hint: 'profile.acc', max: 100 },
+  { id: 'profile-rank', key: 'profile_rank', hint: 'profile.pp', rank: true },
   { id: 'profile-level', key: 'profile_level', hint: 'profile.level' },
 ];
 
@@ -84,6 +87,7 @@ function profileValue(field, input) {
   if (field.text) return raw || null;
   const value = Number(raw);
   if (!raw || !Number.isFinite(value) || value < 0) return null;
+  if (field.rank) return Number.isInteger(value) && value >= 1 && value <= 0xffffffff ? value : null;
   return field.max ? Math.min(value, field.max) : value;
 }
 
@@ -262,6 +266,55 @@ function fillLangSelect() {
   langSelect.value = window.I18N.locale;
 }
 
+// Share validation, persistence and live reload between Settings and Recent.
+// A failed scan or a cancelled picker preserves the current folder.
+async function chooseDirectory(source, automatic = false) {
+  if (picking) return false;
+  const lazer = source === 'lazer';
+  const t = window.I18N.t;
+  picking = true;
+  try {
+    const picked = automatic ? null : await pickDirectory();
+    if (!automatic && !picked) return false;
+    const cmd = lazer ? 'lazer_resolve_path' : automatic ? 'osu_detect_path' : 'osu_resolve_path';
+    const { path, adjusted } = unwrap(await invoke(cmd, { path: picked }));
+    if (!path) throw new Error(t('recent.notDetected', { source }));
+    const key = lazer ? 'lazerDataPath' : 'osuPath';
+    const value = lazer && automatic ? null : path;
+    const changed = ctx.store.get()[key] !== value;
+    if (changed && lazer && ctx.exporter?.isRunning()) throw new Error(t('lazerDir.exporting'));
+    await saveConfig({ [lazer ? 'lazer_data_path' : 'osu_path']: value });
+    ctx.store.set({ [key]: value });
+    await ctx.skins.refreshSkins();
+    const s = ctx.store.get();
+    if (changed && s.open && (lazer ? s.renderMode === 'lazer' : s.stableSkinSource === 'auto')) {
+      await ctx.skins.reload('defaults');
+    }
+    return t(adjusted ? 'osuDir.adjusted' : 'osuDir.changed', { source, path });
+  } finally {
+    picking = false;
+  }
+}
+
+async function pickFromSettings(button, source, automatic = false) {
+  const status = $('directory-status');
+  button.blur();
+  status.hidden = true;
+  button.disabled = true;
+  try {
+    const message = await chooseDirectory(source, automatic);
+    if (message) {
+      status.textContent = message;
+      status.hidden = false;
+    }
+  } catch (e) {
+    status.textContent = errorMessage(e);
+    status.hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 export default {
   id: 'settings',
   init(ctxRef) {
@@ -269,7 +322,7 @@ export default {
     dirBtn = $('osu-dir-btn');
     langSelect = $('lang-select');
     importBtn = $('import-btn');
-    ctx.settings = { fillLangSelect };
+    ctx.settings = { fillLangSelect, chooseDirectory };
 
     globalOffsetControl = offsetControl('global-offset', setGlobalOffset);
     localOffsetControl = offsetControl('local-offset', (value) => {
@@ -288,32 +341,9 @@ export default {
       }
     });
 
-    // Manual osu! folder pick (auto-detect covers the common cases; this is
-    // the escape hatch).
-    dirBtn.addEventListener('click', async () => {
-      dirBtn.blur(); // keep Space = play/pause (docs/dev/frontend.md §14)
-      try {
-        const picked = await pickDirectory();
-        if (!picked) {
-          ctx.store.setStatus(window.I18N.t('osuDir.cancelled'));
-          return;
-        }
-        // The backend checks the folder (osu!.exe / osu!.db) and resolves a
-        // subfolder such as Songs or Skins to the install root; a bad pick
-        // throws here and is never saved.
-        const { path, adjusted } = unwrap(await invoke('osu_resolve_path', { path: picked }));
-        await saveConfig({ osu_path: path });
-        const changed = ctx.store.get().osuPath !== path;
-        ctx.store.set({ osuPath: path });
-        ctx.store.setStatus(window.I18N.t(adjusted ? 'osuDir.adjusted' : 'osuDir.changed', { path }));
-        await ctx.skins.refreshSkins();
-        // The new installation can supply different defaults even at the same texture density.
-        const s = ctx.store.get();
-        if (changed && s.open && s.stableSkinSource === 'auto') await ctx.skins.reload('defaults');
-      } catch (e) {
-        ctx.store.setStatus(errorMessage(e));
-      }
-    });
+    dirBtn.addEventListener('click', () => pickFromSettings(dirBtn, 'stable'));
+    $('lazer-dir-btn').addEventListener('click', e => pickFromSettings(e.currentTarget, 'lazer'));
+    $('lazer-dir-auto').addEventListener('click', e => pickFromSettings(e.currentTarget, 'lazer', true));
 
     $('diagnostics-copy').addEventListener('click', (event) => {
       event.currentTarget.blur(); // keep Space = play/pause (docs/dev/frontend.md §14)
@@ -384,6 +414,13 @@ export default {
     uiVolumeValue.textContent = `${volume}%`;
     if (uiVolume.disabled === s.uiSounds) uiVolume.disabled = !s.uiSounds;
     $('ui-sounds-hint').hidden = s.lazerInstalled !== false;
+    if (s.osuPath !== lastOsuPath || s.lazerDataPath !== lastLazerPath || s.locale !== lastLocale) {
+      lastLazerPath = s.lazerDataPath;
+      $('stable-dir-path').textContent = s.osuPath || window.I18N.t('recent.hint.stable');
+      $('lazer-dir-path').textContent = s.lazerDataPath || window.I18N.t('lazerDir.follow');
+      $('lazer-dir-auto').hidden = !s.lazerDataPath;
+      $('directory-status').hidden = true;
+    }
     if (s.osuPath !== lastOsuPath) {
       lastOsuPath = s.osuPath;
       void refreshOsuOffset(s.osuPath);

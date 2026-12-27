@@ -65,8 +65,8 @@
             <span id="recent-title" class="recent-title" data-i18n="recent.title">最近的回放</span>
             <div id="recent-tabs" class="recent-tabs" role="tablist">
               <button type="button" class="recent-tab is-current" data-filter="all" role="tab" aria-selected="true" data-i18n="recent.filter.all">全部</button>
-              <button type="button" class="recent-tab" data-filter="stable" role="tab" aria-selected="false" data-i18n="recent.filter.stable">stable</button>
-              <button type="button" class="recent-tab" data-filter="lazer" role="tab" aria-selected="false" data-i18n="recent.filter.lazer">lazer</button>
+              <button type="button" class="recent-tab" data-filter="stable" role="tab" tabindex="-1" aria-selected="false" data-i18n="recent.filter.stable">stable</button>
+              <button type="button" class="recent-tab" data-filter="lazer" role="tab" tabindex="-1" aria-selected="false" data-i18n="recent.filter.lazer">lazer</button>
             </div>
             <span id="update-notice" class="update-notice" role="status" hidden>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 10a6 6 0 0 1 12 0c0 4 1 5.5 2.5 7h-17C5 15.5 6 14 6 10z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/></svg>
@@ -87,7 +87,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
             </button>
           </div>
-          <div id="recent-notes" class="recent-notes"></div>
+          <div id="recent-notes" class="recent-notes" aria-live="polite"></div>
           <div id="recent-list" class="recent-list"></div>
         </section>
         </div>
@@ -300,9 +300,17 @@
               <select id="lang-select" class="qs-select"></select>
             </div>
             <div class="setting-row">
-              <label for="osu-dir-btn" data-i18n="osuDir.button">osu! 目录</label>
+              <label for="osu-dir-btn" data-i18n="osuDir.button">osu!stable 目录</label>
               <button id="osu-dir-btn" type="button" class="qs-btn" data-i18n="settings.chooseDir">选择文件夹</button>
+              <span id="stable-dir-path" class="directory-path"></span>
             </div>
+            <div class="setting-row">
+              <label for="lazer-dir-btn" data-i18n="lazerDir.button">lazer 数据目录</label>
+              <button id="lazer-dir-btn" type="button" class="qs-btn" data-i18n="settings.chooseDir">选择文件夹</button>
+              <span id="lazer-dir-path" class="directory-path"></span>
+              <button type="button" id="lazer-dir-auto" class="link-btn" hidden data-i18n="lazerDir.auto">恢复自动检测</button>
+            </div>
+            <div id="directory-status" role="status" class="skin-note" hidden></div>
             <div class="setting-row">
               <label for="import-btn" data-i18n="settings.packages">谱面与皮肤</label>
               <button id="import-btn" title=".osz / .osk / .zip" type="button" class="qs-btn" data-i18n="import.button">导入包</button>
@@ -328,9 +336,10 @@
             </div>
             <label class="auto-switch-row" for="auto-switch">
               <span data-i18n="auto.toggle">Auto 演奏</span>
-              <input type="checkbox" id="auto-switch" class="switch-input" disabled>
+              <input type="checkbox" id="auto-switch" class="switch-input" aria-describedby="auto-hint" disabled>
               <span class="switch-ui" aria-hidden="true"></span>
             </label>
+            <span id="auto-hint" class="skin-note" data-i18n="auto.requiresReplay">打开回放后可在原回放与 Auto 之间切换。</span>
             <div class="settings-block">
               <div class="setting-row">
                 <label for="skip-mode" data-i18n="skip.title">跳过前奏</label>
@@ -511,6 +520,10 @@
             <div class="setting-row">
               <label for="profile-acc" data-i18n="settings.acc">准确率</label>
               <input id="profile-acc" class="skin-search" type="number" min="0" max="100" step="0.01">
+            </div>
+            <div class="setting-row">
+              <label for="profile-rank" data-i18n="settings.rank">全球排名（stable）</label>
+              <input id="profile-rank" class="skin-search" type="number" min="1" max="4294967295" step="1">
             </div>
             <div class="setting-row">
               <label for="profile-level" data-i18n="settings.level">等级</label>

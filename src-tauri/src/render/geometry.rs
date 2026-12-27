@@ -3,6 +3,27 @@
 use super::{FrameParams, PLAYFIELD_H, PLAYFIELD_W, stage_origin_x};
 use crate::skin::ManiaLayout;
 
+/// The held head masks the body and the tail at its centre (lazer 源码,
+/// osu.Game.Rulesets.Mania/Objects/Drawables/DrawableHoldNote.cs).
+/// The seam overlap belongs only to the body. A dropped or missed hold
+/// keeps falling, and a transparent head cannot conceal the join.
+pub(crate) struct HoldSpan {
+    pub body_top: f32,
+    pub body_bottom: f32,
+    pub tail_bottom: f32,
+}
+
+impl HoldSpan {
+    pub fn new(head_y: f32, tail_y: f32, head_cover: Option<f32>, tail_cover: Option<f32>, pinned: bool) -> Self {
+        let mask = head_cover.map(|height| head_y - height / 2.0);
+        Self {
+            body_top: tail_y - tail_cover.map_or(0.0, |h| h / 2.0 + 1.0),
+            body_bottom: mask.map_or(head_y, |y| y + 1.0),
+            tail_bottom: if pinned { mask.map_or(tail_y, |y| tail_y.min(y)) } else { tail_y },
+        }
+    }
+}
+
 pub(crate) struct StageGeometry {
     pub scale: f32,
     pub widths: Vec<f32>,

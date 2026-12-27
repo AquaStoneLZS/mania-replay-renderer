@@ -9,7 +9,6 @@
 //! last-modification time, ascending. Inside a group the diffs run by
 //! star rating (Normal < Advanced < Hard < Hyper on screen, not db order).
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -35,6 +34,7 @@ pub struct Profile {
     pub pp: Option<f64>,
     pub accuracy: Option<f64>,
     pub level: Option<f64>,
+    pub rank: Option<u32>,
     pub avatar: Option<PathBuf>,
 }
 
@@ -43,11 +43,12 @@ struct OsuSettings {
     group: String,
     sort: String,
     thumbnails: bool,
-    tabs: &'static str,
+    language: &'static str,
+    unicode: bool,
 }
 
 fn read_settings(osu_root: &Path) -> OsuSettings {
-    let mut settings = OsuSettings { group: "Show_All".into(), sort: "Title".into(), thumbnails: true, tabs: "zh" };
+    let mut settings = OsuSettings { group: "Show_All".into(), sort: "Title".into(), thumbnails: true, language: "zh", unicode: false };
     let Some(text) = settings_file(osu_root).and_then(|p| std::fs::read_to_string(p).ok()) else {
         return settings;
     };
@@ -55,7 +56,8 @@ fn read_settings(osu_root: &Path) -> OsuSettings {
         let Some((key, value)) = line.split_once('=') else { continue };
         let value = value.trim();
         match key.trim() {
-            "Language" => settings.tabs = if value.starts_with("zh") { "zh" } else { "en" },
+            "ShowUnicode" => settings.unicode = value == "1",
+            "Language" => settings.language = if value.starts_with("zh") { "zh" } else { "en" },
             "TreeSortMode" => settings.group = value.to_string(),
             "TreeSortMode2" => settings.sort = value.to_string(),
             "SongSelectThumbnails" => settings.thumbnails = value != "0",
@@ -89,21 +91,30 @@ fn settings_file(osu_root: &Path) -> Option<PathBuf> {
     found.into_iter().next()
 }
 
-/// Dropdown captions as the Chinese stable client prints them. Only the
-/// values seen on stable screenshots are translated; others show the raw
-/// cfg value.
-fn group_label(value: &str) -> String {
+fn display<'a>(latin: &'a str, original: &'a str, unicode: bool) -> &'a str {
+    if unicode && !original.trim().is_empty() { original } else { latin }
+}
+
+fn caption(labels: &Value, value: &str) -> String {
+    labels["values"][value].as_str().map(str::to_owned).unwrap_or_else(|| value.replace('_', " "))
+}
+
+// osu!.db mania column: XH, SH, X, S, A, B, C, D, F, N.
+// Silver variants share the grade index and use their own badge when available.
+fn grade(value: u8) -> Option<usize> {
     match value {
-        "Show_All" => "不分组".into(),
-        other => other.replace('_', " "),
+        0..=1 => Some(value as usize),
+        2..=7 => Some(value as usize - 2),
+        _ => None,
     }
 }
 
-fn sort_label(value: &str) -> String {
-    match value {
-        "Date" => "添加日期".into(),
-        other => other.replace('_', " "),
-    }
+fn select_title(chart: &crate::osu::Beatmap, unicode: bool) -> String {
+    let artist = display(&chart.artist, &chart.artist_unicode, unicode);
+    let title = display(&chart.title, &chart.title_unicode, unicode);
+    let source = chart.source.trim();
+    let credit = if source.is_empty() { artist.to_owned() } else { format!("{source} ({artist})") };
+    format!("{credit} - {title} [{}]", chart.version)
 }
 
 /// Per-beatmap order for a sort mode. Only "Date" is checked against
@@ -124,7 +135,13 @@ fn sort_beatmaps(list: &mut [(usize, &BeatmapEntry)], sort: &str) {
         } else {
             text(a).cmp(&text(b))
         };
-        primary.then(ia.cmp(ib))
+        // Keep equal titles from different sets together, independently of
+        // the order in which the local database was updated.
+        if sort == "Title" {
+            primary.then_with(|| set_key(a).cmp(set_key(b))).then(ia.cmp(ib))
+        } else {
+            primary.then(ia.cmp(ib))
+        }
     });
 }
 
@@ -148,9 +165,26 @@ fn stars_at(e: &BeatmapEntry, rate: f32) -> Option<f32> {
 /// Song-select payload plus the extra images (thumbnails, avatar) the
 /// session decodes into dynamic textures. Image keys are `<name>.png`; the
 /// payload refers to them without the extension.
+#[derive(Default)]
 pub struct SongSelect {
     pub payload: Value,
     pub images: Vec<(String, Vec<u8>)>,
+}
+
+impl SongSelect {
+    // Silver badges may contain screen-sized artwork. Only transfer and
+    // decode the variants actually used by the expanded difficulties.
+    pub(crate) fn needs_texture(&self, kind: &crate::skin::ElementKind) -> bool {
+        use crate::skin::{ElementKind, SelectExtra};
+        let rank = match kind {
+            ElementKind::SelectExtra(SelectExtra::SilverX) => 0,
+            ElementKind::SelectExtra(SelectExtra::SilverS) => 1,
+            _ => return true,
+        };
+        self.payload["diffs"].as_array().is_some_and(|diffs| {
+            diffs.iter().any(|d| d["silver"] == true && d["rank"] == rank)
+        })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -159,7 +193,6 @@ pub fn build(
     folder: Option<&str>,
     this_md5: &str,
     this_chart: &crate::osu::Beatmap,
-    chart_path: &Path,
     files: &SetFiles,
     osu_root: &Path,
     player: &str,
@@ -170,15 +203,18 @@ pub fn build(
 ) -> SongSelect {
     let settings = read_settings(osu_root);
     // stable 实机录像反推: the original tab texture has no caption.
-    let tabs: Value = serde_json::from_str(include_str!("../assets/songselect-tabs.json"))
+    let translations: Value = serde_json::from_str(include_str!("../assets/songselect-tabs.json"))
         .expect("bundled song-select captions");
-    // Rows of this chart's own set resolve through a lazer set's file list.
-    let stored = matches!(files, SetFiles::Stored(_)).then_some(files);
+    let labels = &translations[settings.language];
+    let same_keys = settings.group == "Mania_Keys";
+    let keys = this_chart.circle_size.round();
     let songs = osu_root.join("Songs");
-    let chart_of = |e: &BeatmapEntry| songs.join(&e.folder_name).join(&e.filename);
+    let mut thumbs = ThumbSet::default();
 
     let mut mania: Vec<(usize, &BeatmapEntry)> =
-        entries.iter().enumerate().filter(|(_, e)| e.mode == 3).collect();
+        entries.iter().enumerate()
+            .filter(|(_, e)| e.mode == 3 && (!same_keys || e.cs.round() == keys))
+            .collect();
     sort_beatmaps(&mut mania, &settings.sort);
     // Runs of adjacent same-set beatmaps = carousel panels.
     let mut groups: Vec<Vec<&BeatmapEntry>> = Vec::new();
@@ -192,7 +228,6 @@ pub fn build(
         .iter()
         .position(|g| g.iter().any(|e| e.md5.eq_ignore_ascii_case(this_md5)));
 
-    let mut thumbs = ThumbSet::default();
     let mut diffs: Vec<Value> = Vec::new();
     let mut above: Vec<Value> = Vec::new();
     let mut below: Vec<Value> = Vec::new();
@@ -216,19 +251,22 @@ pub fn build(
                     "stars": stars_at(e, rate),
                     "selected": e.md5.eq_ignore_ascii_case(this_md5),
                     "played": e.last_played > 0,
-                    "thumb": thumbs.add(&chart_of(e), stored),
+                    "rank": grade(e.mania_grade),
+                    "silver": e.mania_grade < 2,
+                    "thumb": thumbs.add(e.set_id, files),
                 }));
             }
             let panel = |group: &Vec<&BeatmapEntry>, thumbs: &mut ThumbSet| {
-                let first = group[0];
+                let first = group.iter().copied()
+                    .min_by(|a, b| by_stars(a).total_cmp(&by_stars(b))).unwrap();
                 json!({
-                    "title": first.title,
-                    "artist": first.artist,
+                    "title": display(&first.title, &first.title_unicode, settings.unicode),
+                    "artist": display(&first.artist, &first.artist_unicode, settings.unicode),
                     "creator": first.creator,
                     "version": (group.len() == 1).then(|| first.version.clone()),
                     "keys": first.cs.round().max(1.0) as i64,
-                    "played": group.iter().any(|e| e.last_played > 0),
-                    "thumb": thumbs.add(&chart_of(first), None),
+                    "played": first.last_played > 0,
+                    "thumb": thumbs.add(first.set_id, &SetFiles::Folder(songs.join(&first.folder_name))),
                 })
             };
             for group in groups[..index].iter().rev().take(NEIGHBOURS) {
@@ -243,21 +281,20 @@ pub fn build(
             // single-folder listing without neighbours.
             let mut rows: Vec<&BeatmapEntry> = entries
                 .iter()
-                .filter(|e| e.mode == 3 && folder.is_some_and(|f| e.folder_name == f))
+                .filter(|e| e.mode == 3 && (!same_keys || e.cs.round() == keys) && folder.is_some_and(|f| e.folder_name == f))
                 .collect();
             rows.truncate(MAX_ROWS);
             for e in &rows {
                 let selected = e.md5.eq_ignore_ascii_case(this_md5);
-                let path = if selected { chart_path.to_path_buf() } else {
-                    chart_path.parent().unwrap_or(Path::new(".")).join(&e.filename)
-                };
                 diffs.push(json!({
                     "version": e.version,
                     "keys": e.cs.round().max(1.0) as i64,
                     "stars": stars_at(e, rate),
                     "selected": selected,
                     "played": e.last_played > 0,
-                    "thumb": thumbs.add(&path, stored),
+                    "rank": grade(e.mania_grade),
+                    "silver": e.mania_grade < 2,
+                    "thumb": thumbs.add(e.set_id, files),
                 }));
             }
             if !rows.iter().any(|e| e.md5.eq_ignore_ascii_case(this_md5)) {
@@ -266,7 +303,7 @@ pub fn build(
                     "keys": this_chart.circle_size.round().max(1.0) as i64,
                     "stars": Value::Null,
                     "selected": true,
-                    "thumb": thumbs.add(chart_path, stored),
+                    "thumb": thumbs.add(this_chart.set_id, files),
                 }));
             }
         }
@@ -279,7 +316,7 @@ pub fn build(
         _ => 0.0,
     };
 
-    let mut images = thumbs.render();
+    let mut images = if settings.thumbnails { thumbs.render(osu_root) } else { Vec::new() };
     let avatar = profile.avatar.as_deref().and_then(avatar_png).map(|png| {
         images.push(("__ss_avatar__.png".to_string(), png));
         "__ss_avatar__"
@@ -288,16 +325,17 @@ pub fn build(
 
     SongSelect {
         payload: json!({
-            "set_title": this_entry.map_or(this_chart.title.clone(), |e| e.title.clone()),
-            "set_artist": this_entry.map_or(this_chart.artist.clone(), |e| e.artist.clone()),
+            "info_title": select_title(this_chart, settings.unicode),
+            "set_title": display(&this_chart.title, &this_chart.title_unicode, settings.unicode),
+            "set_artist": display(&this_chart.artist, &this_chart.artist_unicode, settings.unicode),
             "creator": this_entry.map_or(this_chart.creator.clone(), |e| e.creator.clone()),
             "diffs": diffs,
             "scores": local_board(scores, current),
             "above": above,
             "below": below,
-            "tab_labels": tabs[settings.tabs],
-            "group_label": group_label(&settings.group),
-            "sort_label": sort_label(&settings.sort),
+            "captions": labels["captions"],
+            "group_label": caption(labels, &settings.group),
+            "sort_label": caption(labels, &settings.sort),
             "thumbnails": settings.thumbnails,
             "scroll_position": scroll_position,
             "ranked": this_entry.is_some_and(|e| matches!(e.status, 4 | 5)),
@@ -306,6 +344,7 @@ pub fn build(
                 "pp": profile.pp,
                 "accuracy": profile.accuracy,
                 "level": profile.level,
+                "rank": profile.rank,
                 "avatar": avatar,
             },
         }),
@@ -373,48 +412,54 @@ fn age_text(age_ms: i64) -> Option<String> {
     })
 }
 
-/// Distinct beatmap backgrounds → thumbnail keys (sets share one BG).
+/// A single cover per online set, independent of star order, key filter
+/// and the background used for gameplay (stable 实机录像反推).
 #[derive(Default)]
-struct ThumbSet {
-    by_path: HashMap<PathBuf, String>,
-    order: Vec<PathBuf>,
-}
+struct ThumbSet(Vec<(u32, SetFiles)>);
 
 impl ThumbSet {
-    /// Key of the thumbnail for this chart's background (None when the
-    /// chart or its background cannot be read). `stored` is the file list
-    /// of a lazer set; any other chart reads its own folder.
-    fn add(&mut self, chart: &Path, stored: Option<&SetFiles>) -> Option<String> {
-        let text = std::fs::read_to_string(chart).ok()?;
-        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-        let folder = SetFiles::Folder(chart.parent()?.to_path_buf());
-        let bg = crate::beatmap_resources::collect(text, stored.unwrap_or(&folder)).background?.path;
-        if let Some(key) = self.by_path.get(&bg) {
-            return Some(key.clone());
-        }
-        let key = format!("__ss_thumb{}__", self.order.len());
-        self.by_path.insert(bg.clone(), key.clone());
-        self.order.push(bg);
-        Some(key)
+    fn add(&mut self, id: u32, files: &SetFiles) -> Option<String> {
+        if id == 0 { return None; }
+        let index = self.0.iter().position(|(known, _)| *known == id).unwrap_or_else(|| {
+            self.0.push((id, files.clone()));
+            self.0.len() - 1
+        });
+        Some(format!("__ss_thumb{index}__"))
     }
 
-    /// Decode, centre-crop and scale every background on worker threads.
-    fn render(self) -> Vec<(String, Vec<u8>)> {
+    fn render(self, root: &Path) -> Vec<(String, Vec<u8>)> {
         let size = output_px(THUMB_PX);
-        let mut keyed: Vec<(String, PathBuf)> =
-            self.by_path.into_iter().map(|(path, key)| (key, path)).collect();
-        keyed.sort();
+        let cache = root.join("Data").join("bt");
         std::thread::scope(|scope| {
-            let jobs: Vec<_> = keyed
-                .iter()
-                .map(|(key, path)| scope.spawn(move || (key.clone(), cover_png(path, size))))
-                .collect();
-            jobs.into_iter()
-                .filter_map(|job| job.join().ok())
-                .filter_map(|(key, png)| png.map(|png| (format!("{key}.png"), png)))
-                .collect()
+            let jobs: Vec<_> = self.0.iter().map(|(id, files)| {
+                let cache = &cache;
+                scope.spawn(move || {
+                    cover_png(&cache.join(format!("{id}l.jpg")), size)
+                        .or_else(|| cover_png(&cache.join(format!("{id}.jpg")), size))
+                        .or_else(|| cover_png(&first_background(files)?, size))
+                })
+            }).collect();
+            jobs.into_iter().enumerate().filter_map(|(i, job)| {
+                Some((format!("__ss_thumb{i}__.png"), job.join().ok()??))
+            }).collect()
         })
     }
+}
+
+// Offline approximation when neither cached size is readable. Sort by
+// original file name even when lazer stores each file under its hash.
+fn first_background(files: &SetFiles) -> Option<PathBuf> {
+    let chart = match files {
+        SetFiles::Folder(dir) => std::fs::read_dir(dir).ok()?.flatten()
+            .map(|entry| entry.path())
+            .filter(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("osu")) && p.is_file())
+            .min_by_key(|p| p.file_name().unwrap_or_default().to_string_lossy().to_lowercase())?,
+        SetFiles::Stored(entries) => entries.iter()
+            .filter(|(name, _)| name.to_ascii_lowercase().ends_with(".osu"))
+            .min_by_key(|(name, _)| name.to_lowercase())?.1.clone(),
+    };
+    let text = std::fs::read_to_string(chart).ok()?;
+    crate::beatmap_resources::collect(text.trim_start_matches('\u{feff}'), files).background.map(|bg| bg.path)
 }
 
 fn avatar_png(path: &Path) -> Option<Vec<u8>> {
@@ -522,6 +567,7 @@ mod tests {
     fn entry(title: &str, folder: &str, version: &str, modified: i64, stars: f32) -> BeatmapEntry {
         BeatmapEntry {
             md5: format!("{folder}-{version}"),
+            set_id: 0,
             filename: format!("{version}.osu"),
             folder_name: folder.into(),
             mode: 3,
@@ -548,7 +594,108 @@ mod tests {
             modified,
             last_played: 0,
             status: 4,
+            mania_grade: 9,
         }
+    }
+
+    #[test]
+    fn covers_follow_set_id_then_cache_then_original_filename() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../temp")
+            .join(format!("select-covers-{}", std::process::id()));
+        let cache = root.join("Data/bt");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir(root.join("a.osu")).unwrap();
+        let files = SetFiles::Folder(root.clone());
+        let mut thumbs = ThumbSet::default();
+        assert!(thumbs.add(0, &files).is_none());
+        assert_eq!(thumbs.add(42, &files), thumbs.add(42, &files));
+        for (name, colour) in [("late", 30), ("first", 70)] {
+            let text = format!("[Events]\n0,0,\"{name}.png\",0,0\n");
+            std::fs::write(root.join(format!("{name}.osu")), text).unwrap();
+            image::RgbImage::from_pixel(8, 8, image::Rgb([colour; 3])).save(root.join(format!("{name}.png"))).unwrap();
+        }
+        let stored = SetFiles::Stored(vec![
+            ("B.osu".into(), root.join("first.osu")),
+            ("a.osu".into(), root.join("late.osu")),
+            ("late.png".into(), root.join("late.png")),
+        ]);
+        assert_eq!(first_background(&stored), Some(root.join("late.png")));
+        assert_eq!(first_background(&files), Some(root.join("first.png")));
+        let check = |ts: ThumbSet, value: u8| {
+            let images = ts.render(&root);
+            assert_eq!(images.len(), 1);
+            let img = image::load_from_memory(&images[0].1).unwrap().to_rgb8();
+            assert!(img.get_pixel(0, 0)[0].abs_diff(value) < 3);
+        };
+        check(thumbs, 70);
+        let sample = |value| {
+            let mut ts = ThumbSet::default();
+            ts.add(42, &files);
+            check(ts, value);
+        };
+        let save = |name: &str, colour: u8| {
+            image::RgbImage::from_pixel(8, 8, image::Rgb([colour; 3])).save(cache.join(name)).unwrap();
+        };
+        save("42.jpg", 125);
+        std::fs::write(cache.join("42l.jpg"), b"broken").unwrap();
+        sample(125);
+        save("42l.jpg", 190);
+        sample(190);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn title_uses_source_and_falls_back_per_field() {
+        let chart = crate::osu::Beatmap::parse(
+            "[Metadata]\nTitle:Title\nTitleUnicode:曲名\nArtist:Artist\nArtistUnicode: \nVersion:Hard\nSource:Game\n",
+        ).unwrap();
+        assert_eq!(select_title(&chart, true), "Game (Artist) - 曲名 [Hard]");
+        assert_eq!(select_title(&chart, false), "Game (Artist) - Title [Hard]");
+        assert_eq!(grade(0), Some(0));
+        assert_eq!(grade(1), Some(1));
+        assert_eq!((2..8).map(grade).collect::<Vec<_>>(), (0..6).map(Some).collect::<Vec<_>>());
+        assert_eq!([8, 9, 255].map(grade), [None; 3]);
+    }
+
+    #[test]
+    fn keys_group_filters_neighbours_and_only_transfers_used_silver_badges() {
+        use crate::skin::{ElementKind::SelectExtra as Extra, SelectExtra::{SilverS, SilverX}};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../temp")
+            .join(format!("select-data-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("osu!.test.cfg"),
+            "Language = zh_TW\nTreeSortMode = Mania_Keys\nTreeSortMode2 = Title\nShowUnicode = 1\n").unwrap();
+        let chart = crate::osu::Beatmap::parse(
+            "[Metadata]\nTitle:T\nArtist:A\nArtistUnicode:作者\nVersion:H\n[Difficulty]\nCircleSize:4\n",
+        ).unwrap();
+        let mut entries = [
+            entry("T", "b", "7", 1, 1.0),
+            entry("T", "a", "H", 1, 3.0),
+            entry("T", "c", "C", 1, 2.0),
+            entry("T", "a", "N", 1, 1.0),
+        ];
+        entries[0].cs = 7.0;
+        entries[1].mania_grade = 1;
+        entries[2].title_unicode = "曲名".into();
+        let ss = build(&entries, None, "a-H", &chart, &SetFiles::Folder(root.clone()),
+            &root, "", &Profile::default(), &[], None, 1.0);
+        std::fs::remove_file(root.join("osu!.test.cfg")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+        let p = &ss.payload;
+        assert_eq!(p["group_label"], "键数（osu!mania）");
+        assert_eq!(p["sort_label"], "标题");
+        assert_eq!(p["info_title"], "作者 - T [H]");
+        assert_eq!(p["diffs"][0]["version"], "N");
+        assert_eq!(p["diffs"][1]["rank"], 1);
+        assert_eq!(p["diffs"][1]["selected"], true);
+        assert_eq!(p["below"].as_array().unwrap().len(), 1);
+        assert_eq!(p["below"][0]["title"], "曲名");
+        assert!(ss.needs_texture(&Extra(SilverS)));
+        assert!(!ss.needs_texture(&Extra(SilverX)));
+        let translations: Value = serde_json::from_str(include_str!("../assets/songselect-tabs.json")).unwrap();
+        assert_eq!(caption(&translations["zh"], "Mode"), "模式");
+        assert_eq!(caption(&translations["en"], "Mania_Keys"), "Keys (osu!mania)");
+        assert_eq!(caption(&translations["en"], "Unlisted_Mode"), "Unlisted Mode");
     }
 
     #[test]

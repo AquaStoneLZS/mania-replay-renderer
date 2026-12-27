@@ -120,10 +120,6 @@ pub fn load(
         skins = skins.with_stable_effects(root).with_default_source(root, stable_skin_source);
     }
     let mut images = HashMap::new();
-    play_input::read_skin_files(
-        &skins, skins.load(chart.circle_size.round().max(1.0) as usize),
-        |_, name, bytes| { images.insert(name, bytes); },
-    )?;
     images.extend(crate::fonts::scene_fonts(font.family.as_deref(), font.dir.as_deref())
         .into_iter().map(|(name, bytes)| (name.to_string(), bytes)));
     if let Some(bg) = &resources.background {
@@ -156,7 +152,6 @@ pub fn load(
         ss_folder.as_deref(),
         &chart_md5,
         &chart,
-        &chart_path,
         &files,
         osu_root.unwrap_or(Path::new(".")),
         // Autoplay has no player: the user panel shows only the settings' name.
@@ -169,6 +164,10 @@ pub fn load(
         replay.as_ref().map(|(_, replay)| replay),
         rate,
     );
+    play_input::read_skin_files(
+        &skins, skins.load(chart.circle_size.round().max(1.0) as usize), &songselect,
+        |_, name, bytes| { images.insert(name, bytes); },
+    )?;
     images.extend(songselect.images);
     let mut session = match &replay {
         Some((bytes, _)) => RenderSession::from_replay(bytes, chart_text, images, &date_text)?,

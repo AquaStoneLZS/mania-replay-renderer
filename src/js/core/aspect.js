@@ -33,13 +33,14 @@ export function requestedTextureMode(s) {
 export function followGameAspect(store, refreshTextures) {
   let last = {};
   let pending = null;
-  function sync({ aspectChoice, textureChoice, renderMode, osuPath, osrPath, chartPath, drawerOpen }) {
+  function sync({ aspectChoice, textureChoice, renderMode, osuPath, lazerDataPath, osrPath, chartPath, drawerOpen }) {
     const refresh = drawerOpen && !last.drawerOpen;
     last.drawerOpen = drawerOpen;
     if (!refresh && aspectChoice === last.aspectChoice && textureChoice === last.textureChoice
         && renderMode === last.renderMode
-        && osuPath === last.osuPath && osrPath === last.osrPath && chartPath === last.chartPath) return;
-    last = { aspectChoice, textureChoice, renderMode, osuPath, osrPath, chartPath, drawerOpen };
+        && osuPath === last.osuPath && lazerDataPath === last.lazerDataPath
+        && osrPath === last.osrPath && chartPath === last.chartPath) return;
+    last = { aspectChoice, textureChoice, renderMode, osuPath, lazerDataPath, osrPath, chartPath, drawerOpen };
     pending = null;
     const detectTextures = textureChoice === 'auto' && renderMode === 'stable';
     if (!detectTextures) refreshTextures?.();

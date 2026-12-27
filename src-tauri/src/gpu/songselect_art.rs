@@ -1,8 +1,7 @@
-//! Programmatic stand-ins for the song-select graphics stable draws from
-//! its own client resources (not skinnable, embedded in osu!.exe and not
-//! ours to extract): dropdown frames, the dropdown chevron, the ranked
-//! status chevrons, the "No records set!" trophy, the carousel mode icon
-//! and the default avatar. Shapes follow stable 实机录像反推 at 1080p pixel size.
+//! Procedural song-select graphics: dropdown frames, the dropdown chevron,
+//! the back arrow, ranked status chevrons, the "No records set!" trophy,
+//! the carousel mode icon and the default avatar. Shapes follow
+//! stable 实机录像反推 at 1080p pixel size.
 
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
@@ -107,30 +106,44 @@ pub fn trophy(w: u32, h: u32) -> Option<Pixmap> {
     Some(pm)
 }
 
-/// Carousel mode icon: three white piano keys with two black keys on top.
+/// Three trapezoidal keys, with transparent notches for the black keys.
+/// The same silhouette is tinted for each carousel row and profile.
 pub fn piano(w: u32, h: u32) -> Option<Pixmap> {
     let mut pm = Pixmap::new(w, h)?;
-    let (wf, hf) = (w as f32, h as f32);
-    let gap = (wf * 0.06).max(1.0);
-    let key = (wf - 2.0 * gap) / 3.0;
-    let mut white = PathBuilder::new();
+    let (w, h) = (w as f32, h as f32);
+    let mut keys = PathBuilder::new();
     for i in 0..3 {
-        white.push_rect(tiny_skia::Rect::from_xywh(i as f32 * (key + gap), hf * 0.12, key, hf * 0.88)?);
+        let x = i as f32 / 3.0;
+        let top = |p: f32| (0.10 + 0.80 * (x + p)) * w;
+        let bottom = |p: f32| (x + p) * w;
+        keys.move_to(top(0.01), 0.0);
+        keys.line_to(top(0.32), 0.0);
+        keys.line_to(bottom(0.32), 0.86 * h);
+        keys.line_to(bottom(0.01), 0.86 * h);
+        keys.close();
+        keys.push_rect(tiny_skia::Rect::from_xywh(bottom(0.01), 0.88 * h, w * 0.31, 0.12 * h)?);
     }
-    pm.fill_path(&white.finish()?, &paint([255; 4]), FillRule::Winding, Transform::identity(), None);
-    // Black keys: clear notches straddling the two gaps (upper 60 %).
-    let mut black = PathBuilder::new();
-    for i in 1..3 {
-        let cx = i as f32 * (key + gap) - gap / 2.0;
-        black.push_rect(tiny_skia::Rect::from_xywh(cx - key * 0.28, hf * 0.12, key * 0.56, hf * 0.5)?);
+    pm.fill_path(&keys.finish()?, &paint([255; 4]), FillRule::Winding, Transform::identity(), None);
+    let mut gaps = PathBuilder::new();
+    for x in [0.354, 0.646] {
+        gaps.push_rect(tiny_skia::Rect::from_xywh((x - 0.08) * w, 0.0, w * 0.16, h * 0.55)?);
     }
-    let mut clear = Paint::default();
-    clear.blend_mode = tiny_skia::BlendMode::Clear;
-    pm.fill_path(&black.finish()?, &clear, FillRule::Winding, Transform::identity(), None);
-    // Thin top bar joining the keys (the stable icon's frame).
-    let mut bar = PathBuilder::new();
-    bar.push_rect(tiny_skia::Rect::from_xywh(0.0, 0.0, wf, (hf * 0.08).max(1.0))?);
-    pm.fill_path(&bar.finish()?, &paint([255; 4]), FillRule::Winding, Transform::identity(), None);
+    let clear = Paint { blend_mode: tiny_skia::BlendMode::Clear, ..Paint::default() };
+    pm.fill_path(&gaps.finish()?, &clear, FillRule::Winding, Transform::identity(), None);
+    Some(pm)
+}
+
+pub fn back_icon(size: u32) -> Option<Pixmap> {
+    let mut pm = Pixmap::new(size, size)?;
+    let s = size as f32;
+    let mut disk = PathBuilder::new();
+    disk.push_circle(s * 0.5, s * 0.5, s * 0.5);
+    pm.fill_path(&disk.finish()?, &paint([255; 4]), FillRule::Winding, Transform::identity(), None);
+    let mut arrow = PathBuilder::new();
+    arrow.move_to(s * 0.59, s * 0.27);
+    arrow.line_to(s * 0.36, s * 0.5);
+    arrow.line_to(s * 0.59, s * 0.73);
+    pm.stroke_path(&arrow.finish()?, &paint([221, 42, 134, 255]), &stroke(s * 0.14), Transform::identity(), None);
     Some(pm)
 }
 

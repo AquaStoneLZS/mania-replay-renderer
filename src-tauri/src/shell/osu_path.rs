@@ -119,7 +119,7 @@ fn detect_in(local_app_data: Option<&Path>, roots: &[PathBuf]) -> Option<String>
 /// (`osu!\Songs\<set>` is two below it).
 const OSU_ROOT_SEARCH_LEVELS: usize = 3;
 
-fn is_osu_root(dir: &Path) -> bool {
+pub(crate) fn is_osu_root(dir: &Path) -> bool {
     dir.join("osu!.exe").is_file() || dir.join("osu!.db").is_file()
 }
 

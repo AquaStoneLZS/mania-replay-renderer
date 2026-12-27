@@ -93,7 +93,6 @@ fn preview_load_bytes_blocking(
         ss_folder.as_deref(),
         &chart_md5,
         &chart,
-        &chart_path,
         &files,
         osu_root.unwrap_or(Path::new(".")),
         &replay.player_name,
@@ -105,7 +104,7 @@ fn preview_load_bytes_blocking(
     let date_text = play_input::replay_date_text(&replay);
     let assets = match load_assets(
         osu_path.as_deref(), &skin_names, texture_mode, stable_skin_source,
-        &chart, &resources, Some(&replay), held, &font_choice(&app, &config),
+        &chart, &resources, Some(&replay), held, &font_choice(&app, &config), &songselect,
     ) {
         Ok(assets) => assets,
         Err(e) => return wrap_err(&e),
@@ -208,14 +207,6 @@ fn preview_load_chart_blocking(
         Err(e) => return wrap_err(&e),
     };
     let resources = beatmap_resources::collect(chart_text, &files);
-    let assets = match load_assets(
-        osu_path.as_deref(), &skin_names, texture_mode, stable_skin_source,
-        &chart, &resources, None, held, &font_choice(&app, &config),
-    ) {
-        Ok(assets) => assets,
-        Err(e) => return wrap_err(&e),
-    };
-
     let osu_root = osu_path.as_deref().map(Path::new);
     let db = osu_root.and_then(|root| library::charts(&app, root).ok()).unwrap_or_default();
     let (entries, folder) = play_input::auto_set(&db, &chart_md5, chart_path, &files);
@@ -224,7 +215,6 @@ fn preview_load_chart_blocking(
         folder.as_deref(),
         &chart_md5,
         &chart,
-        chart_path,
         &files,
         osu_root.unwrap_or(Path::new(".")),
         // Auto play has no player. The profile can supply a custom name.
@@ -234,6 +224,13 @@ fn preview_load_chart_blocking(
         None,
         rate,
     );
+    let assets = match load_assets(
+        osu_path.as_deref(), &skin_names, texture_mode, stable_skin_source,
+        &chart, &resources, None, held, &font_choice(&app, &config), &songselect,
+    ) {
+        Ok(assets) => assets,
+        Err(e) => return wrap_err(&e),
+    };
     wrap_ok(assets.into_payload(chart_text, &resources, songselect, play_input::auto_date_text()))
 }
 
@@ -289,6 +286,7 @@ fn load_assets(
     replay: Option<&osr::Replay>,
     held: &HashSet<String>,
     fonts: &fonts::Choice,
+    songselect: &songselect_data::SongSelect,
 ) -> Result<PreviewAssets, String> {
     let stack = match osu_path {
         Some(path) => skin_stack(path, skin_names)
@@ -297,7 +295,7 @@ fn load_assets(
             .with_default_source(Path::new(path), stable_skin_source),
         None => skin::SkinStack::new(&[]),
     };
-    let mut assets = load_skin_payload(&stack, chart, resources, replay, held)?;
+    let mut assets = load_skin_payload(&stack, chart, resources, replay, held, songselect)?;
     if let Some(bg_ref) = &resources.background {
         match std::fs::read(&bg_ref.path) {
             Ok(bytes) if bytes.len() <= 24 * 1024 * 1024 => {
@@ -325,6 +323,7 @@ fn load_skin_payload(
     resources: &BeatmapResources,
     replay: Option<&osr::Replay>,
     held: &HashSet<String>,
+    songselect: &songselect_data::SongSelect,
 ) -> Result<PreviewAssets, String> {
     let mut images = serde_json::Map::new();
     let mut def_results = serde_json::Map::new();
@@ -351,7 +350,7 @@ fn load_skin_payload(
         def_names.push(name.to_string_lossy().into_owned());
         false
     });
-    play_input::read_skin_files(stack, loaded, |kind, name, bytes| {
+    play_input::read_skin_files(stack, loaded, songselect, |kind, name, bytes| {
         // Element images may go as cache markers; skin.ini always ships.
         let bytes = if kind.is_some() { content_cache::ship(bytes, held) } else { bytes };
         let encoded = Value::String(STANDARD.encode(bytes));
@@ -508,7 +507,7 @@ mod tests {
         let resources = beatmap_resources::collect(&text, &SetFiles::Folder(PathBuf::new()));
         for mode in [Hd, Sd, SdStrict] {
             let stack = skin::SkinStack::new(&dirs).with_texture_mode(mode);
-            let assets = load_skin_payload(&stack, &chart, &resources, None, &Default::default()).unwrap();
+            let assets = load_skin_payload(&stack, &chart, &resources, None, &Default::default(), &Default::default()).unwrap();
             assert!(!assets.stable_defaults);
             let suffix = if mode == Hd { "@2x.png" } else { ".png" };
             for frame in 0..2 {
@@ -542,7 +541,7 @@ mod tests {
             let (chart, text) = intro::tests::chart(first, 1);
             let resources = beatmap_resources::collect(&text, &beatmap_resources::SetFiles::Folder(PathBuf::new()));
             let PreviewAssets { images, deferred_names: names, .. } =
-                load_skin_payload(&stack, &chart, &resources, None, &Default::default()).unwrap();
+                load_skin_payload(&stack, &chart, &resources, None, &Default::default(), &Default::default()).unwrap();
             for file in ["skin0/play-skip@2x.png", "skin0/ready@2x.png"] {
                 assert_eq!(images.contains_key(file), visible);
                 assert_eq!(names.iter().any(|name| name == file), !visible);

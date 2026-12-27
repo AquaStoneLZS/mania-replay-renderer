@@ -457,9 +457,7 @@ impl Selection {
     }
 }
 
-/// Offset that centres the selected row on screen (the collapsed group
-/// panel when the group is closed). Provisional: stable's own scroll
-/// target is not fully pinned (single-screenshot evidence).
+/// Distance from the first row to the focused difficulty or collapsed group.
 fn scroll_for(row: usize, expanded: bool) -> f32 {
     if expanded { row as f32 * c::PITCH_AFTER_DIFF } else { 0.0 }
 }

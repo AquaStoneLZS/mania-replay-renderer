@@ -8,8 +8,22 @@ use tauri::{AppHandle, Manager};
 use crate::{fonts, lazer, shell, wrap_err, wrap_ok};
 
 #[tauri::command]
-pub(crate) fn osu_detect_path() -> Value {
-    wrap_ok(json!({ "path": shell::osu_path::auto_detect() }))
+pub(crate) async fn osu_detect_path() -> Value {
+    super::run_blocking(|| wrap_ok(json!({ "path": shell::osu_path::auto_detect() }))).await
+}
+
+#[tauri::command]
+pub(crate) async fn lazer_resolve_path(path: Option<PathBuf>) -> Value {
+    super::run_blocking(move || {
+        let Some(picked) = path else {
+            let dir = lazer::install::detect_data_root().filter(|p| p.join("client.realm").is_file());
+            return wrap_ok(json!({ "path": dir }));
+        };
+        match lazer::install::resolve_data_dir(&picked) {
+            Some(dir) => wrap_ok(json!({ "path": dir, "adjusted": dir != picked })),
+            None => wrap_err(&format!("not a lazer data folder: {}", picked.display())),
+        }
+    }).await
 }
 
 /// Check a manually picked osu! folder (osu!.exe or osu!.db inside; a
@@ -90,8 +104,15 @@ pub(crate) fn config_load(app: AppHandle) -> Value {
 
 #[tauri::command]
 pub(crate) fn config_save(app: AppHandle, patch: serde_json::Map<String, Value>) -> Value {
+    let update_lazer = patch.contains_key("lazer_data_path");
     match shell::config_store::save_patch(&app, patch) {
-        Ok(()) => wrap_ok(json!({})),
+        Ok(()) => {
+            if update_lazer {
+                let config = shell::config_store::load(&app);
+                lazer::install::set_data_override(config.lazer_data_path.map(PathBuf::from));
+            }
+            wrap_ok(json!({}))
+        }
         Err(e) => wrap_err(&e),
     }
 }
