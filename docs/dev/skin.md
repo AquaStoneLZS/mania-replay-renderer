@@ -11,10 +11,20 @@
 
 ## 2. 取图规则
 
-查找顺序移植自 YAVSRG prelude（`TextureSearchResult.fs`、`OsuSkinFileSystem.fs`）：
+贴图模式只决定皮肤文件的选择，与预览尺寸、视频分辨率、超采样无关。预览和导出从同一组设置取值，导出窗口可以只覆盖本次任务的模式。任务入队时记录实际模式，之后不重新读取客户端的贴图设置。
+
+| 选项 | stable 下的选择规则 |
+|---|---|
+| 跟随 osu! | 只读当前用户的游戏配置。`LowResolution` 优先于 `HighResolution`。都未启用时，游戏高度小于 800 像素用 SD，达到 800 用 HD。读取失败或尺寸无效时默认 HD |
+| 高清贴图（HD） | 优先 `@2x`，找不到时用普通图 |
+| 普通贴图（SD） | 优先普通图，同一层只有 `@2x` 时仍能使用，避免切换后整套贴图消失 |
+
+自动检测复用[游戏画幅读取](../../src-tauri/src/shell/aspect.rs)的窗口或全屏尺寸。即使手动固定画幅，仍可自动选择贴图。跟随 stable 的 SD 模式时，忽略外置皮肤中的高清图，找不到普通图就继续按元素名和皮肤层级回退。依据为 [osu 官方 wiki](https://osu.ppy.sh/wiki/en/Skinning/FAQ#hd-images) 和[配置项说明](https://osu.ppy.sh/wiki/en/Client/Program_files/User_configuration_file)。应用内置的保底皮肤始终可用。
+
+[原生皮肤栈](../../src-tauri/src/skin/mod.rs)在读取外置图片之前选择版本。传给 WASM 的字节表只包含选中的文件，延迟加载的元素同样保留对应的文件名和缩放标记。
 
 - **路径精确匹配**：按"皮肤根目录 + 相对路径"取图，不进别的子目录按文件名搜。4K 段里的 `mania-stage-bottom` 不会命中 7K 专用目录 `mania/arrows7k/` 下的同名文件。路径不分大小写。
-- **文件名**：先试 `名字@2x.png`，再 `名字.png`，再 `名字.jpg`，最后是 TIFF。
+- **文件名**：HD 先试 `名字@2x.png`，再 `名字.png`、`名字.jpg`，最后是 TIFF。SD 按上表过滤高清候选项。
 - **回退名**：先找请求的名字，找不到再找它的默认名。
 
 ## 3. 布局

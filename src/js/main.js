@@ -4,7 +4,7 @@
 //   { id, init(ctx), onState(state), onFrame?(frame), destroy? }
 
 import './core/log.js'; // first: its error hooks must be in place for the rest
-import { followGameAspect, normalizeAspect } from './core/aspect.js';
+import { followGameAspect, normalizeAspect, normalizePreviewHeight, normalizeTextureChoice } from './core/aspect.js';
 import store, { DEFAULT_BG_BRIGHTNESS, DEFAULT_UI_VOLUME, RENDER_MODES, normalizeBgBrightness } from './core/store.js';
 import { invoke, unwrap, errorMessage } from './core/ipc.js';
 import loop, { STAGE_PAN_LIMIT, warmSceneFonts } from './core/loop.js';
@@ -59,6 +59,8 @@ async function bootstrap() {
       globalOffsetOverride: Number.isInteger(cfg.global_offset_ms)
         ? Math.min(300, Math.max(-300, cfg.global_offset_ms)) : null,
       aspectChoice: normalizeAspect(cfg.aspect_ratio, 'auto'),
+      previewHeight: normalizePreviewHeight(cfg.preview_height),
+      textureChoice: normalizeTextureChoice(cfg.texture_mode),
       stageFollowSkin: cfg.stage_follow_skin !== false,
       laneColours: cfg.lane_colours ?? store.get().laneColours,
       stagePanX: Number.isFinite(cfg.stage_pan_x)
@@ -77,7 +79,7 @@ async function bootstrap() {
   } catch (e) {
     /* 配置不可读——store 缺省值即正确默认 */
   }
-  ctx.aspectSettled = followGameAspect(store);
+  ctx.aspectSettled = followGameAspect(store, ctx.skins.refreshPreferences);
   try {
     await ctx.skins.initShell();
   } catch (e) {
@@ -87,5 +89,5 @@ async function bootstrap() {
   store.set({ locale: window.I18N.locale });
 }
 
-// The scene fonts are parsed once, right after start-up (loop.js).
+// The scene fonts are parsed once, right after start-up (core/preview-session.js).
 void bootstrap().finally(() => void warmSceneFonts());

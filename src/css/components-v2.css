@@ -1305,7 +1305,9 @@ input[type="range"].dock-slider:disabled {
   background: transparent;
 }
 .export-dialog {
-  width: min(400px, calc(100vw - 32px));
+  box-sizing: border-box;
+  width: min(442px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1321,10 +1323,61 @@ input[type="range"].dock-slider:disabled {
   font-weight: 600;
   color: var(--osu-text);
 }
-.export-options {
+.export-options,
+.export-advanced-fields {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+/* Keep the title, errors and actions visible when options need to scroll. */
+.export-options {
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 4px 12px 4px 4px;
+  margin: -4px -12px -4px -4px;
+}
+.export-options > * {
+  flex-shrink: 0;
+}
+.export-advanced summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.export-advanced summary:hover {
+  background: var(--osu-surface-hover);
+}
+.export-advanced summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid var(--osu-accent);
+  border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.export-advanced[open] summary::before {
+  transform: rotate(45deg);
+}
+#export-advanced-count {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--osu-accent);
+}
+.export-advanced-fields {
+  margin-top: 4px;
+}
+#export-texture-warning {
+  color: var(--osu-rank-s);
+}
+#export-reset-advanced {
+  padding: 4px 12px;
 }
 /* One rounded card per field: small label on top, the value below. */
 .export-field {
@@ -1334,6 +1387,10 @@ input[type="range"].dock-slider:disabled {
   padding: 8px 12px 10px;
   border-radius: var(--radius-control);
   background: var(--osu-bg);
+}
+.export-field[hidden],
+#export-texture-warning:empty {
+  display: none;
 }
 .export-field-label {
   font-size: 11px;
@@ -1360,6 +1417,21 @@ input[type="range"].dock-slider:disabled {
 .export-bitrate .qs-select {
   flex: 1;
 }
+/* At the minimum window height, keep the three basic controls in one row each. */
+@media (max-height: 720px) {
+  .export-options > .export-field {
+    flex-direction: row;
+    align-items: center;
+    padding-block: 6px;
+  }
+  .export-options > .export-field > .export-field-label {
+    flex: 0 0 80px;
+  }
+  .export-options > .export-field > :is(.qs-select, .export-bitrate) {
+    flex: 1;
+    min-width: 0;
+  }
+}
 .export-number {
   width: 72px;
   height: var(--control-height);
@@ -1375,6 +1447,7 @@ input[type="range"].dock-slider:disabled {
 .export-number[hidden] {
   display: none;
 }
+.export-advanced summary:focus-visible,
 .export-number:focus-visible,
 .export-btn:focus-visible,
 .export-x:focus-visible,

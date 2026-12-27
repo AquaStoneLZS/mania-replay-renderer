@@ -11,6 +11,7 @@
 //!                [--stage skin] [--stage-pan <osu_units>] [--bench N]
 //!                [--gpu] [--score-mode v1|v2|lazer] [--render-mode stable|lazer]
 //!                [--bg-brightness <0..1>] [--lazer-skin <ids>]
+//!                [--texture-mode hd|sd|sd-strict]
 //!                [--font <family>] [--font-dir <imported fonts folder>]
 //!                [--intro-actions <file.json>]
 //!   <skin_dirs> = skin stack top-down, `;`-separated (built-in default below).
@@ -65,7 +66,8 @@ fn main() -> ExitCode {
         eprintln!(
             "usage: render-frame <chart.osu> <skin_dirs> <keys> <now_ms> <out.png> \
              [--replay <osr>] [--scroll-from-replay] [--speed <u/ms>] \
-             [--width W] [--height H] [--stage skin] [--stage-pan <u>] [--bg-brightness <0..1>]"
+             [--width W] [--height H] [--stage skin] [--stage-pan <u>] [--bg-brightness <0..1>] \
+             [--texture-mode hd|sd|sd-strict]"
         );
         return ExitCode::from(2);
     }
@@ -109,6 +111,7 @@ fn main() -> ExitCode {
     let mut render_mode = osr_reply_loader::session::RenderMode::Stable;
     let mut state_path = None;
     let mut lazer_stack: Option<Vec<String>> = None;
+    let mut texture_mode = skin::TextureMode::default();
     let mut intro_actions_path = None;
     let mut font = osr_reply_loader::fonts::Choice::default();
     let mut i = 5;
@@ -205,6 +208,16 @@ fn main() -> ExitCode {
                 }
                 i += 2;
             }
+            "--texture-mode" if i + 1 < args.len() => {
+                match args[i + 1].parse() {
+                    Ok(mode) => texture_mode = mode,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
             "--lazer-skin" if i + 1 < args.len() => {
                 lazer_stack = Some(args[i + 1].split(';').filter(|s| !s.is_empty()).map(str::to_string).collect());
                 i += 2;
@@ -246,10 +259,11 @@ fn main() -> ExitCode {
             let _scale = RenderScaleGuard::set(scale);
             let osu_root = osr_reply_loader::shell::osu_path::auto_detect();
             let source = export::Source::Replay { osr: path.into(), chart: Some(chart_path.into()) };
-            let mut replay = export::open(
-                &source, osu_root.as_deref().map(Path::new), &skin_dirs, score_mode, &Default::default(), &font,
+            let mut replay = export::load(
+                &source, osu_root.as_deref().map(Path::new), &skin_dirs, texture_mode, &Default::default(), &font,
             )?;
             let session = &mut replay.session;
+            session.set_score_mode(score_mode)?;
             session.set_aspect_ratio(aspect);
             // Song-select beat pulse: the audition starts at PreviewTime (the
             // song-length fallback needs decoded audio, which this tool skips).
@@ -261,7 +275,9 @@ fn main() -> ExitCode {
             }
             session.set_render_mode(render_mode);
             if render_mode == osr_reply_loader::session::RenderMode::Lazer {
-                let spec = osr_reply_loader::lazer::play::scene_spec(&replay.chart_path, lazer_stack.as_deref(), None, Some(Path::new(path)))?;
+                let spec = osr_reply_loader::lazer::play::scene_spec_with_profile(
+                    &replay.chart_path, lazer_stack.as_deref(), None, Some(Path::new(path)), 1.0, &Default::default(), texture_mode,
+                )?;
                 session.set_lazer_scene(spec)?;
                 if osr_reply_loader::render::AspectRatio::from_size(width, height).is_none() {
                     session.set_lazer_hud_canvas(width, height);
@@ -340,7 +356,7 @@ fn main() -> ExitCode {
     };
 
     // Load skin.
-    let skin_stack = skin::SkinStack::new(&skin_dirs);
+    let skin_stack = skin::SkinStack::new(&skin_dirs).with_texture_mode(texture_mode);
     let loaded_skin = skin_stack.load(keys);
     println!(
         "skin: {} found / {} missing elements",

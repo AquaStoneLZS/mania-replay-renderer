@@ -1,0 +1,258 @@
+// Audio cues belong to one session and scene. Reuse the original WASM
+// tables across pauses, but rebuild the filtered playback queues on resume.
+import store from './store.js';
+import { invoke, unwrap, errorMessage } from './ipc.js';
+import { APPLAUSE_AT_MS, LAZER_RESULTS, playedMs, sceneOf } from './segments.js';
+import { createSoundCache } from './sound-cache.js';
+import { b64ToBytes, preview } from './preview-session.js';
+import { audioCtx, ensureAudioContext, playGameplayCue, playOneShot, srcClock } from './preview-audio.js';
+
+let openingQueue = [];
+let openingSources = [];
+let gameplayBuffers = new Map();
+let gameplayQueue = [];
+let gameplayNext = 0;
+const gameplaySources = new Set();
+let tablesCache = null;
+export let cueToken = 0;
+
+let applauseSrc = null;
+let applausePending = null;
+let applausePlayed = false;
+export let resultsEntered = false;
+
+const loadCachedSound = createSoundCache();
+let showToken = 0;
+
+function decodeSound({ b64 }) {
+  return b64 ? ensureAudioContext().decodeAudioData(b64ToBytes(b64).buffer) : null;
+}
+
+// `skinNames`: the skin stack, top first; the highest skin with the file wins.
+function loadSkinSound(sample, skinNames) {
+  const { osuPath } = store.get();
+  const key = JSON.stringify([osuPath, skinNames, sample]);
+  return loadCachedSound(key, async () => {
+    if (!osuPath) return null;
+    const res = unwrap(await invoke('skin_sound_read', {
+      osuPath,
+      skinNames,
+      names: ['wav', 'mp3', 'ogg'].map((ext) => `${sample}.${ext}`),
+    }));
+    return decodeSound(res);
+  });
+}
+
+// A lazer UI sample (lazer's own resources, not a skin sound).
+function loadLazerSound(sample) {
+  const key = JSON.stringify(['lazer', sample]);
+  return loadCachedSound(key, async () => {
+    const res = unwrap(await invoke('lazer_sample_read', { name: sample }));
+    return decodeSound(res);
+  });
+}
+
+// Decode scene sounds once. Schedule hits against the worklet anchor.
+const GAMEPLAY_LOOKAHEAD_MS = 200;
+
+function decodeGameplaySounds(spec) {
+  const files = spec.files || {};
+  const buffers = new Map();
+  for (const name of spec.sounds?.files ?? []) {
+    if (!files[name]) continue;
+    const bytes = b64ToBytes(files[name]);
+    buffers.set(name, ensureAudioContext().decodeAudioData(bytes.buffer).catch(() => null));
+  }
+  return buffers;
+}
+
+// One session/scene only. Both WASM calls can judge the whole replay, and
+// uiAudio can advance the live judge to the results screen. Cache only the
+// original tables: neither AudioBuffers nor the consumable playback queues.
+function cueTables(s) {
+  const key = JSON.stringify([s.renderMode, s.scoreMode, s.rate, s.playStartMs]);
+  if (tablesCache?.key !== key) tablesCache = { key };
+  const tables = tablesCache;
+  // Nightcore beats depend on the play window and the cut in both modes.
+  const beats = JSON.stringify([s.durationMs, s.skipPlan?.clickMs, s.skipPlan?.landMs]);
+  if (tables.beats !== beats) {
+    tables.gameplay = JSON.parse(preview.gameplayAudio());
+    tables.beats = beats;
+  }
+  if (s.renderMode === 'lazer' && (!tables.ui || tables.actions !== s.lazerIntroActions || tables.aspect !== s.aspectRatio)) {
+    tables.ui = JSON.parse(preview.uiAudio());
+    tables.actions = s.lazerIntroActions;
+    tables.aspect = s.aspectRatio;
+  }
+  return tables;
+}
+
+export async function loadPlaybackCues(s) {
+  // Read all WASM data before awaiting any sound. A different session may
+  // own the preview by the time a slow file finishes loading.
+  const { gameplay, ui = [] } = cueTables(s);
+  const { rate, skinStack, renderMode } = s;
+  const names = gameplay.cues?.length || ui.length ? gameplay.sounds ?? [] : [];
+  const token = cueToken;
+  const [opening, buffers] = await Promise.all([
+    loadOpeningCues(s, token),
+    // UI and gameplay use the same file indices. Missing files keep a slot.
+    Promise.all(names.map(name => renderMode === 'lazer'
+      ? gameplayBuffers.get(name) ?? null : loadSkinSound(name, skinStack))),
+  ]);
+  if (token !== cueToken) return null;
+  for (const cue of ui) {
+    opening.push({ timeMs: cue.time, buffer: buffers[cue.sound], gain: cue.gain, rate: cue.rate ?? 1 });
+  }
+  const queue = [];
+  for (const cue of gameplay.cues ?? []) {
+    const buffer = buffers[cue.sound];
+    if (buffer && cue.time + buffer.duration * 1000 * rate > s.nowMs) queue.push({ ...cue, buffer });
+  }
+  return {
+    gameplay: queue,
+    opening: opening
+      .filter(cue => cue.buffer && cue.timeMs + cue.buffer.duration * 1000 * rate / (cue.rate ?? 1) > s.nowMs)
+      .sort((a, b) => a.timeMs - b.timeMs),
+  };
+}
+
+export function installPlaybackCues(cues) {
+  openingQueue = cues.opening;
+  gameplayQueue = cues.gameplay;
+  gameplayNext = 0;
+}
+
+export async function refreshPlaybackCues() {
+  clearPlaybackCues();
+  const s = store.get();
+  if (!s.playing) return;
+  const token = cueToken;
+  try {
+    const cues = await loadPlaybackCues(s);
+    if (token !== cueToken || !s.playing) return;
+    installPlaybackCues(cues);
+  } catch (e) {
+    if (token === cueToken) store.setStatus(errorMessage(e));
+  }
+}
+
+export function resetSceneAudio(spec) {
+  clearPlaybackCues();
+  tablesCache = null;
+  gameplayBuffers.clear();
+  if (spec) gameplayBuffers = decodeGameplaySounds(spec);
+}
+
+export function clearPlaybackCues() {
+  ++cueToken;
+  for (const source of openingSources) {
+    try { source.stop(); } catch { /* already stopped */ }
+  }
+  openingSources = [];
+  openingQueue = [];
+  for (const source of gameplaySources) {
+    try { source.stop(); } catch { /* already stopped */ }
+  }
+  gameplaySources.clear();
+  gameplayQueue = [];
+  gameplayNext = 0;
+}
+
+// Queue the cues due within the look-ahead on the song's clock; cues in
+// the skipped intro are never reached.
+function scheduleGameplay(nowMs) {
+  const clock = srcClock;
+  const queue = gameplayQueue;
+  if (!clock || clock.intro || !queue.length) return;
+  const ctx = audioCtx;
+  const chart0Ms = clock.song0Ms + clock.musicStartMs;
+  const horizon = nowMs + GAMEPLAY_LOOKAHEAD_MS * clock.rate;
+  const plan = store.get().skipPlan;
+  while (gameplayNext < queue.length && queue[gameplayNext].time <= horizon) {
+    const cue = queue[gameplayNext++];
+    if (plan?.clickMs != null && cue.time > plan.clickMs && cue.time < plan.landMs) continue;
+    const at = clock.ctxT0 + (cue.time - chart0Ms) / (clock.rate * 1000);
+    const late = Math.max(0, ctx.currentTime - at);
+    if (late >= cue.buffer.duration) continue;
+    const source = playGameplayCue(cue, Math.max(at, ctx.currentTime), late);
+    gameplaySources.add(source);
+    source.onended = () => gameplaySources.delete(source);
+  }
+}
+
+function loadApplause(skinNames) {
+  return loadSkinSound('applause', skinNames);
+}
+
+async function loadOpeningCues({ rate, nowMs, skinStack }, token) {
+  const cues = JSON.parse(preview.openingCues(true))
+    .filter(({ timeMs }) => timeMs + 10000 * rate > nowMs);
+  const load = (name) => loadSkinSound(name, skinStack);
+  // lazer's UI samples play at its effect volume relative to the music.
+  const effectGain = preview.lazerEffectGain();
+  const numbered = cues.some(({ fallbackCount }) => fallbackCount) && await load('count3s');
+  if (token !== cueToken) return [];
+  return Promise.all(cues.map(async (cue) => ({
+    ...cue,
+    gain: cue.lazer ? effectGain : 1,
+    buffer: await (cue.lazer ? loadLazerSound(cue.sample) : load(cue.fallbackCount && !numbered ? 'count' : cue.sample)),
+  })));
+}
+
+export function stopApplause() {
+  if (applauseSrc) {
+    try { applauseSrc.stop(); } catch (e) { /* already stopped */ }
+    applauseSrc = null;
+  }
+}
+
+export function exitResults() {
+  showToken += 1;
+  resetResults();
+}
+
+export function resetResults() {
+  stopApplause();
+  resultsEntered = false;
+  applausePlayed = false;
+  applausePending = null;
+}
+
+export function scheduleCues(now, s, plan) {
+  scheduleGameplay(now);
+  while (openingQueue.length && openingQueue[0].timeMs <= now) {
+    const { timeMs, buffer, gain, rate } = openingQueue.shift();
+    const late = playedMs(now, plan) - playedMs(timeMs, plan);
+    const source = playOneShot(buffer, late * (rate ?? 1) / (1000 * s.rate), gain ?? 1, rate ?? 1);
+    if (source) openingSources.push(source);
+  }
+  // Preload once on entry. A slow read may span many frames and must
+  // produce a single source, even when resuming part-way through results.
+  if (sceneOf(now, s.durationMs, s.playStartMs) === 'results' && !s.loop && !resultsEntered && !LAZER_RESULTS) {
+    resultsEntered = true;
+    void loadApplause(s.skinStack);
+  }
+  if (
+    s.playing && !s.loop && !applausePlayed && !LAZER_RESULTS &&
+    now >= s.durationMs + APPLAUSE_AT_MS && !applausePending
+  ) {
+    const token = showToken;
+    applausePending = loadApplause(s.skinStack).then((buffer) => {
+      applausePending = null;
+      if (!buffer) {
+        applausePlayed = true;
+        return;
+      }
+      if (applausePlayed) return;
+      if (token !== showToken) return;
+      const cs = store.get();
+      if (!cs.playing) return;
+      if (cs.nowMs < cs.durationMs + APPLAUSE_AT_MS) return;
+      applausePlayed = true;
+      // Resume at the position reached while the sample was loading.
+      const offsetMs = cs.nowMs - (cs.durationMs + APPLAUSE_AT_MS);
+      applauseSrc = playOneShot(buffer, Math.max(0, offsetMs) / (1000 * cs.rate));
+    });
+  }
+}

@@ -1,22 +1,33 @@
-//! Detect the gameplay aspect only. Export dimensions remain explicit.
+//! Read the client's gameplay aspect and skin texture preference together.
 
 use crate::lazer::{install, localisation};
+use crate::skin::TextureMode;
 use std::path::Path;
+
+#[derive(Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GameDisplay {
+    aspect: Option<&'static str>,
+    texture_mode: TextureMode,
+}
 
 pub(crate) fn detect(
     mode: &str,
     osu_path: Option<&Path>,
     display: impl FnOnce(usize) -> Option<(u32, u32)>,
-) -> Option<&'static str> {
+) -> GameDisplay {
     match mode {
-        "stable" => stable(&super::osu_path::user_cfg(osu_path?)?),
+        "stable" => osu_path.and_then(super::osu_path::user_cfg)
+            .map(|cfg| stable(&cfg)).unwrap_or_default(),
         "lazer" => {
-            install::app_dir()?;
-            let framework = localisation::framework_ini()?;
-            let game = std::fs::read_to_string(install::data_root()?.join("game.ini")).ok()?;
-            lazer_aspect(&framework, &game, display)
+            let aspect = install::app_dir().and_then(|_| {
+                let framework = localisation::framework_ini()?;
+                let game = std::fs::read_to_string(install::data_root()?.join("game.ini")).ok()?;
+                lazer_aspect(&framework, &game, display)
+            });
+            GameDisplay { aspect, texture_mode: TextureMode::Hd }
         }
-        _ => None,
+        _ => GameDisplay::default(),
     }
 }
 
@@ -35,14 +46,24 @@ fn aspect(w: f64, h: f64) -> Option<&'static str> {
         .find_map(|(target, label)| ((ratio / target - 1.0).abs() <= 0.01).then_some(label))
 }
 
-fn stable(cfg: &str) -> Option<&'static str> {
+fn stable(cfg: &str) -> GameDisplay {
     let size = |w, h| Some((setting(cfg, w)?.parse::<u32>().ok()?, setting(cfg, h)?.parse::<u32>().ok()?));
-    let (w, h) = match setting(cfg, "Fullscreen") {
+    let active = match setting(cfg, "Fullscreen") {
         Some("1" | "True") => size("WidthFullscreen", "HeightFullscreen").or_else(|| size("Width", "Height")),
         Some("0" | "False") | None => size("Width", "Height"),
         _ => None,
-    }?;
-    aspect(w.into(), h.into())
+    }.filter(|&(w, h)| w > 0 && h > 0);
+    // osu 官方 wiki: Skinning/FAQ (HD images), Client/Program_files/User_configuration_file.
+    // The SD override wins even if the other flag is set or the resolution is missing.
+    let enabled = |key| setting(cfg, key).is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let texture_mode = if enabled("LowResolution")
+        || (!enabled("HighResolution") && active.is_some_and(|(_, h)| h < 800))
+    {
+        TextureMode::SdStrict
+    } else {
+        TextureMode::Hd
+    };
+    GameDisplay { aspect: active.and_then(|(w, h)| aspect(w.into(), h.into())), texture_mode }
 }
 
 // lazer 源码 (2026.1117.0-lazer): osu.Framework/Configuration/FrameworkConfigManager.cs,
@@ -91,12 +112,28 @@ mod tests {
     #[test]
     fn stable_uses_the_active_resolution_without_letterbox_borders() {
         let sizes = "Width = 1280\r\nHeight = 800\nWidthFullscreen=1024\nHeightFullscreen=768";
-        assert_eq!(stable(&format!("\u{feff}Fullscreen = 0\n{sizes}")), Some("16:10"));
-        assert_eq!(stable(&format!("Fullscreen=1\nLetterboxing=1\n{sizes}")), Some("4:3"));
-        assert_eq!(stable("Fullscreen=1\nWidth=1366\nHeight=768"), Some("16:9"));
-        assert_eq!(stable("Width=1920\nHeight=0"), None);
-        assert_eq!(stable("Width=1280\nHeight=1024"), None);
-        assert_eq!(stable("Width=1024\nHeightFullscreen=768"), None);
+        assert_eq!(stable(&format!("\u{feff}Fullscreen = 0\n{sizes}")).aspect, Some("16:10"));
+        assert_eq!(stable(&format!("Fullscreen=1\nLetterboxing=1\n{sizes}")).aspect, Some("4:3"));
+        assert_eq!(stable("Fullscreen=1\nWidth=1366\nHeight=768").aspect, Some("16:9"));
+        assert_eq!(stable("Width=1920\nHeight=0").aspect, None);
+        assert_eq!(stable("Width=1280\nHeight=1024").aspect, None);
+        assert_eq!(stable("Width=1024\nHeightFullscreen=768").aspect, None);
+    }
+
+    #[test]
+    fn stable_texture_mode_uses_game_height_and_respects_explicit_overrides() {
+        use TextureMode::{Hd, SdStrict};
+        let sizes = "Width=1280\nHeight=800\nWidthFullscreen=1024\nHeightFullscreen=768";
+        assert_eq!(stable(sizes).texture_mode, Hd);
+        assert_eq!(stable(&format!("Fullscreen=1\n{sizes}")).texture_mode, SdStrict);
+        assert_eq!(stable("Width=1280\nHeight=799").texture_mode, SdStrict);
+        assert_eq!(stable("Width=1280\nHeight=720\nHighResolution=1").texture_mode, Hd);
+        assert_eq!(stable("LowResolution=True\nHighResolution=1").texture_mode, SdStrict);
+        assert_eq!(stable("LowResolution=1\nWidth=1920\nHeight=1080").texture_mode, SdStrict);
+        assert_eq!(stable("Width=1920\nHeight=0").texture_mode, Hd);
+        assert_eq!(stable("").texture_mode, Hd);
+        let detected = serde_json::to_value(stable("Width=1280\nHeight=720")).unwrap();
+        assert_eq!(detected, serde_json::json!({ "aspect": "16:9", "textureMode": "sd-strict" }));
     }
 
     #[test]

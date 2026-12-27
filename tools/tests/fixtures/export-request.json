@@ -1,0 +1,25 @@
+{
+  "source": { "kind": "replay", "osr": "sample.osr", "chart": "map.osu" },
+  "skinNames": [],
+  "outPath": "sample.mp4",
+  "textureMode": "hd",
+  "render": {
+    "renderMode": "lazer",
+    "scoreMode": "v2",
+    "stage": { "followSkin": false, "panX": -17 },
+    "hud": { "scoreMeter": "error", "scoreMeterSize": 2, "progressBar": "pie", "scoreboard": false },
+    "skip": { "mode": "at", "atMs": 1250 }
+  },
+  "playback": {
+    "laneColours": { "mode": "skin", "uniform": [0, 0, 0, 255], "individual": {} },
+    "bgBrightness": 0.25,
+    "scrollSetting": 19.2,
+    "globalOffsetMs": -10,
+    "localOffsetMs": 0
+  },
+  "video": { "aspectRatio": "4:3", "height": 1200, "fps": 60, "bitrateMbps": 8, "fullPower": false, "supersample": false },
+  "lazerStack": null,
+  "introActions": [],
+  "lazerIntroActions": [],
+  "lazerClockStart": null
+}

@@ -6,9 +6,9 @@ use std::{collections::HashMap, path::Path};
 
 use crate::lazer::resources::ResourceDll;
 
-use super::STABLE_EFFECTS;
+use super::{STABLE_EFFECTS, TextureMode};
 
-pub(super) fn load(root: &Path) -> HashMap<String, Vec<u8>> {
+pub(super) fn load(root: &Path, mode: TextureMode) -> HashMap<String, Vec<u8>> {
     let mut effects = HashMap::new();
     for part in ["ui", "gameplay"] {
         let manifest = format!("osu_{part}.ResourcesStore.resources");
@@ -19,7 +19,11 @@ pub(super) fn load(root: &Path) -> HashMap<String, Vec<u8>> {
         };
         for (_, name, _) in STABLE_EFFECTS.iter().filter(|(_, _, from)| *from == part) {
             let hi_res = format!("{name}@2x");
-            for key in [hi_res.as_str(), *name] {
+            let order = match mode {
+                TextureMode::Hd => [hi_res.as_str(), *name],
+                _ => [*name, hi_res.as_str()],
+            };
+            for key in order {
                 if let Some(png) = bitmap_png(&bytes, key) {
                     effects.insert(format!("__stable_fx/{key}.png"), png.to_vec());
                     break;

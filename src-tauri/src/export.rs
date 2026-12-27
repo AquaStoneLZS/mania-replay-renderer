@@ -4,21 +4,27 @@ pub mod encoder;
 pub mod job;
 pub mod queue;
 pub mod soundtrack;
+mod video;
+
+pub use video::VideoSettings;
 
 use std::{collections::HashMap, fs, path::{Path, PathBuf}};
 
 use md5::{Digest, Md5};
 
 use crate::{
-    beatmap_resources::{self, BeatmapResources, SetFiles},
+    beatmap_resources::{self, BeatmapResources},
     gpu::results_draw,
     osr::Replay,
     osu::Beatmap,
     osu_db,
+    play_input,
     session::{RenderSession, SceneFrame},
 };
 
 /// What an export plays.
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Source {
     /// A replay, and its beatmap when the caller already matched it.
     Replay { osr: PathBuf, chart: Option<PathBuf> },
@@ -45,6 +51,20 @@ pub fn open(
     osu_root: Option<&Path>,
     skin_dirs: &[PathBuf],
     score_mode: &str,
+    profile: &crate::songselect_data::Profile,
+    font: &crate::fonts::Choice,
+) -> Result<LocalPlay, String> {
+    let mut input = load(source, osu_root, skin_dirs, crate::skin::TextureMode::Hd, profile, font)?;
+    input.session.set_score_mode(score_mode)?;
+    Ok(input)
+}
+
+/// Load the selected skin variants before configuring the score and render settings.
+pub fn load(
+    source: &Source,
+    osu_root: Option<&Path>,
+    skin_dirs: &[PathBuf],
+    texture_mode: crate::skin::TextureMode,
     profile: &crate::songselect_data::Profile,
     font: &crate::fonts::Choice,
 ) -> Result<LocalPlay, String> {
@@ -81,7 +101,7 @@ pub fn open(
     }
     let files = match lazer_files {
         Some(files) => files,
-        None => chart_files(&chart_path, &chart_md5)?,
+        None => play_input::chart_files(&chart_path, &chart_md5)?,
     };
     let chart_text = std::str::from_utf8(&chart_bytes)
         .map_err(|e| format!("beatmap is not UTF-8: {e}"))?
@@ -92,12 +112,12 @@ pub fn open(
     }
     crate::judge::check_keys(chart.circle_size.round() as usize)?;
     let resources = beatmap_resources::collect(chart_text, &files);
-    let mut skins = crate::skin::SkinStack::new(skin_dirs);
+    let mut skins = crate::skin::SkinStack::new(skin_dirs).with_texture_mode(texture_mode);
     if let Some(root) = osu_root {
         skins = skins.with_stable_effects(root);
     }
     let mut images = HashMap::new();
-    crate::read_skin_files(
+    play_input::read_skin_files(
         &skins, skins.load(chart.circle_size.round().max(1.0) as usize),
         |_, name, bytes| { images.insert(name, bytes); },
     )?;
@@ -113,18 +133,16 @@ pub fn open(
         }
     }
     let date_text = match &replay {
-        Some((_, replay)) => crate::format_osr_date_unix(
-            (replay.timestamp_ticks - 621_355_968_000_000_000) / 10_000,
-        ),
+        Some((_, replay)) => play_input::replay_date_text(replay),
         None => match source {
             Source::Auto { date_text: Some(text), .. } => text.clone(),
-            _ => crate::auto_date_text(),
+            _ => play_input::auto_date_text(),
         },
     };
     // The song select lists the same set as the preview's.
     let (ss_entries, ss_folder) = match &replay {
-        Some(_) => crate::replay_set(&entries, &chart_md5, &files),
-        None => crate::auto_set(&entries, &chart_md5, &chart_path, &files),
+        Some(_) => play_input::replay_set(&entries, &chart_md5, &files),
+        None => play_input::auto_set(&entries, &chart_md5, &chart_path, &files),
     };
     let rate = match (source, &replay) {
         (Source::Auto { rate, .. }, _) => *rate,
@@ -154,7 +172,6 @@ pub fn open(
         None => RenderSession::from_auto(chart_text, images, rate, &date_text)?,
     };
     session.set_songselect(&songselect.payload.to_string())?;
-    session.set_score_mode(score_mode)?;
     if !session.missing().is_empty() {
         eprintln!(
             "warning: {} skin elements come from the built-in default skin",
@@ -167,68 +184,11 @@ pub fn open(
     Ok(LocalPlay { session, resources, applause, skins, chart_path })
 }
 
-/// Where a chart's sidecar files are: a chart in lazer's file store resolves
-/// them through its set, any other chart through its folder (decision D14).
-pub(crate) fn chart_files(chart_path: &Path, chart_md5: &str) -> Result<SetFiles, String> {
-    if crate::lazer::install::data_dir().is_some_and(|dir| chart_path.starts_with(dir.join("files"))) {
-        return Ok(crate::lazer::library::lookup(chart_md5)?.ok_or("beatmap not found in the lazer library")?.files);
-    }
-    Ok(SetFiles::Folder(chart_path.parent().unwrap_or(Path::new(".")).to_path_buf()))
-}
-
 #[cfg(test)]
 const SELECT_MS: f64 = crate::gpu::songselect_draw::c::CONFIRM_MS as f64;
 #[cfg(test)]
 const RESULTS_MS: f64 = results_draw::c::SEGMENT_MS as f64;
 const APPLAUSE_MS: f64 = results_draw::c::COVER_HOLD_UNTIL_MS as f64;
-
-/// Below 1080p FFmpeg scales down the matching preview canvas.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct VideoSettings {
-    pub aspect: crate::render::AspectRatio,
-    pub height: u32,
-    pub fps: u32,
-    pub bitrate_mbps: u32,
-    pub full_power: bool,
-}
-
-impl Default for VideoSettings {
-    fn default() -> Self {
-        Self { aspect: Default::default(), height: 1080, fps: 60, bitrate_mbps: 12, full_power: false }
-    }
-}
-
-impl VideoSettings {
-    pub fn new(height: u32, fps: u32, bitrate_mbps: u32) -> Result<Self, String> {
-        Self::from_size(height.saturating_mul(16) / 9, height, fps, bitrate_mbps)
-    }
-
-    pub fn from_size(width: u32, height: u32, fps: u32, bitrate_mbps: u32) -> Result<Self, String> {
-        use crate::render::AspectRatio;
-        let aspect = AspectRatio::from_size(width, height).filter(|aspect| match aspect {
-            AspectRatio::Wide16x9 => matches!(height, 720 | 1080 | 1440 | 2160),
-            AspectRatio::Standard4x3 => matches!(height, 768 | 960 | 1080 | 1200 | 1440 | 1536),
-            AspectRatio::Wide16x10 => matches!(height, 800 | 900 | 1050 | 1200 | 1600 | 2400),
-        }).ok_or_else(|| format!("unsupported resolution: {width}x{height}"))?;
-        if !(1..=240).contains(&fps) {
-            return Err(format!("frame rate must be 1–240 fps, got {fps}"));
-        }
-        if !(1..=200).contains(&bitrate_mbps) {
-            return Err(format!("video bitrate must be 1–200 Mbps, got {bitrate_mbps}"));
-        }
-        Ok(Self { aspect, height, fps, bitrate_mbps, full_power: false })
-    }
-
-    /// Output frame size in square pixels.
-    pub fn size(&self) -> (u32, u32) {
-        (self.height * self.aspect.width() / 1080, self.height)
-    }
-
-    /// The scale the frames render at ([`crate::gpu::render_scale`]).
-    pub fn render_scale(&self) -> f32 {
-        self.height.max(1080) as f32 / 1080.0
-    }
-}
 
 /// Export stage reported to the CLI output and the GUI progress overlay.
 #[derive(Clone, Copy, Debug)]

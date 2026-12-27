@@ -135,7 +135,7 @@ pub struct LoadedSkin {
     /// root, e.g. "mania/arrows/k_left@2x.png"). Frame-sequence elements
     /// contribute EVERY frame here — this list is the wasm preview's byte
     /// manifest, so a frame absent from `found` silently degrades the
-    /// preview to another frame (see lib.rs load_skin_payload).
+    /// preview to another frame (see commands/preview.rs load_skin_payload).
     pub found: Vec<(ElementKind, PathBuf)>,
     /// Elements missing from the skin, with the file names that were
     /// probed — feeds the non-blocking "皮肤缺这些元素，将用保底渲染" hint.
@@ -708,6 +708,49 @@ pub fn load_stack(probe: elements::Probe, keys: usize) -> LoadedSkin {
     out
 }
 
+/// Resolved before skin discovery, independently of the output dimensions.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TextureMode {
+    #[default]
+    Hd,
+    /// Manual SD preference keeps HD-only custom sprites visible.
+    Sd,
+    /// osu 官方 wiki: Skinning/FAQ, HD images. Stable ignores external HD sprites in SD mode.
+    SdStrict,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::str::FromStr for TextureMode {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "hd" => Ok(Self::Hd),
+            "sd" => Ok(Self::Sd),
+            "sd-strict" => Ok(Self::SdStrict),
+            _ => Err("--texture-mode needs hd|sd|sd-strict"),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl TextureMode {
+    /// Restrict only the current external layer. The byte map keeps the exact
+    /// selected path so WASM can resolve sprites and deferred frames identically.
+    fn skip_hd(self, name: &str, index: &std::collections::HashMap<String, PathBuf>) -> bool {
+        if self == Self::Hd {
+            return false;
+        }
+        let Some(stem) = name.rsplit_once('.').and_then(|(stem, _)| stem.strip_suffix("@2x")) else {
+            return false;
+        };
+        self == Self::SdStrict || ["png", "jpg", "tif", "tiff"].iter()
+            .any(|ext| index.contains_key(&format!("{stem}.{ext}")))
+    }
+}
+
 /// One native skin stack: the user's skin directories top-down, then the
 /// built-in default skin as the bottom layer. [`SkinStack::read`] serves
 /// the [`layer_key`] namespace that [`load_stack`] probes.
@@ -715,6 +758,7 @@ pub fn load_stack(probe: elements::Probe, keys: usize) -> LoadedSkin {
 pub struct SkinStack {
     dirs: Vec<(PathBuf, std::collections::HashMap<String, PathBuf>)>,
     stable_effects: std::collections::HashMap<String, Vec<u8>>,
+    texture_mode: TextureMode,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -728,11 +772,17 @@ impl SkinStack {
                 .map(|d| (d.clone(), file_index(d)))
                 .collect(),
             stable_effects: Default::default(),
+            texture_mode: TextureMode::default(),
         }
     }
 
+    pub fn with_texture_mode(mut self, mode: TextureMode) -> Self {
+        self.texture_mode = mode;
+        self
+    }
+
     pub fn with_stable_effects(mut self, root: &Path) -> Self {
-        self.stable_effects = stable_effects::load(root);
+        self.stable_effects = stable_effects::load(root, self.texture_mode);
         self
     }
 
@@ -752,12 +802,15 @@ impl SkinStack {
         let rel = rel.to_lowercase().replace('\\', "/");
         match self.dirs.get(layer) {
             Some((dir, index)) => {
-                let bytes = index.get(&rel).and_then(|p| std::fs::read(dir.join(p)).ok());
+                let read = |p: &PathBuf| std::fs::read(dir.join(p)).ok();
                 if rel == "skin.ini" {
-                    Some(bytes.unwrap_or_default())
-                } else {
-                    bytes
+                    return Some(index.get(&rel).and_then(read).unwrap_or_default());
                 }
+                let path = index.get(&rel)?;
+                if self.texture_mode.skip_hd(&rel, index) {
+                    return None;
+                }
+                read(path)
             }
             None if layer == self.dirs.len() => builtin::read(&rel).map(<[u8]>::to_vec),
             None => None,

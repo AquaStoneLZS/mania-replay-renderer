@@ -185,11 +185,10 @@ std::thread_local! {
     static RENDER_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
 }
 
-/// Output pixels per virtual pixel for what is built on this thread: 1 in
-/// the preview and at 1080p or below, 4/3 at 1440p, 2 at 2160p. Draw lists
-/// stay in the virtual 1080-high space; whatever rasterises on the CPU for
-/// the output (text, the static layer, thumbnails) reads this when it is
-/// built.
+/// Render target pixels per virtual pixel on this thread: 2/3 at 720p,
+/// 1 at 1080p or with 1080p supersampling, 2 at 2160p. Draw lists stay
+/// in the virtual 1080-high space. CPU rasterisation of text, static
+/// layers and thumbnails uses this scale.
 pub fn render_scale() -> f32 {
     RENDER_SCALE.get()
 }

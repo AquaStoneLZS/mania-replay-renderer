@@ -354,11 +354,18 @@ impl BlurLayer {
     /// whose larger kernel would not fit the shader's taps stays at virtual
     /// resolution, where it looks the same.
     pub fn at_render_scale(&self, scale: f32) -> BlurLayer {
+        let mut layer = self.clone();
+        layer.apply_render_scale(scale);
+        layer
+    }
+
+    pub(crate) fn apply_render_scale(&mut self, scale: f32) {
         let sigma = self.sigma.map(|s| s * scale);
         if sigma.iter().any(|&s| kernel_size(s) >= MAX_KERNEL) {
-            return self.clone();
+            return;
         }
-        BlurLayer { scale: self.scale * scale, sigma, ..self.clone() }
+        self.scale *= scale;
+        self.sigma = sigma;
     }
 
     /// Blur passes in order: (kernel radius, sigma, direction).

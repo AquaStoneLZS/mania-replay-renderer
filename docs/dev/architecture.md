@@ -17,9 +17,12 @@ mania-replay-renderer/
 │   ├── js/core/              宿主代码：状态、渲染循环、快捷键、时间轴、音效
 │   ├── js/features/          功能模块：拖放、时间轴、设置面板、皮肤栈、导出、最近回放……
 │   ├── css/                  tokens → 布局 → 部件 → 最近回放 → 动效
+│   ├── video-presets.json    导出窗口和原生端共用的分辨率表
 │   └── index.html
 ├── src-tauri/                Rust 后端
 │   ├── src/                  库与主程序（模块划分见 §5）
+│   │   ├── commands/         桌面命令与应用状态
+│   │   ├── session/          会话装配、判定推进、场景准备、音效和时序
 │   │   ├── bin/              命令行工具：export-replay、render-frame、replay-check、skin-check
 │   │   └── assets/           内置默认皮肤（由 tools/default-skin/generate.py 生成）
 │   ├── icons/                程序图标：icon.svg 是源文件，icon.ico 随包
@@ -43,6 +46,8 @@ mania-replay-renderer/
 | 数据怎么进 | 前端把回放、谱面、皮肤的字节一次性喂进来 | 原生端直接读文件 |
 | 每一帧 | 前端每个动画帧调一次 `frame`，画面直接画到画布 | 离屏逐帧渲染，管道交给 ffmpeg |
 | 画到哪 | WebGPU 画布，WebGL2 兜底 | 原生离屏表面 |
+
+[渲染设置](../../src/js/core/render-settings.js)从界面状态提取渲染模式、计分模式、轨道位置、HUD 和跳过选项。回放预览、Auto 和换肤重建通过 WASM 的 `applySettings` 交给 [RenderSettings::apply_to](../../src-tauri/src/session/settings.rs)，桌面导出和命令行导出也调用这个方法。预览和导出共用自动识别或手动选择的画幅，分别设置实际绘制高度。贴图模式在读取皮肤时确定，导出默认复用预览的模式，支持仅本次覆盖。背景亮度、手动卷速和轨道颜色在预览接管新会话时应用，切换客户端后可以更新。音频偏移只影响播放时钟。播放中单项调整仍调用相应的设置方法，无需重建会话。
 
 GPU 管线（`gpu/`）两边共用。tiny-skia 的 CPU 渲染器（`render/`）保留为预览的兜底和对照参照。
 
@@ -76,7 +81,12 @@ GPU 在场景变化后的首次绘制时，对照上次实际上传的内容和�
 | `columns` | 由随机种子算出 Random 回放的列顺序，见 [judging.md](judging.md) §1 |
 | `judge` `score` `hub` | 判定、准确率、HUD 的分数 / 连击 / 血量，见 [judging.md](judging.md) |
 | `beatmap_resources` | 把谱面文本对应到旁挂文件（音频、背景图） |
-| `session` | 两个宿主共用的场景准备与回放状态 |
+| `session.rs` | 会话入口、设置变更、逐帧场景分派 |
+| `session/builder` `session/settings` | 统一装配回放和 Auto，应用公共渲染设置 |
+| `session/gameplay` `session/timing` `session/audio` | 推进判定与 HUD 历史、计算播放区间和跳过时机、生成音效事件 |
+| `session/selection` `session/stable` `session/lazer` `session/cpu` | 选曲数据与交互、两套场景的绘制指令、CPU 帧准备 |
+| `play_input` | 预览和导出共用的谱面集、皮肤文件和日期处理 |
+| `commands/` | Tauri 命令按职责分为设置、谱面库、皮肤、预览、导出、最近回放 |
 | `skin` `ini_reader` | 皮肤加载与 skin.ini 解析，见 [skin.md](skin.md) |
 | `render` `gpu` | CPU 单帧渲染器；预览与导出共用的 wgpu 管线，见 [rendering.md](rendering.md) |
 | `intro` `songselect_data` `text` `fonts` | stable 的选曲片头、选曲页数据、场景文字与字体 |
@@ -95,11 +105,11 @@ GPU 在场景变化后的首次绘制时，对照上次实际上传的内容和�
 
 ## 6. 前后端怎么接
 
-前端只通过 Tauri IPC 调后端，命令按用途分组（注册表在 `lib.rs`）：
+前端只通过 Tauri IPC 调后端，命令由 [lib.rs](../../src-tauri/src/lib.rs) 注册，实现在 [commands/](../../src-tauri/src/commands/)：
 
 | 组 | 命令 |
 |---|---|
-| 环境 | `osu_detect_path` `osu_resolve_path` `lazer_installed` `osu_global_offset` |
+| 环境 | `osu_detect_path` `osu_resolve_path` `lazer_installed` `osu_global_offset` `game_aspect_ratio` |
 | 库与资源 | `skins_list` `skin_ini_read` `skin_sound_read` `songs_list` `song_diffs` `scores_list` `fonts_list` `fonts_import` `lazer_skins_list` `lazer_skin_import_folder` `lazer_sample_read` `lazer_ui_samples` `import_package` |
 | 预览会话 | `preview_load_bytes` `preview_load_chart` `scene_fonts` `lazer_play_scene` |
 | 导出 | `export_start` `export_cancel`（进度经 Tauri channel 流式推送） |
@@ -107,7 +117,7 @@ GPU 在场景变化后的首次绘制时，对照上次实际上传的内容和�
 | 配置 | `config_load` `config_save` |
 | 诊断 | `log_write` `diagnostics_text` |
 
-预览的数据面不走 IPC：字节经 `preview_load_bytes` 交给 WASM 模块后，之后每帧直接调 `WasmPreview` 的 `frame`。它对外的方法分四类——建会话（`new` / `new_auto`）、换设置（计分模式、渲染模式、判定条、卷速、舞台位置、背景亮度……）、编辑片头动作（`edit_intro` / `restore_intro`）、出帧（`frame_prepare` 及 GPU 绘制一组）。
+预览的数据面不走 IPC：字节经 `preview_load_bytes` 交给 WASM 模块后，之后每帧直接调 `WasmPreview` 的 `frame`。它对外的方法分四类——建会话（`new` / `new_auto`）、设置（初始化用 `applySettings`，之后按项更新）、编辑片头动作（`edit_intro` / `restore_intro`）、出帧（`frame_prepare` 及 GPU 绘制一组）。
 
 ## 7. 设计决策
 

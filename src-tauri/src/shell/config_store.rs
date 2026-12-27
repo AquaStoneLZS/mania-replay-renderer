@@ -42,6 +42,12 @@ pub struct Config {
     pub stage_pan_x: Option<f32>,
     #[serde(default)]
     pub aspect_ratio: Option<String>,
+    /// Preview resolution is independent of the export presets.
+    #[serde(default)]
+    pub preview_height: Option<u32>,
+    /// auto | hd | sd. Per-export overrides never enter the saved skin choice.
+    #[serde(default)]
+    pub texture_mode: Option<String>,
     #[serde(default, deserialize_with = "deserialize_lane_colours")]
     pub lane_colours: Option<crate::render::LaneColours>,
     #[serde(default, deserialize_with = "deserialize_bg_brightness")]
@@ -131,6 +137,8 @@ impl Default for Config {
             stage_follow_skin: None,
             stage_pan_x: None,
             aspect_ratio: None,
+            preview_height: None,
+            texture_mode: None,
             lane_colours: None,
             bg_brightness: None,
             lazer_bg_brightness: None,
@@ -218,6 +226,19 @@ fn write_patch(path: &Path, patch: Map<String, Value>) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn preview_preferences_are_independent_of_export_resolution() {
+        let old: Config = serde_json::from_str(r#"{"export_height":720}"#).unwrap();
+        assert_eq!((old.preview_height, old.texture_mode), (None, None));
+        let cfg: Config = serde_json::from_value(json!({
+            "texture_mode": "hd", "preview_height": 540, "export_height": 720,
+        })).unwrap();
+        let saved = serde_json::to_value(cfg).unwrap();
+        assert_eq!(saved["texture_mode"], "hd");
+        assert_eq!(saved["preview_height"], 540);
+        assert_eq!(saved["export_height"], 720);
+    }
 
     #[test]
     fn bitrate_preset_survives_patches_and_is_absent_in_legacy_configs() {

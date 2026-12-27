@@ -1,0 +1,532 @@
+//! Native-to-WASM handover for replays, Auto play and deferred scene assets.
+
+use std::{collections::HashSet, path::{Path, PathBuf}};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Manager};
+
+use super::{library, run_blocking, settings::font_choice, skins::{lazer_skin_store, skin_stack}};
+use crate::{
+    beatmap_resources::{self, BeatmapResources, SetFiles},
+    content_cache, fonts, intro, judge, lazer, lazer_play, osr, osu,
+    osu_db, play_input, shell, skin, songselect_data, wrap_err, wrap_ok,
+};
+
+/// One-shot byte handover for the WASM preview: the webview calls this ONCE
+/// per open, receiving the replay/chart/skin files; every subsequent frame
+/// renders inside the webview (zero cross-process latency). Skin images are
+/// keyed by their path RELATIVE to the skin root (the wasm probe's key).
+/// `cached`: content keys the preview still holds; those skin images and
+/// scene fonts go as cache markers (`content_cache`). Runs off the main
+/// thread, so the window keeps painting the loading card.
+#[tauri::command]
+pub(crate) async fn preview_load_bytes(
+    app: AppHandle,
+    osr_path: String,
+    skin_names: Vec<String>,
+    texture_mode: Option<skin::TextureMode>,
+    cached: Option<Vec<String>>,
+) -> Value {
+    let held = held_keys(cached);
+    run_blocking(move || preview_load_bytes_blocking(app, osr_path, skin_names, texture_mode.unwrap_or_default(), &held)).await
+}
+
+/// The content keys a load command was told the preview holds.
+fn held_keys(cached: Option<Vec<String>>) -> HashSet<String> {
+    cached.unwrap_or_default().into_iter().collect()
+}
+
+fn preview_load_bytes_blocking(
+    app: AppHandle,
+    osr_path: String,
+    skin_names: Vec<String>,
+    texture_mode: skin::TextureMode,
+    held: &HashSet<String>,
+) -> Value {
+    let config = shell::config_store::load(&app);
+    // Without a stable install (lazer-only users) there is no osu!.db and no
+    // stable skin or score; charts still come from the imported or lazer
+    // library.
+    let osu_path = config.osu_path.clone().or_else(shell::osu_path::auto_detect);
+
+    let Ok(osr_bytes) = std::fs::read(&osr_path) else {
+        return wrap_err("cannot read .osr file");
+    };
+    let replay = match osr::Replay::parse(&osr_bytes) {
+        Ok(r) => r,
+        Err(e) => return wrap_err(&format!("replay parse failed: {e}")),
+    };
+    let osu_root = osu_path.as_deref().map(Path::new);
+    let entries = match osu_root.map(|root| library::replay_charts(&app, root)).transpose() {
+        Ok(entries) => entries.unwrap_or_default(),
+        Err(e) => return wrap_err(&e),
+    };
+    let entry = osu_db::find(&entries, &replay.beatmap_md5);
+    let (chart_path, files) = match replay_chart(&app, entry, osu_root, &replay.beatmap_md5) {
+        Ok(found) => found,
+        Err(e) => return wrap_err(&e),
+    };
+    let chart_text = match std::fs::read_to_string(&chart_path) {
+        Ok(t) => t,
+        Err(e) => return wrap_err(&format!("cannot read chart: {e}")),
+    };
+    let chart_text = chart_text.strip_prefix('\u{feff}').unwrap_or(&chart_text);
+    let chart = match osu::Beatmap::parse(chart_text) {
+        Ok(c) => c,
+        Err(e) => return wrap_err(&format!("chart parse failed: {e}")),
+    };
+    if let Err(e) = replay.column_order(chart.circle_size.round() as usize) {
+        return wrap_err(&e);
+    }
+    let resources = beatmap_resources::collect(chart_text, &files);
+
+    // Prefer the database key for scores even if the file on disk has changed.
+    let chart_md5 = entry.map(|e| e.md5.clone()).unwrap_or_else(|| chart_checksum(&chart_path));
+    let (ss_entries, ss_folder) = play_input::replay_set(&entries, &chart_md5, &files);
+    let songselect = songselect_data::build(
+        &ss_entries,
+        ss_folder.as_deref(),
+        &chart_md5,
+        &chart,
+        &chart_path,
+        &files,
+        osu_root.unwrap_or(Path::new(".")),
+        &replay.player_name,
+        &config.profile(),
+        &osu_root.map(|root| library::local_scores(&app, root, &chart_md5)).unwrap_or_default(),
+        Some(&replay),
+        replay.rate(),
+    );
+    let date_text = play_input::replay_date_text(&replay);
+    let assets = match load_assets(
+        osu_path.as_deref(), &skin_names, texture_mode, &chart, &resources, Some(&replay), held, &font_choice(&app, &config),
+    ) {
+        Ok(assets) => assets,
+        Err(e) => return wrap_err(&e),
+    };
+    let mut data = assets.into_payload(chart_text, &resources, songselect, date_text);
+    data["osr"] = Value::String(STANDARD.encode(osr_bytes));
+    data["chart_path"] = json!(chart_path.to_string_lossy());
+    data["global_offset_ms"] = json!(osu_root.and_then(shell::osu_path::global_offset_ms));
+    data["local_offset_ms"] = json!(entry.map(|e| e.local_offset_ms));
+    data["player"] = json!(replay.player_name);
+    data["score_mode"] = json!(replay.native_score_mode());
+    data["mods"] = json!(replay.display_mods());
+    wrap_ok(data)
+}
+
+/// Preserve lookup priority: osu!.db, imported sets, then the lazer library.
+fn replay_chart(
+    app: &AppHandle,
+    entry: Option<&osu_db::BeatmapEntry>,
+    root: Option<&Path>,
+    md5: &str,
+) -> Result<(PathBuf, SetFiles), String> {
+    let folder = |path: PathBuf| {
+        let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        (path, SetFiles::Folder(dir))
+    };
+    if let (Some(entry), Some(root)) = (entry, root) {
+        if entry.mode != 3 {
+            return Err("the beatmap is not an osu!mania chart".into());
+        }
+        let songs = root.join("Songs");
+        let set = if entry.folder_name.is_empty() { songs } else { songs.join(&entry.folder_name) };
+        return Ok(folder(set.join(&entry.filename)));
+    }
+    let library = app.path().app_local_data_dir().map_err(|e| format!("no app data dir: {e}"))?.join("library");
+    if let Some(hit) = shell::import::read_index(&library).into_iter().find(|e| e.md5.eq_ignore_ascii_case(md5)) {
+        return Ok(folder(library.join(&hit.path)));
+    }
+    const NOT_FOUND: &str =
+        "beatmap MD5 not found (is the map in your Songs or lazer library, or imported as .osz?)";
+    match lazer::library::lookup(md5) {
+        Ok(Some(found)) => Ok((found.chart, found.files)),
+        Ok(None) => Err(NOT_FOUND.into()),
+        Err(e) => Err(format!("{NOT_FOUND}; lazer library: {e}")),
+    }
+}
+
+/// Chart-only handover for the AUTO preview: same payload shape as
+/// [`preview_load_bytes`] minus the `.osr` — the webview replaces the
+/// replay with the synthetic autoplay stream; `rate` comes from the UI
+/// (there are no .osr mods to read).
+#[tauri::command]
+pub(crate) async fn preview_load_chart(
+    app: AppHandle,
+    chart_path: String,
+    skin_names: Vec<String>,
+    rate: f32,
+    texture_mode: Option<skin::TextureMode>,
+    cached: Option<Vec<String>>,
+) -> Value {
+    let held = held_keys(cached);
+    run_blocking(move || preview_load_chart_blocking(app, chart_path, skin_names, rate, texture_mode.unwrap_or_default(), &held)).await
+}
+
+fn preview_load_chart_blocking(
+    app: AppHandle,
+    chart_path: String,
+    skin_names: Vec<String>,
+    rate: f32,
+    texture_mode: skin::TextureMode,
+    held: &HashSet<String>,
+) -> Value {
+    let config = shell::config_store::load(&app);
+    // Optional, as for a replay: lazer-only users have no stable library.
+    let osu_path = config.osu_path.clone().or_else(shell::osu_path::auto_detect);
+
+    let chart_text = match std::fs::read_to_string(&chart_path) {
+        Ok(t) => t,
+        Err(_) => return wrap_err("cannot read chart file"),
+    };
+    let chart_text = chart_text.strip_prefix('\u{feff}').unwrap_or(&chart_text);
+    let chart = match osu::Beatmap::parse(chart_text) {
+        Ok(c) => c,
+        Err(e) => return wrap_err(&format!("chart parse failed: {e}")),
+    };
+    if chart.mode != 3 {
+        return wrap_err("the beatmap is not an osu!mania chart");
+    }
+    if let Err(e) = judge::check_keys(chart.circle_size.round() as usize) {
+        return wrap_err(&e);
+    }
+    let chart_path = Path::new(&chart_path);
+    let chart_md5 = chart_checksum(chart_path);
+    let files = match play_input::chart_files(chart_path, &chart_md5) {
+        Ok(files) => files,
+        Err(e) => return wrap_err(&e),
+    };
+    let resources = beatmap_resources::collect(chart_text, &files);
+    let assets = match load_assets(
+        osu_path.as_deref(), &skin_names, texture_mode, &chart, &resources, None, held, &font_choice(&app, &config),
+    ) {
+        Ok(assets) => assets,
+        Err(e) => return wrap_err(&e),
+    };
+
+    let osu_root = osu_path.as_deref().map(Path::new);
+    let db = osu_root.and_then(|root| library::charts(&app, root).ok()).unwrap_or_default();
+    let (entries, folder) = play_input::auto_set(&db, &chart_md5, chart_path, &files);
+    let songselect = songselect_data::build(
+        &entries,
+        folder.as_deref(),
+        &chart_md5,
+        &chart,
+        chart_path,
+        &files,
+        osu_root.unwrap_or(Path::new(".")),
+        // Auto play has no player. The profile can supply a custom name.
+        "",
+        &config.profile(),
+        &osu_root.map(|root| library::local_scores(&app, root, &chart_md5)).unwrap_or_default(),
+        None,
+        rate,
+    );
+    wrap_ok(assets.into_payload(chart_text, &resources, songselect, play_input::auto_date_text()))
+}
+
+fn chart_checksum(path: &Path) -> String {
+    use md5::{Digest, Md5};
+    Md5::digest(std::fs::read(path).unwrap_or_default()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+struct PreviewAssets {
+    images: serde_json::Map<String, Value>,
+    deferred: Value,
+    deferred_names: Vec<String>,
+}
+
+impl PreviewAssets {
+    fn into_payload(
+        mut self,
+        chart_text: &str,
+        resources: &BeatmapResources,
+        songselect: songselect_data::SongSelect,
+        date_text: String,
+    ) -> Value {
+        for (name, bytes) in songselect.images {
+            self.images.insert(name, Value::String(STANDARD.encode(bytes)));
+        }
+        let audio_path = resources.audio_path.as_deref().map(Path::to_string_lossy).unwrap_or_default();
+        let mut data = json!({
+            "chart": chart_text,
+            "audio_path": audio_path,
+            "preview_time_ms": resources.preview_time_ms,
+            "date_text": date_text,
+            "deferred_names": self.deferred_names,
+        });
+        // Move the largest values into the handover without cloning the encoded images.
+        data["images"] = Value::Object(self.images);
+        data["deferred"] = self.deferred;
+        data["songselect"] = songselect.payload;
+        data
+    }
+}
+
+/// Resolve the stack first. Shipping every image from large skins can
+/// exceed the IPC limit, so only selected files travel to WASM.
+fn load_assets(
+    osu_path: Option<&str>,
+    skin_names: &[String],
+    texture_mode: skin::TextureMode,
+    chart: &osu::Beatmap,
+    resources: &BeatmapResources,
+    replay: Option<&osr::Replay>,
+    held: &HashSet<String>,
+    fonts: &fonts::Choice,
+) -> Result<PreviewAssets, String> {
+    let stack = match osu_path {
+        Some(path) => skin_stack(path, skin_names).with_texture_mode(texture_mode).with_stable_effects(Path::new(path)),
+        None => skin::SkinStack::new(&[]),
+    };
+    let mut assets = load_skin_payload(&stack, chart, resources, replay, held)?;
+    if let Some(bg_ref) = &resources.background {
+        match std::fs::read(&bg_ref.path) {
+            Ok(bytes) if bytes.len() <= 24 * 1024 * 1024 => {
+                assets.images.insert("__bg__.png".to_string(), Value::String(STANDARD.encode(bytes)));
+            }
+            Ok(bytes) => {
+                eprintln!(
+                    "warning: background {} too large ({} bytes), skipped",
+                    bg_ref.path.display(),
+                    bytes.len()
+                );
+            }
+            Err(e) => eprintln!("warning: background unreadable: {e}"),
+        }
+    }
+    inject_scene_fonts(&mut assets.images, fonts, held);
+    Ok(assets)
+}
+
+/// Keep the names of deferred images in the first payload. The session
+/// reserves their slots before the results and song-select bytes arrive.
+fn load_skin_payload(
+    stack: &skin::SkinStack,
+    chart: &osu::Beatmap,
+    resources: &BeatmapResources,
+    replay: Option<&osr::Replay>,
+    held: &HashSet<String>,
+) -> Result<PreviewAssets, String> {
+    let mut images = serde_json::Map::new();
+    let mut def_results = serde_json::Map::new();
+    let mut def_select = serde_json::Map::new();
+    let mut def_names = Vec::new();
+    // Keep unused opening names visible to the resolver without sending
+    // whole animations over IPC. A shared path can still carry real bytes
+    // for another element; image_map never overwrites those with a placeholder.
+    let mut loaded = stack.load(chart.circle_size.round().max(1.0) as usize);
+    // The first row of judge::note_data, without building a second note table
+    // (converted maps can start with a non-mania object).
+    let first = chart.hit_objects.iter().filter_map(|obj| match obj.kind {
+        osu::ObjectKind::Circle { .. } => Some(obj.time_ms),
+        osu::ObjectKind::Hold { end_ms, .. } => Some(obj.time_ms.min(end_ms)),
+        _ => None,
+    }).min().unwrap_or(0);
+    let opening = intro::Opening::new(
+        chart, resources, first as f32, f64::from(loaded.layout.hit_position), replay,
+    );
+    loaded.found.retain(|(kind, name)| {
+        if opening.needs(kind) {
+            return true;
+        }
+        def_names.push(name.to_string_lossy().into_owned());
+        false
+    });
+    play_input::read_skin_files(stack, loaded, |kind, name, bytes| {
+        // Element images may go as cache markers; skin.ini always ships.
+        let bytes = if kind.is_some() { content_cache::ship(bytes, held) } else { bytes };
+        let encoded = Value::String(STANDARD.encode(bytes));
+        match kind.as_ref().map(crate::skin::family_of) {
+            Some(1) => {
+                def_results.insert(name.clone(), encoded);
+                def_names.push(name);
+            }
+            Some(2) => {
+                def_select.insert(name.clone(), encoded);
+                def_names.push(name);
+            }
+            _ => {
+                images.insert(name, encoded);
+            }
+        };
+    })?;
+    Ok(PreviewAssets {
+        images,
+        deferred: json!({ "results": def_results, "select": def_select }),
+        deferred_names: def_names,
+    })
+}
+
+/// The lazer gameplay scene of a chart under a lazer-mode stack (none =
+/// the skin lazer starts with): stage lookups, component providers and the
+/// user's lazer settings, for the preview's `setLazerScene`.
+/// `cached` as for [`preview_load_bytes`]: held texture files go as cache
+/// markers (sounds and glyph tables always ship).
+#[tauri::command]
+pub(crate) async fn lazer_play_scene(
+    app: AppHandle,
+    chart_path: String,
+    stack: Option<Vec<String>>,
+    osr_path: Option<String>,
+    auto_rate: f64,
+    texture_mode: Option<skin::TextureMode>,
+    cached: Option<Vec<String>>,
+) -> Value {
+    let held = held_keys(cached);
+    run_blocking(move || {
+        let store = lazer_skin_store(&app).ok();
+        let profile = shell::config_store::load(&app).profile();
+        match lazer::play::scene_spec_with_profile(
+            Path::new(&chart_path), stack.as_deref(), store.as_deref(), osr_path.as_deref().map(Path::new), auto_rate, &profile,
+            texture_mode.unwrap_or_default(),
+        ) {
+            Ok(mut spec) => {
+                ship_lazer_textures(&mut spec, &held);
+                wrap_ok(json!(spec))
+            }
+            Err(e) => wrap_err(&e),
+        }
+    })
+    .await
+}
+
+/// Replaces the held texture files of a lazer scene with cache markers.
+fn ship_lazer_textures(spec: &mut lazer_play::SceneSpec, held: &HashSet<String>) {
+    if held.is_empty() {
+        return;
+    }
+    let textures: HashSet<&str> = spec.textures.iter().map(|t| t.file.as_str()).collect();
+    for (name, bytes) in &mut spec.files {
+        if textures.contains(name.as_str()) && !spec.sounds.files.contains(name) {
+            *bytes = content_cache::ship_lazer(std::mem::take(bytes), held);
+        }
+    }
+}
+
+/// Scene fonts for the preview: the family chosen in settings (system or
+/// imported) plus the CJK face; see `fonts::scene_fonts`. Missing fonts
+/// leave the scene text absent, like missing skin elements.
+fn inject_scene_fonts(
+    images: &mut serde_json::Map<String, Value>,
+    choice: &fonts::Choice,
+    held: &HashSet<String>,
+) {
+    for (key, bytes) in fonts::scene_fonts(choice.family.as_deref(), choice.dir.as_deref()) {
+        // Font files may go as cache markers; the family name always ships.
+        let bytes = if key == "__font_family__" { bytes } else { content_cache::ship(bytes, held) };
+        images.insert(key.to_string(), Value::String(STANDARD.encode(bytes)));
+    }
+}
+
+/// The scene fonts alone (same keys as a session byte map), for the
+/// preview to parse once at start-up (`warmSceneFonts`) instead of in the
+/// first session it builds. `cached` as for [`preview_load_bytes`].
+#[tauri::command]
+pub(crate) async fn scene_fonts(app: AppHandle, cached: Option<Vec<String>>) -> Value {
+    let held = held_keys(cached);
+    run_blocking(move || {
+        let config = shell::config_store::load(&app);
+        let mut images = serde_json::Map::new();
+        inject_scene_fonts(&mut images, &font_choice(&app, &config), &held);
+        wrap_ok(json!({ "images": images }))
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_handover_preserves_shared_fields_and_deferred_images() {
+        let resources = beatmap_resources::collect(
+            "[General]\nAudioFilename: song.mp3\nPreviewTime: 1200\n",
+            &SetFiles::Folder(PathBuf::new()),
+        );
+        let assets = PreviewAssets {
+            images: serde_json::Map::from_iter([("skin0/skin.ini".into(), json!("ini"))]),
+            deferred: json!({ "results": { "grade": "bytes" }, "select": {} }),
+            deferred_names: vec!["grade".into()],
+        };
+        let songselect = songselect_data::SongSelect {
+            payload: json!({ "title": "title" }),
+            images: vec![("cover".into(), vec![0, 1, 2])],
+        };
+        let data = assets.into_payload("text", &resources, songselect, "date".into());
+        assert_eq!(data, json!({
+            "chart": "text",
+            "audio_path": "song.mp3",
+            "preview_time_ms": 1200,
+            "date_text": "date",
+            "images": { "skin0/skin.ini": "ini", "cover": "AAEC" },
+            "deferred": { "results": { "grade": "bytes" }, "select": {} },
+            "deferred_names": ["grade"],
+            "songselect": { "title": "title" },
+        }));
+    }
+
+    #[test]
+    fn texture_selection_survives_the_preview_handover_and_deferred_loading() {
+        use skin::TextureMode::{Hd, Sd, SdStrict};
+        use std::fs;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../temp")
+            .join(format!("texture-handover-{}", std::process::id()));
+        let dirs = [root.join("top"), root.join("lower")];
+        for dir in &dirs {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(dirs[0].join("skin.ini"), "[Mania]\nKeys: 4\nNoteImage0: custom\n").unwrap();
+        for name in ["custom-0", "custom-1", "ranking-panel", "songselect-top"] {
+            fs::write(dirs[0].join(format!("{name}.png")), b"sd").unwrap();
+            fs::write(dirs[0].join(format!("{name}@2x.PNG")), b"hd").unwrap();
+        }
+        fs::write(dirs[0].join("mania-note2@2x.png"), b"top").unwrap();
+        fs::write(dirs[1].join("mania-note2.png"), b"lower").unwrap();
+        let (chart, text) = intro::tests::chart(1000, 0);
+        let resources = beatmap_resources::collect(&text, &SetFiles::Folder(PathBuf::new()));
+        for mode in [Hd, Sd, SdStrict] {
+            let stack = skin::SkinStack::new(&dirs).with_texture_mode(mode);
+            let assets = load_skin_payload(&stack, &chart, &resources, None, &Default::default()).unwrap();
+            let suffix = if mode == Hd { "@2x.png" } else { ".png" };
+            for frame in 0..2 {
+                assert!(assets.images.contains_key(&format!("skin0/custom-{frame}{suffix}")));
+            }
+            for (group, name) in [("results", "ranking-panel"), ("select", "songselect-top")] {
+                let key = format!("skin0/{name}{suffix}");
+                assert!(assets.deferred_names.contains(&key));
+                assert!(assets.deferred[group].get(&key).is_some());
+            }
+            let note = if mode == SdStrict { "skin1/mania-note2.png" } else { "skin0/mania-note2@2x.png" };
+            assert!(assets.images.contains_key(note));
+            assert!(assets.images.contains_key("skin2/mania-stage-left@2x.png"));
+            // Simulate WASM at handover: only deferred names exist until the upload.
+            let probe = |name: &str| {
+                assets.images.get(name).map(|v| STANDARD.decode(v.as_str().unwrap()).unwrap())
+                    .or_else(|| assets.deferred_names.iter().any(|n| n == name).then(Vec::new))
+            };
+            let skin = skin::load_stack(&probe, 4);
+            assert_eq!(skin.path_of(&skin::ElementKind::Note { column: 1 }), Some(Path::new(note)));
+            let panel = format!("skin0/ranking-panel{suffix}");
+            assert_eq!(skin.path_of(&skin::ElementKind::RankingPanel), Some(Path::new(&panel)));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn opening_payload_keeps_names_and_sends_only_visible_images() {
+        let stack = skin::SkinStack::new(&[]);
+        for (first, visible) in [(1000, false), (9602, true)] {
+            let (chart, text) = intro::tests::chart(first, 1);
+            let resources = beatmap_resources::collect(&text, &beatmap_resources::SetFiles::Folder(PathBuf::new()));
+            let PreviewAssets { images, deferred_names: names, .. } =
+                load_skin_payload(&stack, &chart, &resources, None, &Default::default()).unwrap();
+            for file in ["skin0/play-skip@2x.png", "skin0/ready@2x.png"] {
+                assert_eq!(images.contains_key(file), visible);
+                assert_eq!(names.iter().any(|name| name == file), !visible);
+            }
+        }
+    }
+}

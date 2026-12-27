@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import store from '../../src/js/core/store.js';
+import { renderSettings } from '../../src/js/core/render-settings.js';
+import { exportRequest } from '../../src/js/features/export/request.js';
+
+test('preview and export use the same effective settings and freeze the selected video format', () => {
+  const state = {
+    ...store.get(), renderMode: 'lazer', scoreMode: 'v2', aspectRatio: '4:3',
+    lazerDimLevel: 0.75, lazerOffsets: { globalMs: -10, localMs: 21 }, localOffsetOverride: 0,
+    stageFollowSkin: false, stagePanX: -17, scoreMeterSize: 2, scoreboard: false,
+    skipMode: 'at', skipAtSec: 1.25, scrollOverride: 19.2,
+    sessionKind: 'replay', osrPath: 'sample.osr', replayChartPath: 'map.osu',
+  };
+  const settings = { height: 1200, fps: 60, bitrateMbps: 8, fullPower: false, preset: 'standard' };
+  const request = exportRequest(state, [], 'sample.mp4', '4:3', settings);
+  const fixture = new URL('./fixtures/export-request.json', import.meta.url);
+  assert.deepEqual(request, JSON.parse(readFileSync(fixture, 'utf8')));
+  assert.deepEqual(request.render, renderSettings(state));
+  assert.equal(renderSettings(state, 'v1').scoreMode, 'v1');
+  state.aspectRatio = '16:9';
+  assert.equal(exportRequest(state, [], 'sample.mp4', '4:3', settings).video.aspectRatio, '4:3');
+});
+
+test('Auto uses the chart, rate and date even when a replay is available', () => {
+  const state = {
+    ...store.get(), sessionKind: 'auto', chartPath: 'auto.osu', osrPath: 'previous.osr',
+    rate: 1.5, dateText: 'Auto', osuGlobalOffsetMs: 11, osuLocalOffsetMs: -8,
+  };
+  const request = exportRequest(state, [], 'out.mp4', state.aspectRatio, {});
+  assert.deepEqual(request.source, { kind: 'auto', chart: 'auto.osu', rate: 1.5, dateText: 'Auto' });
+  assert.equal(request.playback.scrollSetting, null);
+  assert.equal(request.playback.globalOffsetMs, 11);
+  assert.equal(request.playback.localOffsetMs, -8);
+  assert.equal(request.playback.bgBrightness, 0);
+});
+
+test('native low-resolution export keeps the effective preview textures for both clients', () => {
+  for (const [renderMode, textureMode] of [['stable', 'hd'], ['stable', 'sd-strict'], ['lazer', 'hd'], ['lazer', 'sd']]) {
+    const state = { ...store.get(), renderMode, textureMode };
+    const request = exportRequest(state, [], 'out.mp4', '16:9', { height: 720, textureMode: 'follow' });
+    state.textureMode = 'sd';
+    assert.equal(request.textureMode, textureMode);
+    assert.equal(request.video.height, 720);
+    assert.equal(request.video.supersample, false);
+  }
+});
+
+test('texture overrides and supersampling only affect the requested export', () => {
+  const state = { ...store.get(), textureMode: 'sd-strict' };
+  const options = { textureMode: 'hd', fullPower: true, supersample: true };
+  for (const [aspect, height] of [['16:9', 720], ['4:3', 768], ['16:10', 1050], ['16:9', 1080], ['4:3', 1200]]) {
+    const request = exportRequest(state, [], 'out.mp4', aspect, { ...options, height });
+    assert.equal(request.textureMode, 'hd');
+    assert.equal(request.video.fullPower, true);
+    assert.equal(request.video.supersample, height < 1080);
+    const next = exportRequest(state, [], 'next.mp4', aspect, { height });
+    assert.equal(next.textureMode, 'sd-strict');
+    assert.equal(next.video.supersample, false);
+  }
+  state.textureMode = 'hd';
+  assert.equal(exportRequest(state, [], 'sd.mp4', '16:9', { height: 2160, textureMode: 'sd' }).textureMode, 'sd');
+  assert.equal(state.textureMode, 'hd');
+});

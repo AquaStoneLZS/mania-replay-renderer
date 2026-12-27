@@ -51,6 +51,10 @@ Playback shortcuts are suspended while a text field has focus.
 ## Settings
 Press `Ctrl+O` to open Settings. Scroll through all eight sections or click an icon on the left to jump to a section. You can also start typing to search. Try “offset” to see both the local song offset and the global offset. See the [user guide (Chinese)](docs/release/使用说明.txt) for details.
 
+**Settings → Display & rendering → Preview resolution** affects the preview only. If playback stutters, try 720 or 540 pixels high. You can still export at 4K. **Settings → Skins → Skin textures** follows osu! by default. You can also select HD or SD manually.
+
+Exports render at the selected resolution and keep the preview’s texture mode by default. If you edited only the `@2x` images, you can keep those HD textures in a native 720p video. Expand **Advanced options** in the export dialog to toggle full power mode, override textures for one export or enable supersampling for videos under 1080 pixels high.
+
 **Settings → Skins → Lane colour (RGBA)** follows the active skin by default. Choose **All lanes** or **Per lane** to adjust colour and opacity. osu!stable and osu!lazer share your custom colours. Each key count, such as 4K or 7K, has its own per-lane settings. To see the beatmap background through the lanes, set background dim below 100% in the replay panel. The renderer saves these settings locally and uses them for both preview and export.
 
 ## Command-line export

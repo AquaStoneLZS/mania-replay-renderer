@@ -112,7 +112,7 @@ pub fn encode(
     command.args(["-map", "0:v:0", "-map", "1:a:0"]);
     let (out_w, out_h) = video_settings.size();
     if (out_w, out_h) != (width, height) {
-        // Outputs below 1080p are scaled from 1080p frames here.
+        // Only supersampled jobs have a larger offscreen target.
         command.args(["-vf", &format!("scale={out_w}:{out_h}:flags=lanczos")]);
     }
     encoder.use_in(&mut command, video_settings);

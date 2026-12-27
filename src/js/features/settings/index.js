@@ -1,4 +1,4 @@
-// Settings and configuration. The pipeline toggle lives in core/loop.js.
+// Settings and configuration. The pipeline toggle lives in core/preview-pipeline.js.
 
 import { el, $ } from '../../core/dom.js';
 import { pickDirectory, pickFile, pickFiles, errorMessage, saveConfig, invoke, unwrap } from '../../core/ipc.js';

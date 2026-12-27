@@ -102,6 +102,11 @@ const initialState = {
   aspectChoice: 'auto',
   detectedAspect: null,
   aspectRatio: '16:9',
+  previewHeight: 1080,
+  activePreviewHeight: 1080,
+  textureChoice: 'auto',
+  detectedTextureMode: 'hd',
+  textureMode: 'hd', // Actual version loaded in the current preview, frozen on export.
   // 轨道位置：默认跟随 skin.ini ColumnStart；手动模式 = 居中
   // + stagePanX（osu 单位，0=居中）。bootstrap 从 config.json 恢复，
   // 抽屉的开关/滑块写这里，loop.applyStageLayout 推给 wasm 会话。

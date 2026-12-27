@@ -42,9 +42,8 @@ fn sound_pcm(result: std::process::Output, sample_rate: u32) -> Result<DecodedAu
     Ok(DecodedAudio { sample_rate, channels: 2, frames: samples.len() / 2, samples })
 }
 
-/// 结算段歌声续播：进结算段后 300 谱面毫秒内线性降到
-/// 0.7 倍并保持，视频结尾硬切（歌先放完则静音）；掌声照常叠加。须与预览
-/// （core/loop.js RESULTS_MUSIC_GAIN / RESULTS_DUCK_MS）一致。
+/// Match core/preview-audio.js. Duck the song over 300 chart ms and
+/// hold it at 70% until the video or song ends. Applause plays independently.
 const RESULTS_MUSIC_GAIN: f32 = 0.7;
 const RESULTS_DUCK_MS: f64 = 300.0;
 

@@ -236,6 +236,8 @@ async function setupDrawer(t, stats = perf.stats) {
   const { default: drawer } = await import(`../../src/js/features/drawer/index.js?${encodeURIComponent(t.name)}`);
   let poll;
   const nodes = new Map();
+  globalThis.Option = class { constructor(text, value) { this.text = text; this.value = value; } };
+  t.after(() => { delete globalThis.Option; });
   globalThis.ResizeObserver = class { observe() {} };
   t.after(() => { delete globalThis.ResizeObserver; });
   t.mock.method(globalThis, 'setInterval', (fn, ms) => {
@@ -256,6 +258,7 @@ async function setupDrawer(t, stats = perf.stats) {
           contains: name => classes.has(name),
           toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
         },
+        replaceChildren(...items) { this.children = items; },
         setAttribute: (key, value) => attributes.set(key, String(value)),
         getAttribute: key => attributes.get(key) ?? null,
         removeAttribute: key => attributes.delete(key),

@@ -22,6 +22,7 @@ use super::{
     },
 };
 use crate::beatmap_resources::SetFiles;
+use crate::skin::TextureMode;
 use crate::lazer_play::{
     legacy::{LegacyColumn, LegacyStage},
     settings::BeatmapDetailTab,
@@ -198,7 +199,7 @@ pub fn beatmap_skin(files: &SetFiles, chart_name: &str) -> SkinSource {
 pub fn scene_spec(
     chart_path: &Path, stack: Option<&[String]>, store: Option<&Path>, replay: Option<&Path>,
 ) -> Result<SceneSpec, String> {
-    scene_spec_with_profile(chart_path, stack, store, replay, 1.0, &Default::default())
+    scene_spec_with_profile(chart_path, stack, store, replay, 1.0, &Default::default(), TextureMode::Hd)
 }
 
 /// Resolve the visible name independently of the optional avatar. Stored
@@ -214,6 +215,7 @@ pub(super) fn display_name<'a>(profile: &'a crate::songselect_data::Profile, rep
 pub fn scene_spec_with_profile(
     chart_path: &Path, stack: Option<&[String]>, store: Option<&Path>, replay: Option<&Path>, auto_rate: f64,
     profile: &crate::songselect_data::Profile,
+    texture_mode: TextureMode,
 ) -> Result<SceneSpec, String> {
     let bytes = std::fs::read(chart_path).map_err(|e| format!("read chart: {e}"))?;
     let text = String::from_utf8_lossy(&bytes);
@@ -242,7 +244,17 @@ pub fn scene_spec_with_profile(
         .unwrap_or_default();
         beatmap_skin(&files, &name)
     });
-    let chain = SkinChain::new(keys, beatmap, layers(stack, store, &resources), resources.clone());
+    let mut stack = layers(stack, store, &resources);
+    // Manual SD is an app override for external legacy skins. Leave lazer's
+    // own resources, beatmap lookups and default fallback chain unchanged.
+    if texture_mode == TextureMode::Sd {
+        for layer in &mut stack {
+            if !layer.builtin && layer.source.is_legacy() {
+                layer.source.prefer_sd_textures = true;
+            }
+        }
+    }
+    let chain = SkinChain::new(keys, beatmap, stack, resources.clone());
     let stage = stage_spec(&chain);
     let mut assets = Assets::new(&chain);
     let legacy = [

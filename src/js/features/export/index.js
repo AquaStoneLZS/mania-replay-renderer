@@ -14,7 +14,7 @@ import {
   invoke, unwrap, errorMessage, localizeError, saveConfig, pickSaveFile, videoDir, revealInFolder, channel,
 } from '../../core/ipc.js';
 import { sessionRebuildActive } from '../../core/session-gate.js';
-import { effectiveBgBrightness, playbackOffsets } from '../../core/store.js';
+import { exportRequest } from './request.js';
 import { play as playSound } from '../../core/sfx.js';
 
 let ctx = null;
@@ -27,11 +27,16 @@ let startBtn = null;
 let settingsErrorEl = null;
 let resolutionSel = null;
 let dialogAspect;
+let presets;
 let fpsSel = null;
 let bitrateSel = null;
 let bitrateInput = null;
 let hasCustomBitrate = false;
+let advanced = null;
 let fullPowerSwitch = null;
+let textureSel = null;
+let qualitySel = null;
+let resetAdvancedBtn = null;
 let dialogOpen = false; // the settings dialog (modal)
 // The cards, oldest first. phase: 'waiting' | 'running' | 'done' | 'failed';
 // text(): the detail line in the current language; renderStart = {at, done}:
@@ -262,7 +267,7 @@ function selectValue(select, value, fallback) {
 }
 
 function currentBitrates() {
-  return BITRATES[bitrateHeight(dialogAspect, Number(resolutionSel.value))][fpsSel.value];
+  return BITRATES[bitrateHeight(dialogAspect, Number(resolutionSel.value), presets)][fpsSel.value];
 }
 
 function validBitrate(mbps) {
@@ -288,10 +293,35 @@ function refreshBitrates(preset = bitrateSel.value) {
   syncBitrateInput();
 }
 
+function syncAdvanced() {
+  const previewMode = ctx.store.get().textureMode ?? 'hd';
+  const override = textureSel.value !== 'follow';
+  textureSel.options[0].textContent = t('export.textureFollow', { mode: previewMode === 'hd' ? 'HD' : 'SD' });
+  const sdFallback = previewMode === 'sd-strict' && textureSel.value === 'sd';
+  $('export-texture-warning').textContent = override && textureSel.value !== previewMode
+    ? t(sdFallback ? 'export.textureFallbackWarning' : 'export.textureWarning') : '';
+
+  const lowResolution = Number(resolutionSel.value) < 1080;
+  $('export-quality-field').hidden = !lowResolution;
+  if (!lowResolution) qualitySel.value = 'native';
+  qualitySel.options[1].textContent = t('export.supersample', { width: frameWidth(dialogAspect, 1080) });
+  const count = Number(fullPowerSwitch.checked) + Number(override) + Number(qualitySel.value === 'supersample');
+  $('export-advanced-count').textContent = count ? t('export.advancedCount', { count }) : '';
+  resetAdvancedBtn.disabled = !count;
+}
+
+// Texture overrides and supersampling last for one export only.
+function resetAdvanced(fullPower = false) {
+  fullPowerSwitch.checked = fullPower;
+  textureSel.value = 'follow';
+  qualitySel.value = 'native';
+  syncAdvanced();
+}
+
 function fillSettings(config) {
   dialogAspect = ctx.store.get().aspectRatio;
-  const { heights, initial, key } = ASPECTS[dialogAspect];
-  resolutionSel.replaceChildren(...heights.map(h => new Option(`${frameWidth(dialogAspect, h)} × ${h}`, h)));
+  const { initial, key } = ASPECTS[dialogAspect];
+  resolutionSel.replaceChildren(...presets[dialogAspect].map(h => new Option(`${frameWidth(dialogAspect, h)} × ${h}`, h)));
   selectValue(resolutionSel, config[key], initial);
   selectValue(fpsSel, config.export_fps, DEFAULT_SETTINGS.fps);
   // Older configs only stored Mbps. Keep that value available under Custom.
@@ -300,7 +330,8 @@ function fillSettings(config) {
   hasCustomBitrate = (!preset || preset === 'custom') && validBitrate(mbps);
   if (hasCustomBitrate) bitrateInput.value = String(mbps);
   refreshBitrates(!preset || (preset === 'custom' && !hasCustomBitrate) ? DEFAULT_SETTINGS.preset : preset);
-  fullPowerSwitch.checked = config.export_full_power === true;
+  advanced.open = false;
+  resetAdvanced(config.export_full_power === true);
 }
 
 // null = the custom bitrate is not a whole number in range.
@@ -310,7 +341,7 @@ function readSettings() {
   if (!validBitrate(bitrateMbps)) return null;
   return {
     height: Number(resolutionSel.value), fps: Number(fpsSel.value), bitrateMbps, preset: bitrateSel.value,
-    fullPower: fullPowerSwitch.checked,
+    fullPower: fullPowerSwitch.checked, textureMode: textureSel.value, supersample: qualitySel.value === 'supersample',
   };
 }
 
@@ -378,7 +409,20 @@ async function openSettings() {
   ctx.skins?.applyDraft?.();
   ctx.drawer?.close?.();
   await ctx.skins?.settled?.();
+  // Bundled with the page and compiled into native video validation.
+  // Use fetch so WebView2 versions without JSON module imports still work.
+  if (!presets) {
+    try {
+      const response = await fetch(new URL('../../../video-presets.json', import.meta.url));
+      presets = await response.json();
+    } catch (e) {
+      ctx.store.setStatus(errorMessage(e));
+      return;
+    }
+  }
   await ctx.aspectSettled?.();
+  // Game detection may have triggered a second rebuild for the texture mode.
+  await ctx.skins?.settled?.();
   const now = ctx.store.get();
   if (now.exporting || !exportable(now)) return;
   if (now.osrPath !== osrPath || now.chartPath !== chartPath || sessionRebuildActive()) return;
@@ -393,6 +437,7 @@ async function openSettings() {
   fillSettings(config);
   dialogOpen = true;
   overlay.showModal();
+  overlay.querySelector('.export-options').scrollTop = 0;
   playSound('UI/dialog-pop-in');
   startBtn.focus();
 }
@@ -413,7 +458,8 @@ async function startExport() {
     export_bitrate_mbps: settings.bitrateMbps,
     export_full_power: settings.fullPower,
   }).catch(() => { /* defaults next time */ });
-  const s = ctx.store.get();
+  const s = { ...ctx.store.get() };
+  const skinNames = ctx.skins.currentStack();
   let path;
   startBtn.disabled = true;
   try {
@@ -428,39 +474,10 @@ async function startExport() {
   if (!/\.mp4$/i.test(path)) path += '.mp4';
   const job = addCard(path);
   closeDialog(); // the window is free from here on; the card shows progress
-  const auto = s.sessionKind === 'auto';
   try {
     unwrap(await invoke('export_start', {
       jobId: job.id,
-      osrPath: auto ? null : s.osrPath,
-      chartPath: auto ? s.chartPath : s.replayChartPath,
-      autoRate: s.rate,
-      autoDate: auto ? s.dateText : null,
-      skinNames: ctx.skins.currentStack(),
-      outPath: path,
-      renderMode: s.renderMode,
-      lazerStack: s.lazerSkinStack,
-      scoreMode: s.scoreMode,
-      scoreMeter: s.scoreMeter,
-      scoreMeterSize: s.scoreMeterSize,
-      progressBar: s.progressBar,
-      scoreboard: s.scoreboard,
-      introActions: s.introActions,
-      lazerIntroActions: s.lazerIntroActions,
-      lazerClockStart: s.lazerClockStart,
-      bgBrightness: effectiveBgBrightness(s),
-      stageFollowSkin: s.stageFollowSkin,
-      stagePanX: s.stagePanX,
-      laneColours: s.laneColours,
-      ...playbackOffsets(s),
-      scrollSetting: s.scrollOverride,
-      skipMode: s.skipMode,
-      skipAtMs: s.skipAtSec * 1000,
-      videoWidth: frameWidth(dialogAspect, settings.height),
-      videoHeight: settings.height,
-      fps: settings.fps,
-      bitrateMbps: settings.bitrateMbps,
-      fullPower: settings.fullPower,
+      request: exportRequest(s, skinNames, path, dialogAspect, settings),
       onEvent: channel((msg) => onEvent(job, msg)),
     }));
   } catch (e) {
@@ -507,12 +524,21 @@ export default {
     fpsSel = $('export-fps');
     bitrateSel = $('export-bitrate');
     bitrateInput = $('export-bitrate-custom');
+    advanced = $('export-advanced');
     fullPowerSwitch = $('export-full-power');
+    textureSel = $('export-texture-mode');
+    qualitySel = $('export-quality');
+    resetAdvancedBtn = $('export-reset-advanced');
     exportBtn.addEventListener('click', () => {
       exportBtn.blur();
       void openSettings();
     });
-    resolutionSel.addEventListener('change', () => refreshBitrates());
+    resolutionSel.addEventListener('change', () => {
+      refreshBitrates();
+      syncAdvanced();
+    });
+    advanced.addEventListener('change', syncAdvanced);
+    resetAdvancedBtn.addEventListener('click', () => resetAdvanced());
     fpsSel.addEventListener('change', () => refreshBitrates());
     bitrateSel.addEventListener('change', () => {
       syncBitrateInput();
@@ -524,18 +550,22 @@ export default {
     });
     startBtn.addEventListener('click', () => void startExport());
     dialogCancelBtn.addEventListener('click', closeDialog);
-    // keys.js is gated by store.exporting; Esc closes the modal natively,
-    // so sync our state on `close` (closeDialog itself is idempotent).
+    // Esc closes the modal natively. Ignore a delayed close event from
+    // the previous export if the user has already opened a new dialog.
     overlay.addEventListener('close', () => {
-      if (dialogOpen) closeDialog();
+      if (dialogOpen && !overlay.open) closeDialog();
     });
     // features/recent: new-replay toasts stay informational while a job runs.
     ctx.exporter = { isRunning: () => jobs.some((job) => job.phase === 'waiting' || job.phase === 'running') };
   },
   onState(s) {
-    const key = `${s.open}|${s.sessionKind}|${!!s.osrPath}|${!!s.chartPath}|${s.locale}`;
+    const key = `${s.open}|${s.sessionKind}|${!!s.osrPath}|${!!s.chartPath}|${s.locale}|${s.textureMode}`;
     if (key === lastKey) return;
     lastKey = key;
     refreshLabels();
+    if (dialogOpen) {
+      refreshBitrates();
+      syncAdvanced();
+    }
   },
 };

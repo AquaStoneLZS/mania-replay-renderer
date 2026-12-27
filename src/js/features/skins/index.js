@@ -32,6 +32,7 @@
 import { el, $ } from '../../core/dom.js';
 import { unwrap, invoke, errorMessage, saveConfig } from '../../core/ipc.js';
 import store from '../../core/store.js';
+import { requestedTextureMode } from '../../core/aspect.js';
 import {
   beginSessionRebuild,
   endSessionRebuild,
@@ -45,7 +46,8 @@ import {
   kickDeferredLoad,
   setBufferBackground,
   applyLazerScene,
-  cachedContentKeys,
+  createAutoPreview,
+  loadPreviewData,
   lazerSceneReady,
 } from '../../core/loop.js';
 
@@ -72,7 +74,7 @@ let lastAppliedStack = null;
 let lastLocale = null;
 let dragFrom = -1;       // stack index being dragged
 let rebuilding = false;
-let rebuildAgain = false;
+let queuedRebuild = null;
 
 let mode = 'stable';     // store.renderMode last rendered
 let noteEl = null;       // #skin-mode-note
@@ -395,23 +397,34 @@ function setStack(next) {
 // `settled()` resolves when the current pass (and any queued one) is done.
 let rebuildDone = Promise.resolve();
 
-function requestRebuild() {
-  if (rebuilding) {
-    rebuildAgain = true;
-    return rebuildDone;
-  }
+function requestRebuild(reason = 'skin') {
+  // A pending skin edit must still run even if the current session
+  // already picked up the new height or texture mode during loading.
+  if (queuedRebuild !== 'skin') queuedRebuild = reason;
+  if (rebuilding) return rebuildDone;
   rebuilding = true;
   rebuildDone = (async () => {
     try {
       do {
-        rebuildAgain = false;
-        await changeSkin();
-      } while (rebuildAgain);
+        const next = queuedRebuild;
+        queuedRebuild = null;
+        await changeSkin(next);
+      } while (queuedRebuild);
     } finally {
       rebuilding = false;
     }
   })();
   return rebuildDone;
+}
+
+// The loaded session remains authoritative until its replacement is ready.
+function preferencesChanged(s) {
+  return s.textureMode !== requestedTextureMode(s) || s.activePreviewHeight !== s.previewHeight;
+}
+
+function refreshPreferences() {
+  const s = ctx.store.get();
+  if (s.open && preferencesChanged(s)) void requestRebuild('preferences');
 }
 
 function settled() {
@@ -435,13 +448,14 @@ async function refreshSkins() {
 // rebuilds and judgement re-advances to the playhead on the next frame.
 // Deliberately NO meta re-apply — chips/duration stay, the results overlay
 // stays, and playback is not stopped.
-async function changeSkin() {
-  // A failed preference write must not cancel the in-memory change or
-  // reject the shared promise awaited by subsequent opens and exports.
-  try {
-    await saveConfig({ skin_stack: currentStack() });
-  } catch (e) {
-    ctx.store.setStatus(errorMessage(e));
+async function changeSkin(reason) {
+  if (reason === 'skin') {
+    // Keep the in-memory change if persistence fails.
+    try {
+      await saveConfig({ skin_stack: currentStack() });
+    } catch (e) {
+      ctx.store.setStatus(errorMessage(e));
+    }
   }
   // A session opening (e.g. a replay dropped meanwhile) holds the gate:
   // wait for it instead of dropping the applied stack, then rebuild that
@@ -449,26 +463,21 @@ async function changeSkin() {
   while (sessionRebuildActive()) await waitSessionIdle();
   const skinStack = currentStack();
   const s = ctx.store.get();
-  if (!s.open) return;
-  // chartPath 委托分支不持闸——openAutoSession 自己走 session-gate，
-  // 这里先持闸再委托会把两条链嵌套成死锁。
-  if (s.chartPath) {
-    await ctx.sessions.openAutoSession(s.chartPath, true);
-    return;
-  }
-  if (!s.osrPath) return;
+  if (!s.open || (reason === 'preferences' && !preferencesChanged(s))) return;
+  if (!s.chartPath && !s.osrPath) return;
   if (!beginSessionRebuild()) return;
   try {
     startLoading('load.skin');
     stepLoading(0.1, 'load.stage.read');
-    const data = unwrap(await invoke('preview_load_bytes', {
-      osrPath: s.osrPath, skinNames: skinStack, cached: cachedContentKeys(),
-    }));
+    const source = s.chartPath ? { chartPath: s.chartPath, rate: s.rate } : { osrPath: s.osrPath };
+    const { data, textureMode } = await loadPreviewData(ctx, source, skinStack);
     stepLoading(0.6, 'load.stage.session');
-    const next = createReplayPreview(data, s.introActions);
+    const next = source.chartPath
+      ? createAutoPreview(data, source.rate, s.introActions)
+      : createReplayPreview(data, s.introActions);
     const wasGpu = s.pipeline === 'gpu';
     setSession(next, s.scrollOverride);
-    ctx.store.set({ pipeline: 'cpu' });
+    ctx.store.set({ pipeline: 'cpu', textureMode, activePreviewHeight: s.previewHeight });
     const meta = next.meta();
     ctx.flow.exitResults(); // 新会话=退出结算场景（与拖入路径同语义）
     ctx.store.set({ skipPlan: JSON.parse(meta.skip_plan || 'null') });
@@ -552,7 +561,7 @@ export default {
       e.currentTarget.blur();
     });
     ctx.skins = {
-      initShell, refreshSkins, currentStack, reload: requestRebuild, useLazerSkin, applyDraft, settled,
+      initShell, refreshSkins, currentStack, refreshPreferences, reload: requestRebuild, useLazerSkin, applyDraft, settled,
     };
     renderAll();
 

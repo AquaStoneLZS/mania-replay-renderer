@@ -1,6 +1,6 @@
 // Player dock: play/pause, ±5s, volume slider + mute, loop toggle.
-// The scrub handlers live in features/timeline; the engine (transport,
-// GainNode, loop-on-end) lives in core/loop.
+// Scrub handlers live in features/timeline, transport and looping in
+// core/loop.js, and gain control in core/preview-audio.js.
 //
 // Volume persistence goes to localStorage — the backend Config struct
 // (src-tauri/src/shell/config_store.rs) has no volume field, and values

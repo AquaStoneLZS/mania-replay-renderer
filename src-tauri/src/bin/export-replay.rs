@@ -10,13 +10,15 @@ use std::{
 use osr_reply_loader::{
     export::{
         Progress, Source, VideoSettings,
-        job::{self, ExportJob, StageLayout},
+        job::{self, ExportJob, PlaybackSettings},
     },
     gpu::score_meter::Mode,
     hub::ProgressBar,
     intro::SkipMode,
+    session::settings::{HudSettings, RenderSettings, StageLayout},
     session::RenderMode,
     shell::osu_path,
+    skin::TextureMode,
 };
 
 const USAGE: &str = "usage: export-replay <replay.osr|map.osu> <skin_dirs> <out.mp4> \
@@ -25,8 +27,8 @@ const USAGE: &str = "usage: export-replay <replay.osr|map.osu> <skin_dirs> <out.
     [--score-meter error|colour|off] [--score-meter-size <0.5..5>] \
     [--progress-bar pie|topright|bottomright|bottom] [--no-scoreboard] \
     [--intro-actions <json file>] [--skip follow|off|<seconds after play starts>] \
-    [--stage skin|center] [--stage-pan <osu_units>] \
-    [--resolution 2160p|1440p|1080p|720p|WIDTHxHEIGHT] [--fps <1..240>] [--bitrate <Mbps 1..200>] [--full-power] \
+    [--stage skin|center] [--stage-pan <osu_units>] [--texture-mode hd|sd|sd-strict] \
+    [--resolution 2160p|1440p|1080p|720p|WIDTHxHEIGHT] [--fps <1..240>] [--bitrate <Mbps 1..200>] [--full-power] [--supersample] \
     [--font <family>] [--font-dir <imported fonts folder>]";
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
@@ -58,6 +60,7 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
     let mut rate = None;
     let mut ffmpeg = None;
     let mut render_mode = RenderMode::Stable;
+    let mut texture_mode = TextureMode::default();
     let mut score_mode = "v1".to_string();
     let mut score_meter = Mode::Error;
     let mut score_meter_size = 1.0;
@@ -72,6 +75,7 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
     let mut font = osr_reply_loader::fonts::Choice::default();
     let defaults = VideoSettings::default();
     let mut full_power = false;
+    let mut supersample = false;
     let (mut size, mut fps, mut bitrate) = (defaults.size(), defaults.fps, defaults.bitrate_mbps);
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -88,6 +92,10 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
             Some("--render-mode") => {
                 render_mode = RenderMode::parse(args.next().and_then(|a| a.into_string().ok())
                     .as_deref().ok_or("--render-mode needs stable|lazer")?)?;
+            }
+            Some("--texture-mode") => {
+                texture_mode = args.next().and_then(|a| a.into_string().ok())
+                    .ok_or("--texture-mode needs hd|sd|sd-strict")?.parse()?;
             }
             Some("--score-mode") => {
                 score_mode = args.next().and_then(|a| a.into_string().ok())
@@ -119,6 +127,7 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
             }
             Some("--keep-music-edges") => include_music_edges = true,
             Some("--full-power") => full_power = true,
+            Some("--supersample") => supersample = true,
             Some("--skip") => {
                 let value = args.next().and_then(|a| a.into_string().ok())
                     .ok_or("--skip needs follow|off|<seconds>")?;
@@ -166,10 +175,13 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
         }
     }
     // A pan without --stage implies the centred layout, as in render-frame.
-    let stage = stage_centered.or((stage_pan_x != 0.0).then_some(true))
-        .map(|centered| StageLayout { follow_skin: !centered, pan_x: stage_pan_x });
+    let stage = StageLayout {
+        follow_skin: !stage_centered.unwrap_or(stage_pan_x != 0.0),
+        pan_x: stage_pan_x,
+    };
     let mut video = VideoSettings::from_size(size.0, size.1, fps, bitrate)?;
     video.full_power = full_power;
+    video.supersample = supersample;
     let source = if input.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("osu")) {
         if chart.is_some() {
             return Err("--chart goes with a replay".into());
@@ -186,31 +198,27 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
     let export = ExportJob {
         source,
         skin_dirs: skins,
+        texture_mode,
         output,
         osu_root: osu.or_else(|| osu_path::auto_detect().map(PathBuf::from)),
         ffmpeg,
-        render_mode,
+        render: RenderSettings {
+            render_mode,
+            score_mode,
+            stage,
+            hud: HudSettings { score_meter, score_meter_size, progress_bar, scoreboard },
+            skip,
+        },
+        playback: PlaybackSettings { bg_brightness, ..Default::default() },
         lazer_stack: None,
         lazer_store: None,
-        score_mode,
-        score_meter,
-        score_meter_size,
-        progress_bar,
-        scoreboard,
         intro_actions,
         lazer_intro_actions: None,
         lazer_clock_start: None,
         include_music_edges,
         video,
-        bg_brightness,
-        lane_colours: None,
-        stage,
-        global_offset_ms: 0,
-        local_offset_ms: 0,
-        scroll_setting: None,
         replace_existing: false,
         profile: Default::default(),
-        skip,
         font,
     };
     let mut frames = 0;

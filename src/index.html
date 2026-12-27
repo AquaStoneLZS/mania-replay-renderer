@@ -367,6 +367,10 @@
               </select>
             </div>
             <div class="setting-row">
+              <label for="preview-height" data-i18n="settings.previewHeight">预览分辨率</label>
+              <select id="preview-height" class="qs-select"></select>
+            </div>
+            <div class="setting-row">
               <label id="pipeline-label" for="pipeline-btn" data-i18n="settings.pipeline">渲染管线</label>
               <button id="pipeline-btn" type="button" class="qs-btn" aria-labelledby="pipeline-label pipeline-btn">CPU</button>
             </div>
@@ -401,6 +405,14 @@
 
           <section class="drawer-panel" data-panel="skins" id="settings-skins" aria-labelledby="heading-skins">
             <h3 class="lz-section-title" id="heading-skins" data-i18n="drawer.tab.skins">皮肤</h3>
+            <div class="setting-row">
+              <label for="texture-mode" data-i18n="settings.textureMode">皮肤贴图</label>
+              <select id="texture-mode" class="qs-select">
+                <option id="texture-follow" value="auto"></option>
+                <option value="hd" data-i18n="settings.textureHd">高清贴图（HD）</option>
+                <option value="sd" data-i18n="settings.textureSd">普通贴图（SD）</option>
+              </select>
+            </div>
             <div class="settings-block" id="lane-colours">
               <div class="setting-row">
                 <label for="lane-mode" data-i18n="lane.title">轨道颜色 (RGBA)</label>
@@ -579,14 +591,39 @@
               <input id="export-bitrate-custom" class="export-number" type="number" min="1" max="200" step="1" hidden>
             </span>
           </label>
-          <label class="export-field export-power auto-switch-row" for="export-full-power">
-            <span>
-              <span data-i18n="export.fullPower">全力模式</span>
-              <small id="export-power-hint" data-i18n="export.fullPowerHint">加速导出，可能增加功耗并产生轻微色差。</small>
-            </span>
-            <input id="export-full-power" type="checkbox" class="switch-input" aria-describedby="export-power-hint">
-            <span class="switch-ui" aria-hidden="true"></span>
-          </label>
+          <details id="export-advanced" class="export-advanced">
+            <summary>
+              <span data-i18n="export.advanced">高级选项</span>
+              <span id="export-advanced-count" aria-live="polite"></span>
+            </summary>
+            <div class="export-advanced-fields">
+              <label class="export-field export-power auto-switch-row" for="export-full-power">
+                <span>
+                  <span data-i18n="export.fullPower">全力模式</span>
+                  <small id="export-power-hint" data-i18n="export.fullPowerHint">加速导出，可能增加功耗并产生轻微色差。</small>
+                </span>
+                <input id="export-full-power" type="checkbox" class="switch-input" aria-describedby="export-power-hint">
+                <span class="switch-ui" aria-hidden="true"></span>
+              </label>
+              <div class="export-field">
+                <label class="export-field-label" for="export-texture-mode" data-i18n="export.textureMode">皮肤贴图 · 仅本次</label>
+                <select id="export-texture-mode" class="qs-select" aria-describedby="export-texture-warning">
+                  <option value="follow"></option>
+                  <option value="hd" data-i18n="settings.textureHd">高清贴图（HD）</option>
+                  <option value="sd" data-i18n="settings.textureSd">普通贴图（SD）</option>
+                </select>
+                <small id="export-texture-warning" role="status"></small>
+              </div>
+              <label id="export-quality-field" class="export-field" hidden>
+                <span class="export-field-label" data-i18n="export.quality">渲染质量 · 仅本次</span>
+                <select id="export-quality" class="qs-select">
+                  <option value="native" data-i18n="export.native">原生分辨率（推荐）</option>
+                  <option value="supersample"></option>
+                </select>
+              </label>
+              <button id="export-reset-advanced" class="link-btn" type="button" data-i18n="export.resetAdvanced">恢复高级选项默认值</button>
+            </div>
+          </details>
         </div>
         <div id="export-settings-error" class="export-error" role="alert"></div>
         <div class="export-actions">

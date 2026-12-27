@@ -141,8 +141,9 @@ impl WasmPreview {
         bytes: Box<[JsValue]>,
         deferred_names: Box<[JsValue]>,
         date_text: &str,
+        preview_height: Option<u32>,
     ) -> Result<WasmPreview, JsValue> {
-        let session = build_session(|| {
+        let session = build_session(preview_height, || {
             let images = image_map(&names, &bytes, &deferred_names)?;
             RenderSession::from_replay(osr_bytes, chart_text, images, date_text).map_err(|e| JsValue::from_str(&e))
         })?;
@@ -157,8 +158,9 @@ impl WasmPreview {
         deferred_names: Box<[JsValue]>,
         rate: f32,
         date_text: &str,
+        preview_height: Option<u32>,
     ) -> Result<WasmPreview, JsValue> {
-        let session = build_session(|| {
+        let session = build_session(preview_height, || {
             let images = image_map(&names, &bytes, &deferred_names)?;
             RenderSession::from_auto(chart_text, images, rate, date_text).map_err(|e| JsValue::from_str(&e))
         })?;
@@ -191,6 +193,18 @@ impl WasmPreview {
     #[wasm_bindgen(js_name = hasLazerSelect)]
     pub fn has_lazer_select(&self) -> bool {
         self.session.has_lazer_select()
+    }
+
+    #[wasm_bindgen(js_name = applySettings)]
+    pub fn apply_settings(&mut self, json: &str) -> Result<(), JsValue> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PreviewSettings {
+            aspect_ratio: crate::render::AspectRatio,
+            render: crate::session::settings::RenderSettings,
+        }
+        let settings: PreviewSettings = serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        settings.render.apply_to(&mut self.session, settings.aspect_ratio).map_err(|e| JsValue::from_str(&e))
     }
 
     #[wasm_bindgen(js_name = setScoreMeter)]
@@ -397,9 +411,13 @@ impl WasmPreview {
 
     /// Hand this session's GPU renderer (device, surface, pipelines) to the
     /// session replacing it, so a new session skips the GPU bring-up; the
-    /// renderer drops this session's textures. False when it has none.
+    /// renderer drops this session's textures. Sampling scale is compiled
+    /// into the sprite shader, so a different height needs a fresh pipeline.
     #[wasm_bindgen(js_name = gpuTransferTo)]
     pub fn gpu_transfer_to(&mut self, next: &mut WasmPreview) -> bool {
+        if self.session.render_scale() != next.session.render_scale() {
+            return false;
+        }
         let Some(mut renderer) = self.gpu_renderer.take() else { return false };
         renderer.reset_textures();
         next.gpu_renderer = Some(renderer);
@@ -413,7 +431,7 @@ impl WasmPreview {
 
     #[wasm_bindgen(js_name = gpuAttach)]
     pub fn gpu_attach(&mut self, device: GpuDeviceHandle) -> Result<JsValue, JsValue> {
-        let renderer = crate::gpu::pipeline::SurfaceRenderer::new(device.inner)
+        let renderer = crate::gpu::pipeline::SurfaceRenderer::new(device.inner, self.session.render_scale())
             .map_err(|e| JsValue::from_str(&e))?;
         let backend = renderer.backend_name().to_string();
         self.gpu_renderer = Some(renderer);
@@ -546,8 +564,16 @@ pub fn music_start_ms(global: i16, local: i16, rate: f64) -> f64 {
 
 /// Builds a session as one cache generation (`content_cache`): committed
 /// when the build succeeds, rolled back when it fails.
-fn build_session(build: impl FnOnce() -> Result<RenderSession, JsValue>) -> Result<RenderSession, JsValue> {
+fn build_session(
+    preview_height: Option<u32>,
+    build: impl FnOnce() -> Result<RenderSession, JsValue>,
+) -> Result<RenderSession, JsValue> {
     use crate::content_cache::preview;
+    let height = preview_height.unwrap_or(1080);
+    if !matches!(height, 540 | 720 | 1080 | 1440 | 2160) {
+        return Err(JsValue::from_str("unsupported preview height"));
+    }
+    let _scale = crate::gpu::RenderScaleGuard::set(height as f32 / 1080.0);
     preview::begin_session();
     let built = build();
     if built.is_ok() {

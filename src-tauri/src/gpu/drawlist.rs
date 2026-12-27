@@ -30,7 +30,7 @@ use super::{
     GPU_TIER_WHITE_RECEP,
 };
 use crate::judge::{NoteCell, NoteData};
-use crate::render::{FrameParams, PLAYFIELD_H, PLAYFIELD_W};
+use crate::render::{FrameParams, PLAYFIELD_H, StageGeometry};
 use crate::skin::{ElementKind, ManiaLayout};
 
 /// Blend mode of one sprite. Blending is fixed-function (per-pipeline), so
@@ -180,34 +180,10 @@ pub fn build_frame_draw_list(
     out.clear();
     let layout: &ManiaLayout = &skin.layout;
 
-    // --- column x positions (px) ----------------------------------------
-    // (draw()'s background-walk expressions; the static layer itself is a
-    // CPU-rastered texture — the GPU blits it instead of re-filling.)
-    let scale = p.canvas_h as f32 / PLAYFIELD_H;
-    let origin_x = (p.canvas_w as f32 - PLAYFIELD_W * scale) / 2.0;
-    let widths = layout.widths();
-    let spacings = layout.spacings();
-    let total_w: f32 = widths.iter().sum::<f32>()
-        + spacings.iter().sum::<f32>();
-    let stage_x = crate::render::stage_origin_x(
-        p.stage_centered,
-        p.stage_pan_x,
-        p.canvas_w,
-        p.canvas_h,
-        total_w,
-        layout.column_start as f32,
-    );
-    let mut col_x_px = Vec::with_capacity(layout.keys);
-    {
-        let mut x_units = stage_x;
-        for (i, w) in widths.iter().enumerate() {
-            col_x_px.push(origin_x + x_units * scale);
-            x_units += *w as f32;
-            if i < spacings.len() {
-                x_units += spacings[i] as f32;
-            }
-        }
-    }
+    let geometry = StageGeometry::new(layout, p, p.canvas_w, p.canvas_h);
+    let col_x_px = geometry.column_positions();
+    let scale = geometry.scale;
+    let widths = &geometry.widths;
 
     // --- static stage layer ---------------------------------------------
     // draw() memcpys/blits the cached opaque layer first; the GPU draws it
@@ -315,20 +291,20 @@ pub fn build_frame_draw_list(
     }
 
     if tier == GPU_TIER_FULL {
-        let centre_x = origin_x + (stage_x + total_w / 2.0) * scale;
-        push_warning_arrows(out, skin, notes, p, centre_x, scale, &widths);
+        let centre_x = geometry.pixel_x(geometry.total_w / 2.0);
+        push_warning_arrows(out, skin, notes, p, centre_x, scale, widths);
     }
 
     // --- receptors (KeysUnderNotes: 1 → under the notes) ------------------
     if layout.keys_under_notes {
-        push_receptors(out, skin, layout, &col_x_px, scale, p);
+        push_receptors(out, skin, layout, &col_x_px, widths, scale, p);
     }
 
     // --- notes -----------------------------------------------------------
     // osu 官方 wiki: Skinning/skin.ini, WidthForNoteHeightScale.
     // lazer 源码: osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyNotePiece.cs
     // (Update). Only the vertical scale is shared across columns.
-    let height_width = layout.note_height_width(&widths) * scale;
+    let height_width = layout.note_height_width(widths) * scale;
     let speed = p.scroll_px_per_ms;
     let first_visible =
         notes.first_visible_row(p.now_ms, speed, layout.hit_position as f32);
@@ -516,7 +492,7 @@ pub fn build_frame_draw_list(
 
     // --- receptors on top (default KeysUnderNotes: 0) ---------------------
     if !layout.keys_under_notes {
-        push_receptors(out, skin, layout, &col_x_px, scale, p);
+        push_receptors(out, skin, layout, &col_x_px, widths, scale, p);
     }
 
     // --- hit/hold lighting (lightingN / lightingL) ------------------------
@@ -602,7 +578,7 @@ pub fn build_frame_draw_list(
     // 仅 GPU 管线（hub 只铺 GPU）；hub: None（CPU/测试）→ 整体缺席。
     // 屏幕空间层，永远在轨道本体之上。
     if let Some(hub) = &p.hub {
-        super::hub_draw::draw_hub(out, skin, layout, &col_x_px, &widths, scale, p, hub, !held.is_empty());
+        super::hub_draw::draw_hub(out, skin, layout, &col_x_px, widths, scale, p, hub, !held.is_empty());
     }
     notes_on_canvas
 }
@@ -616,10 +592,10 @@ fn push_receptors(
     skin: &GpuSkin,
     layout: &ManiaLayout,
     col_x_px: &[f32],
+    widths: &[f32],
     scale: f32,
     p: &FrameParams,
 ) {
-    let widths = layout.widths();
     let bottom_screen = PLAYFIELD_H * scale;
     for k in 0..layout.keys {
         let col_w = widths[k] as f32 * scale;

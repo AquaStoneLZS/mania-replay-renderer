@@ -10,31 +10,32 @@ use crate::audio::{self, DecodedAudio, song::SongAudio};
 
 use super::{Progress, Source, Timeline, VideoSettings, encoder, soundtrack};
 
-/// Stage placement: the skin's ColumnStart, or centred plus a pan in osu
-/// units (the preview's 跟随皮肤 switch and pan slider).
-#[derive(Clone, Copy, Debug)]
-pub struct StageLayout {
-    pub follow_skin: bool,
-    pub pan_x: f32,
+/// Values resolved from the active preview after client and skin selection.
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackSettings {
+    pub bg_brightness: Option<f64>,
+    pub lane_colours: Option<crate::render::LaneColours>,
+    pub scroll_setting: Option<f64>,
+    pub global_offset_ms: i16,
+    pub local_offset_ms: i16,
 }
 
 pub struct ExportJob {
     pub source: Source,
     /// Skin stack top-down (empty = the built-in default skin only).
     pub skin_dirs: Vec<PathBuf>,
+    /// Resolved at queue time. A later client or preview change cannot switch the artwork.
+    pub texture_mode: crate::skin::TextureMode,
     pub output: PathBuf,
     pub osu_root: Option<PathBuf>,
     pub ffmpeg: Option<PathBuf>,
-    pub render_mode: crate::session::RenderMode,
+    pub render: crate::session::settings::RenderSettings,
+    pub playback: PlaybackSettings,
     /// The lazer-mode skin stack (`lazer:<guid>` / `import:<id>`; `None`
     /// = lazer's current skin) and the store imported skins live in.
     pub lazer_stack: Option<Vec<String>>,
     pub lazer_store: Option<PathBuf>,
-    pub score_mode: String,
-    pub score_meter: crate::gpu::score_meter::Mode,
-    pub score_meter_size: f32,
-    pub progress_bar: crate::hub::ProgressBar,
-    pub scoreboard: bool,
     pub intro_actions: Vec<crate::intro::Action>,
     /// The app's lazer edits use the lazer carousel's ordering.
     pub lazer_intro_actions: Option<Vec<crate::intro::Action>>,
@@ -42,19 +43,10 @@ pub struct ExportJob {
     pub lazer_clock_start: Option<u32>,
     pub include_music_edges: bool,
     pub video: VideoSettings,
-    pub bg_brightness: Option<f64>,
-    pub lane_colours: Option<crate::render::LaneColours>,
-    /// `None` keeps the session default (follow the skin).
-    pub stage: Option<StageLayout>,
-    pub global_offset_ms: i16,
-    pub local_offset_ms: i16,
-    pub scroll_setting: Option<f64>,
     /// Replace an existing output, but only once the new MP4 is complete.
     pub replace_existing: bool,
     /// Song-select user panel overrides (app settings; CLI uses none).
     pub profile: crate::songselect_data::Profile,
-    /// Intro skip: follow the replay, click at a time, or never.
-    pub skip: crate::intro::SkipMode,
     /// Scene text font (settings; CLI `--font`).
     pub font: crate::fonts::Choice,
 }
@@ -80,21 +72,22 @@ pub fn run(
     // Held for the whole run: the session and its textures are built for the
     // output resolution.
     let _scale = crate::gpu::RenderScaleGuard::set(job.video.render_scale());
-    let mut input = super::open(
-        &job.source, job.osu_root.as_deref(), &job.skin_dirs, &job.score_mode, &job.profile, &job.font,
+    let playback = &job.playback;
+    let mut input = super::load(
+        &job.source, job.osu_root.as_deref(), &job.skin_dirs, job.texture_mode, &job.profile, &job.font,
     )?;
-    input.session.set_aspect_ratio(job.video.aspect);
-    input.session.set_render_mode(job.render_mode);
+    job.render.apply_to(&mut input.session, job.video.aspect)?;
     // The lazer scene's gameplay sample files, kept past the scene's
     // own use of its files.
     let mut sound_files = HashMap::new();
-    if job.render_mode == crate::session::RenderMode::Lazer {
+    if job.render.render_mode == crate::session::RenderMode::Lazer {
         let (replay, auto_rate) = match &job.source {
             Source::Replay { osr, .. } => (Some(osr.as_path()), 1.0),
             Source::Auto { rate, .. } => (None, f64::from(*rate)),
         };
         let mut spec = crate::lazer::play::scene_spec_with_profile(
             &input.chart_path, job.lazer_stack.as_deref(), job.lazer_store.as_deref(), replay, auto_rate, &job.profile,
+            job.texture_mode,
         )?;
         if let (Some(clock), Some(chrome)) = (
             job.lazer_clock_start.filter(|&seconds| seconds < 86_400),
@@ -109,32 +102,25 @@ pub fn run(
         }
         input.session.set_lazer_scene(spec)?;
     }
-    if let Some(brightness) = job.bg_brightness {
+    if let Some(brightness) = playback.bg_brightness {
         input.session.set_bg_brightness(brightness);
     }
-    if let Some(colours) = &job.lane_colours {
+    if let Some(colours) = &playback.lane_colours {
         input.session.set_lane_colours(colours);
     }
-    input.session.set_score_meter(job.score_meter, job.score_meter_size);
-    input.session.set_progress_bar(job.progress_bar);
-    input.session.set_scoreboard(job.scoreboard);
     let actions = if input.session.has_lazer_select() {
         job.lazer_intro_actions.as_ref().unwrap_or(&job.intro_actions)
     } else {
         &job.intro_actions
     };
     input.session.set_intro_actions(actions.clone())?;
-    input.session.set_skip_mode(job.skip);
-    if let Some(stage) = job.stage {
-        input.session.set_stage_layout(stage.follow_skin, stage.pan_x);
-    }
-    if let Some(setting) = job.scroll_setting {
+    if let Some(setting) = playback.scroll_setting {
         input.session.set_scroll_setting(Some(setting))?;
     }
     let source = input.resources.audio_path.as_ref().ok_or("beatmap does not name a song")?;
     let song = read_audio(source)?;
     let song_ms = 1000.0 * song.frames as f64 / f64::from(song.sample_rate);
-    let music_start_ms = audio::music_start_ms(job.global_offset_ms, job.local_offset_ms, f64::from(input.session.rate()));
+    let music_start_ms = audio::music_start_ms(playback.global_offset_ms, playback.local_offset_ms, f64::from(input.session.rate()));
     let music_end_ms = song_ms + music_start_ms;
     input.session.set_song_ms(music_end_ms as f32);
     input.session.set_audition_ms(
@@ -176,7 +162,7 @@ pub fn run(
     // lazer's song select and results samples share the sound files.
     gameplay_audio.cues.extend(input.session.ui_audio());
     // The stable style's gameplay sounds (NC's beat) are skin samples.
-    let stable = job.render_mode == crate::session::RenderMode::Stable;
+    let stable = job.render.render_mode == crate::session::RenderMode::Stable;
     let sounds: Vec<Option<DecodedAudio>> = gameplay_audio.sounds.iter().map(|name| {
         if stable {
             let (_, path) = input.skins.find_file(&skin_sound(name).each_ref().map(String::as_str))?;

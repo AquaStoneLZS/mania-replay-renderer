@@ -989,7 +989,7 @@ pub struct SurfaceRenderer {
 
 #[cfg(target_arch = "wasm32")]
 impl SurfaceRenderer {
-    pub fn new(dev: GpuDevice) -> Result<Self, String> {
+    pub fn new(dev: GpuDevice, render_scale: f32) -> Result<Self, String> {
         let GpuDevice { device, queue, surface, format, alpha_mode, canvas_size,
             max_texture_size, anisotropy, backend } = dev;
         let config = wgpu::SurfaceConfiguration {
@@ -1004,7 +1004,7 @@ impl SurfaceRenderer {
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &config);
-        let gpu = GpuRenderer::new(device, queue, format, max_texture_size, anisotropy, 1.0)?;
+        let gpu = GpuRenderer::new(device, queue, format, max_texture_size, anisotropy, render_scale)?;
         Ok(Self { gpu, surface, config, backend, dumped_tier: None })
     }
 

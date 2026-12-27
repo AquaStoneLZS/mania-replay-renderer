@@ -50,6 +50,7 @@ pub struct SkinSource {
     files: HashMap<String, PathBuf>,
     /// The fallback store: the resources and the folder inside them.
     resources: Option<(Arc<ResourceDll>, &'static str)>,
+    pub(crate) prefer_sd_textures: bool,
     pub config: SkinConfig,
 }
 
@@ -104,6 +105,7 @@ impl SkinSource {
             kind: SourceKind::Skin(kind),
             files: files.into_iter().map(|(name, path)| (standardise(&name), path)).collect(),
             resources: resources.zip(kind.resource_folder()),
+            prefer_sd_textures: false,
             config: SkinConfig::without_file(),
         };
         let ini = source.read_name("skin.ini");
@@ -121,6 +123,7 @@ impl SkinSource {
             kind: SourceKind::Beatmap,
             files: files.into_iter().map(|(name, path)| (standardise(&name), path)).collect(),
             resources: None,
+            prefer_sd_textures: false,
             config: SkinConfig::template(),
         };
         if let Some(bytes) = source.read_name(chart_name) {
@@ -206,6 +209,11 @@ impl SkinSource {
         };
         if self.kind != SourceKind::Beatmap {
             let name = name.replace("@2x", "");
+            if self.prefer_sd_textures {
+                if let Some(file @ Stored::Own(_)) = self.texture_file(&name) {
+                    return Some(Texture { file, scale: 1.0 });
+                }
+            }
             let (stem, ext) = split_extension(&name);
             if let Some(file) = self.texture_file(&format!("{stem}@2x{ext}")) {
                 return Some(Texture { file, scale: 2.0 });
@@ -285,6 +293,21 @@ mod tests {
             .flatten()
             .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
             .collect()
+    }
+
+    #[test]
+    fn manual_sd_selects_the_local_legacy_sprite_and_keeps_hd_only_frames() {
+        let files = ["note-0@2x.png", "NOTE-0.PNG", "note-1@2x.png", "KEY.JPG", "key@2x.jpg"]
+            .map(|name| (name.to_string(), PathBuf::from(name))).to_vec();
+        let mut skin = SkinSource::skin(SkinKind::Legacy, files, None);
+        assert_eq!(skin.frames("note", true)[0].scale, 2.0);
+        skin.prefer_sd_textures = true;
+        let frames = skin.frames("note", true);
+        assert_eq!(frames, vec![
+            Texture { file: Stored::Own("NOTE-0.PNG".into()), scale: 1.0 },
+            Texture { file: Stored::Own("note-1@2x.png".into()), scale: 2.0 },
+        ]);
+        assert_eq!(skin.texture("key@2x.jpg").unwrap().scale, 1.0);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 // A single settings scroller with anchored navigation (docs/dev/frontend.md §7).
 // The replay panel shares these bindings. Closing the drawer commits skin drafts.
+import { frameWidth, PREVIEW_HEIGHTS, requestedTextureMode } from '../../core/aspect.js';
 import { $ } from '../../core/dom.js';
 import { errorMessage, saveConfig } from '../../core/ipc.js';
 import { applyBgBrightness, applyProgressBar, applyScoreboard, applyScoreMeter, applySkip, applyStageLayout, STAGE_PAN_LIMIT } from '../../core/loop.js';
@@ -25,6 +26,8 @@ let scoreboardSwitch;
 let aspectSelect;
 let lastAspectChoice;
 let lastDetectedAspect;
+let previewHeightSelect, textureSelect;
+let lastCanvasAspect, lastTextureMode, lastTextureChoice;
 
 // Lane position
 let stageFollowSwitch = null;
@@ -388,6 +391,21 @@ export default {
       void saveConfig({ aspect_ratio: aspectChoice }).catch(e => ctx.store.setStatus(errorMessage(e)));
       aspectSelect.blur();
     });
+    previewHeightSelect = $('preview-height');
+    previewHeightSelect.addEventListener('change', () => {
+      const previewHeight = Number(previewHeightSelect.value);
+      ctx.store.set({ previewHeight });
+      ctx.skins.refreshPreferences();
+      void saveConfig({ preview_height: previewHeight }).catch(e => ctx.store.setStatus(errorMessage(e)));
+      previewHeightSelect.blur();
+    });
+    textureSelect = $('texture-mode');
+    textureSelect.addEventListener('change', () => {
+      const textureChoice = textureSelect.value;
+      ctx.store.set({ textureChoice });
+      void saveConfig({ texture_mode: textureChoice }).catch(e => ctx.store.setStatus(errorMessage(e)));
+      textureSelect.blur();
+    });
     stageFollowSwitch = $('stage-follow-switch');
     stagePanBlock = $('stage-pan-block');
     stagePanSlider = $('stage-pan-slider');
@@ -559,6 +577,22 @@ export default {
       const key = s.aspectChoice !== 'auto' ? 'settings.followAspect'
         : s.detectedAspect ? 'settings.gameAspect' : 'settings.fallbackAspect';
       $('aspect-follow').textContent = window.I18N.t(key, { ratio: s.detectedAspect });
+    }
+
+    if (lastCanvasAspect !== s.aspectRatio) {
+      lastCanvasAspect = s.aspectRatio;
+      previewHeightSelect.replaceChildren(...PREVIEW_HEIGHTS.map(height =>
+        new Option(`${frameWidth(s.aspectRatio, height)} × ${height}`, height)));
+    }
+    if (previewHeightSelect.value !== String(s.previewHeight)) previewHeightSelect.value = String(s.previewHeight);
+    const activeMode = s.open ? s.textureMode : requestedTextureMode(s);
+    if (lastTextureMode !== activeMode || lastTextureChoice !== s.textureChoice || s.locale !== lastLocale) {
+      lastTextureMode = activeMode;
+      lastTextureChoice = s.textureChoice;
+      textureSelect.value = s.textureChoice;
+      $('texture-follow').textContent = s.textureChoice === 'auto'
+        ? window.I18N.t('settings.textureFollow', { mode: activeMode === 'hd' ? 'HD' : 'SD' })
+        : window.I18N.t('settings.followAspect');
     }
 
     // 轨道位置：开关/滑块读数；关闭开关（手动模式）才显示滑块

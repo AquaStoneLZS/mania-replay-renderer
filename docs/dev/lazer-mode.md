@@ -28,6 +28,7 @@
 
 ## 3. 皮肤链
 
+- **贴图模式**。跟随游戏和手动 HD 都沿用 lazer 自身的取图规则，Legacy 皮肤优先 `@2x`，谱面皮肤只按原名称查找。依据为基准版本的 lazer 源码 `osu.Game/Skinning/LegacySkin.cs` 与 `osu.Game/Skinning/LegacyBeatmapSkin.cs`。应用提供的手动 SD 选项只让外置 Legacy 皮肤优先使用本层普通图，缺失时仍可使用 `@2x`。内置资源和谱面皮肤维持原规则。预览与导出的分辨率均不参与选图。
 - **皮肤栈**（[frontend.md](frontend.md) §8）是在 lazer 的皮肤源链上插入多层用户皮肤，每层按 lazer 规则解析。栈底垫 lazer 自身的回退——有 legacy 层时先 Classic，最后 Triangles——不用应用内置的默认皮肤。
 - **游玩元素有三套渲染族**：Legacy（按 skin.ini 查找链）、Argon、默认的 Triangles。贴图与动画按 lazer 的 `GetTexture` / `GetAnimation` 规则从查找链取；判定动画只在提供它的那一层里找。
 - [内置皮肤测试](../../src-tauri/tests/lazer_skin_chain.rs)按本机资源清单核对 Retro 的 Great 判定。Retro 自带 `mania-hit300.png` 时取本层 1 倍图，缺少时回退到 Classic 的 `mania-hit300@2x.png`。检查提供层、文件名和缩放倍数。依据为 lazer 源码 `osu.Game/Skinning/SkinManager.cs` 和 `osu.Game.Rulesets.Mania/Skinning/Legacy/ManiaLegacySkinTransformer.cs`。
@@ -110,7 +111,7 @@ lazer 模式的基准仍为 `2026.1117.0-lazer`。新版结算单独对照 `2026
 [布局选择](../../src-tauri/src/lazer/skin/chain.rs)跳过谱面皮肤，按全局皮肤栈顶层选取默认布局。游玩 HUD 的 `MainHUDComponents.json` 不影响这个选择。新版只绘制默认首屏及其入场动画，底栏按钮只作展示，不进入排名、更多统计或目录等扩展页。新版不为结算列表额外查询其他本地成绩。布局依据为上述新版的 **lazer 源码** `osu.Game/Skinning/{ArgonSkin,TrianglesSkin,LegacySkin,SkinnableContainer}.cs`。
 
 - **资源回退**。本机缺少评级图时用文字显示评级。Legacy 的装饰图缺失时省略。[血量曲线](../../src-tauri/src/lazer/select/results.rs)从 `.osr` 的血量记录按 2 的幂次间隔抽取，最多保留 101 个点。没有有效记录时不画曲线，保留皮肤提供的图框。依据为上述新版的 **lazer 源码** `osu.Game/Screens/RankingV2/Legacy/LegacyRankingHealthGraph.cs`。
-- **游玩界面淡出**。新旧结算页共用 250 毫秒的淡出动画。直接跳入结算时，若提前查询成绩使 HUD 事件记录不全，[会话](../../src-tauri/src/session.rs)会先补全 HUD 历史。淡出期间动画继续播放，判定停在结算起点。
+- **游玩界面淡出**。新旧结算页共用 250 毫秒的淡出动画。直接跳入结算时，若提前查询成绩使 HUD 事件记录不全，[会话](../../src-tauri/src/session/lazer.rs)会先补全 HUD 历史。淡出期间动画继续播放，判定停在结算起点。
 - **背景**沿用游玩结束时的暗化、休息提亮和本机模糊设置。只有旧版额外叠加模糊 10（`ResultsScreen.BACKGROUND_BLUR`）并把亮度降到一半。最后一次判定后隐藏空轨道的整列底色，让谱面背景透出。
 - **音效**按布局从本机加载，缺失的样本跳过。音乐保持原音量。以推送结算页为零点，Argon 和 Triangles 在 240 毫秒开始滚分，290 毫秒开始填环，2740 毫秒显示评级，3285 毫秒播放掌声。Legacy 在启动入场动画时播放掌声。依据为上述新版的 **lazer 源码** `osu.Game/Skinning/IAnimatableSkinnable.cs`、`osu.Game/Screens/RankingV2/Argon/{ArgonTotalScorePanel,ArgonScoreRankDisplay,GradedCirclesV2}.cs`、`osu.Game/Screens/RankingV2/Legacy/LegacyRankingGrade.cs` 和 `osu.Game/Screens/RankingV2/SkinnableApplauseSample.cs`。
 

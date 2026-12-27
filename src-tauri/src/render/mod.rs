@@ -17,9 +17,11 @@
 
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod lazer_cpu;
+mod geometry;
 mod light;
 pub mod scroll;
 
+pub(crate) use geometry::StageGeometry;
 use light::LightBlend;
 
 use std::collections::HashSet;
@@ -129,12 +131,15 @@ pub(crate) fn stage_origin_x(
 }
 
 /// Each scene lays out at 1080 units high. Only the final raster scale
-/// changes with export resolution.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// changes with preview or export resolution.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize)]
 pub enum AspectRatio {
     #[default]
+    #[serde(rename = "16:9")]
     Wide16x9,
+    #[serde(rename = "16:10")]
     Wide16x10,
+    #[serde(rename = "4:3")]
     Standard4x3,
 }
 
@@ -563,7 +568,7 @@ impl StageRenderer {
                 || self.static_layer_key != key
         });
         if stale {
-            self.static_layer = Some(self.build_static_layer(p, (w, h), scale, brightness));
+            self.static_layer = Some(self.build_static_layer(p, (w, h), brightness));
             self.static_layer_key = key;
             self.static_layer_version = self.static_layer_version.wrapping_add(1);
         }
@@ -776,28 +781,16 @@ impl StageRenderer {
         }
     }
 
-    fn draw_lanes(
-        &self,
-        pm: &mut Pixmap,
-        widths: &[f32],
-        spacings: &[f32],
-        origin_x: f32,
-        stage_x: f32,
-        render_scale: f32,
-    ) {
+    fn draw_lanes(&self, pm: &mut Pixmap, geometry: &StageGeometry) {
         let height = pm.height() as f32;
-        let scale = height / PLAYFIELD_H;
-        let screen_x = |x: f32| origin_x + x * scale;
         let line_width = self.layout.column_line_width.first().copied().unwrap_or(2.0);
         let mut edges = Vec::with_capacity(self.keys + 1);
-        let mut x = stage_x;
-        for (i, width) in widths.iter().enumerate() {
-            edges.push(screen_x(x));
+        let mut last_right = 0.0;
+        for (i, (left, right)) in geometry.edges().enumerate() {
+            edges.push(left);
+            last_right = right;
             // A shared pixel boundary avoids antialiasing seams over a visible background.
-            let left = screen_x(x).round();
-            x += width;
-            let right = screen_x(x).round();
-            x += spacings.get(i).copied().unwrap_or(0.0);
+            let (left, right) = (left.round(), right.round());
             let [r, g, b, a] =
                 self.lane_overrides.get(i).copied().flatten().unwrap_or_else(|| self.skin_lane_colour(i));
             if a == 0 || right <= left {
@@ -812,11 +805,12 @@ impl StageRenderer {
         if line_width <= 0.0 {
             return;
         }
-        edges.push(screen_x(x));
+        edges.push(last_right);
         let [r, g, b, a] = self.layout.column_line_colour;
         let mut line = Paint::default();
         line.set_color_rgba8(r, g, b, a);
-        let width = (line_width * scale).max(render_scale);
+        // The same minimum line width applies whichever pipeline built the cache.
+        let width = (line_width * geometry.scale).max(self.render_scale);
         for edge in edges {
             let rect = tiny_skia::Rect::from_xywh(edge - width / 2.0, 0.0, width, height).unwrap();
             pm.fill_rect(rect, &line, Transform::identity(), None);
@@ -827,7 +821,6 @@ impl StageRenderer {
         &self,
         p: &FrameParams,
         (canvas_w, canvas_h): (u32, u32),
-        render_scale: f32,
         brightness: f32,
     ) -> Pixmap {
         let mut pm = Pixmap::new(canvas_w, canvas_h).expect("static layer allocation");
@@ -856,30 +849,12 @@ impl StageRenderer {
             None => pm.fill(Color::from_rgba8(10, 10, 12, 255)),
         }
 
-        let scale = canvas_h as f32 / PLAYFIELD_H;
-        // The playfield (640 units wide) is centred horizontally in the
-        // canvas — stable puts the whole playfield mid-screen.
-        let origin_x = (canvas_w as f32 - PLAYFIELD_W * scale) / 2.0;
-        let widths = self.layout.widths();
-        let spacings = self.layout.spacings();
-        let total_w: f32 = widths.iter().sum::<f32>()
-            + spacings.iter().sum::<f32>();
-
-        // Stage origin X in osu units (skin screen-space ColumnStart /
-        // centred+pan — see stage_origin_x).
-        let stage_x = stage_origin_x(
-            p.stage_centered,
-            p.stage_pan_x,
-            canvas_w,
-            canvas_h,
-            total_w,
-            self.layout.column_start as f32,
-        );
-        self.draw_lanes(&mut pm, &widths, &spacings, origin_x, stage_x, render_scale);
-
+        let geometry = StageGeometry::new(&self.layout, p, canvas_w, canvas_h);
+        self.draw_lanes(&mut pm, &geometry);
+        let scale = geometry.scale;
         let hit_y = self.layout.hit_position as f32 * scale;
-        let stage_px_x = origin_x + stage_x * scale;
-        let stage_px_w = total_w * scale;
+        let stage_px_x = geometry.pixel_x(0.0);
+        let stage_px_w = geometry.total_w * scale;
         // Stage side pieces: fit the canvas height, width follows aspect.
         // Stage side images live in stable's 768px-tall screen space: the
         // width keeps the texture's own pixels (converted to osu units by
@@ -959,32 +934,10 @@ impl StageRenderer {
             }
         }
 
-        let scale = p.canvas_h as f32 / PLAYFIELD_H;
-        let origin_x = (p.canvas_w as f32 - PLAYFIELD_W * scale) / 2.0;
-        let widths = self.layout.widths();
-        let spacings = self.layout.spacings();
-        let total_w: f32 = widths.iter().sum::<f32>()
-            + spacings.iter().sum::<f32>();
-        let stage_x = stage_origin_x(
-            p.stage_centered,
-            p.stage_pan_x,
-            p.canvas_w,
-            p.canvas_h,
-            total_w,
-            self.layout.column_start as f32,
-        );
-        // Column x positions (px) for the note/receptor walkers.
-        let mut col_x_px = Vec::with_capacity(self.keys);
-        {
-            let mut x_units = stage_x;
-            for (i, w) in widths.iter().enumerate() {
-                col_x_px.push(origin_x + x_units * scale);
-                x_units += *w as f32;
-                if i < spacings.len() {
-                    x_units += spacings[i] as f32;
-                }
-            }
-        }
+        let geometry = StageGeometry::new(&self.layout, p, p.canvas_w, p.canvas_h);
+        let col_x_px = geometry.column_positions();
+        let scale = geometry.scale;
+        let widths = geometry.widths;
 
         // --- stage light (pressed column glow) -----------------------------
         // Geometry per lazer LegacyColumnBackground: width = the column,
@@ -1031,7 +984,7 @@ impl StageRenderer {
 
         // --- receptors (KeysUnderNotes: 1 → under the notes) -------------
         if self.layout.keys_under_notes {
-            self.draw_receptors(pm, &col_x_px, scale, p);
+            self.draw_receptors(pm, &col_x_px, &widths, scale, p);
         }
 
         // --- barlines (measure lines) ------------------------------------
@@ -1317,7 +1270,7 @@ impl StageRenderer {
 
         // --- receptors on top (default KeysUnderNotes: 0) ----------------
         if !self.layout.keys_under_notes {
-            self.draw_receptors(pm, &col_x_px, scale, p);
+            self.draw_receptors(pm, &col_x_px, &widths, scale, p);
         }
 
         // --- hit/hold lighting (lightingN / lightingL) --------------------
@@ -1421,8 +1374,7 @@ impl StageRenderer {
     /// texture BOTTOM at the playfield bottom 480u). Call order against the
     /// note walk is the skin's call: wiki `KeysUnderNotes` — "Should the
     /// keys be covered by notes when passing them?" (default 0).
-    fn draw_receptors(&self, pm: &mut Pixmap, col_x_px: &[f32], scale: f32, p: &FrameParams) {
-        let widths = self.layout.widths();
+    fn draw_receptors(&self, pm: &mut Pixmap, col_x_px: &[f32], widths: &[f32], scale: f32, p: &FrameParams) {
         for k in 0..self.keys {
             let col_w = widths[k] as f32 * scale;
             let col_x = col_x_px[k];

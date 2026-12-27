@@ -5,7 +5,7 @@
 // Other modules reach the flows through ctx.sessions (registered in init).
 
 import store from '../../core/store.js';
-import { unwrap, invoke, errorMessage, saveConfig, pickFile } from '../../core/ipc.js';
+import { errorMessage, saveConfig, pickFile } from '../../core/ipc.js';
 import { setSelectMs } from '../../core/segments.js';
 import { startLoading, stepLoading, finishLoading, failLoading } from '../../core/loading.js';
 import {
@@ -15,7 +15,7 @@ import {
 import {
   ensureWasm,
   warmSceneFonts,
-  cachedContentKeys,
+  loadPreviewData,
   createReplayPreview,
   createAutoPreview,
   setSession,
@@ -144,9 +144,7 @@ async function openReplay(osrPath, keepSettings = false, recent = null) {
     await warmSceneFonts();
     const skinStack = ctx.skins.currentStack();
     stepLoading(0.1, 'load.stage.read');
-    const data = unwrap(await invoke('preview_load_bytes', {
-      osrPath, skinNames: skinStack, cached: cachedContentKeys(),
-    }));
+    const { data, textureMode } = await loadPreviewData(ctx, { osrPath }, skinStack);
     stepLoading(0.6, 'load.stage.session');
     // 计分模式跟随回放本身（stable ScoreV2 mod → v2、lazer 回放 → lazer、
     // 其余 v1）；抽屉切换只作用于当前回放。
@@ -165,7 +163,7 @@ async function openReplay(osrPath, keepSettings = false, recent = null) {
     // frames render on CPU until it is re-attached below.
     const wasGpu = store.get().pipeline === 'gpu';
     setSession(next, scrollOverride);
-    store.set({ pipeline: 'cpu' });
+    store.set({ pipeline: 'cpu', textureMode, activePreviewHeight: current.previewHeight });
     ctx.flow.exitResults(); // 新会话=退出结算场景
     store.set({
       ...metaPatch(meta, data, skinStack),
@@ -219,9 +217,7 @@ async function openAutoSession(chartPath, keepPosition, rate = store.get().autoR
     await warmSceneFonts();
     const skinStack = ctx.skins.currentStack();
     stepLoading(0.1, 'load.stage.read');
-    const data = unwrap(await invoke('preview_load_chart', {
-      chartPath, skinNames: skinStack, rate, cached: cachedContentKeys(),
-    }));
+    const { data, textureMode } = await loadPreviewData(ctx, { chartPath, rate }, skinStack);
     stepLoading(0.6, 'load.stage.session');
     const next = createAutoPreview(data, rate);
     const meta = next.meta();
@@ -229,7 +225,7 @@ async function openAutoSession(chartPath, keepPosition, rate = store.get().autoR
     const scrollOverride = keepSettings ? current.scrollOverride : null;
     const wasGpu = store.get().pipeline === 'gpu';
     setSession(next, scrollOverride);
-    store.set({ pipeline: 'cpu' });
+    store.set({ pipeline: 'cpu', textureMode, activePreviewHeight: current.previewHeight });
     ctx.flow.exitResults(); // 新会话=退出结算场景
     store.set({
       ...metaPatch(meta, data, skinStack),

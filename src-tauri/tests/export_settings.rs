@@ -15,7 +15,7 @@ fn video_settings_validate_ranges_and_size() {
     assert_eq!(VideoSettings::new(1080, 60, 12).unwrap().size(), (1920, 1080));
     assert_eq!(VideoSettings::new(720, 30, 8).unwrap().size(), (1280, 720));
     for (height, size, scale) in [
-        (720, (1280, 720), 1.0),
+        (720, (1280, 720), 2.0 / 3.0),
         (1080, (1920, 1080), 1.0),
         (1440, (2560, 1440), 4.0 / 3.0),
         (2160, (3840, 2160), 2.0),
@@ -42,11 +42,33 @@ fn monitor_resolutions_choose_their_own_canvas() {
             let video = VideoSettings::from_size(w, h, 60, 8).unwrap();
             assert_eq!(video.size(), (w, h));
             assert_eq!(video.aspect.width(), canvas);
-            assert_eq!((video.render_scale() * canvas as f32).round() as u32, w.max(canvas));
+            assert_eq!((video.render_scale() * canvas as f32).round() as u32, w);
         }
     }
     for (w, h) in [(0, 0), (1600, 1080), (800, 600), (1920, 1199), (u32::MAX, u32::MAX)] {
         assert!(VideoSettings::from_size(w, h, 60, 8).is_err());
+    }
+}
+
+#[test]
+fn every_preset_has_a_native_target_and_can_pack_nv12() {
+    let presets: HashMap<osr_reply_loader::render::AspectRatio, Vec<u32>> =
+        serde_json::from_str(include_str!("../../src/video-presets.json")).unwrap();
+    for (aspect, heights) in presets {
+        for height in heights {
+            let mut video = VideoSettings::for_aspect(aspect, height, 60, 8).unwrap();
+            let output = video.size();
+            for supersample in [false, true] {
+                video.supersample = supersample;
+                let scale = video.render_scale();
+                let [w, h] = aspect.canvas().map(|v| (v * scale).round() as u32);
+                let expected = if supersample && height < 1080 { (aspect.width(), 1080) } else { output };
+                assert_eq!((w, h), expected);
+                assert_eq!(video.size(), output);
+                // Each full-power NV12 kernel invocation packs a 4x2 tile.
+                assert_eq!((w % 4, h % 2), (0, 0));
+            }
+        }
     }
 }
 
