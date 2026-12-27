@@ -124,6 +124,7 @@ pub struct LazerPlay {
     spec: SceneSpec,
     assets: Assets,
     layout: Layout,
+    surface: [f32; 2],
     points: Vec<super::timing::MultiplierPoint>,
     scroll: SequentialScroll,
     bars: Vec<BarLine>,
@@ -146,7 +147,8 @@ impl LazerPlay {
         spec: SceneSpec, assets: Assets, chart: &Beatmap, chart_text: &str, rate: f64,
         key_events: &[(i64, u16)], drain: f64,
     ) -> Self {
-        let layout = Layout::new(&spec.stage, (1920.0, 1080.0), spec.settings.scroll_up);
+        let surface = crate::render::AspectRatio::default().canvas();
+        let layout = Layout::new(&spec.stage, surface.into(), spec.settings.scroll_up);
         let points = multiplier_points(chart, chart_text);
         let range = time_range(spec.settings.scroll_speed, rate, spec.stage.hit_position);
         let keys = spec.stage.columns.len();
@@ -204,7 +206,15 @@ impl LazerPlay {
             spec,
             assets,
             layout,
+            surface,
             presses,
+        }
+    }
+
+    pub(crate) fn set_surface(&mut self, surface: [f32; 2]) {
+        if self.surface != surface {
+            self.surface = surface;
+            self.layout = Layout::new(&self.spec.stage, surface.into(), self.spec.settings.scroll_up);
         }
     }
 
@@ -247,11 +257,11 @@ impl LazerPlay {
         if alpha <= 0.0 && loader.is_none() {
             return true;
         }
-        let viewport = super::hud::HudViewport::on_surface(canvas_size, [1920.0, 1080.0]);
+        let viewport = super::hud::HudViewport::on_surface(canvas_size, self.surface);
         let mut canvas = Canvas::new(out, white);
         let background = self.spec.background.and_then(|i| self.assets.get(i));
         if let Some(tex) = background {
-            super::background::draw_select(&mut canvas, layers, tex, viewport, 1920.0 / canvas_size[0],
+            super::background::draw_select(&mut canvas, layers, tex, viewport, self.surface[0] / canvas_size[0],
                 &self.spec.settings, t, alpha, loader.map(|_| confirmed));
         } else {
             let alpha = if loader.is_some() { 1.0 } else { alpha };
@@ -284,8 +294,8 @@ impl LazerPlay {
         use crate::gpu::SpriteBlend;
         let Some(select) = &self.spec.select else { return false };
         let Some(results) = &select.results else { return false };
-        let viewport = super::hud::HudViewport::on_surface(canvas_size, [1920.0, 1080.0]);
-        let pixel_ratio = 1920.0 / canvas_size[0];
+        let viewport = super::hud::HudViewport::on_surface(canvas_size, self.surface);
+        let pixel_ratio = self.surface[0] / canvas_size[0];
         let mut canvas = Canvas::new(out, white);
         match self.spec.background.and_then(|i| self.assets.get(i)) {
             Some(tex) => super::background::draw_results(&mut canvas, layers, tex, viewport, pixel_ratio, &self.spec.settings,
@@ -308,7 +318,7 @@ impl LazerPlay {
         if real >= super::select::loader::EXIT_WINDOW {
             return;
         }
-        let viewport = super::hud::HudViewport::on_surface(canvas_size, [1920.0, 1080.0]);
+        let viewport = super::hud::HudViewport::on_surface(canvas_size, self.surface);
         let push = loader.push();
         let l = push + real;
         if let Some((xform, alpha)) = super::select::loader::player_entry(viewport, push, real) {
@@ -476,7 +486,7 @@ impl LazerPlay {
         }
         // `ModFlashlight`: in `DrawableRuleset.Overlays`, over the playfield.
         if let Some(flashlight) = &self.spec.visual_mods.flashlight {
-            flashlight.draw(&mut canvas, &gameplay, now, [1920.0, 1080.0], l.scale);
+            flashlight.draw(&mut canvas, &gameplay, now, self.surface, l.scale);
         }
     }
 
@@ -490,10 +500,10 @@ impl LazerPlay {
         let video = |chart: f64| clock.real(chart);
         let video: &dyn Fn(f64) -> f64 = &video;
         let mut canvas = Canvas::new(out, white);
-        let viewport = super::hud::HudViewport::on_surface(canvas_size, [1920.0, 1080.0]);
+        let viewport = super::hud::HudViewport::on_surface(canvas_size, self.surface);
         if let Some(tex) = self.spec.background.and_then(|i| self.assets.get(i)) {
             super::background::draw(
-                &mut canvas, layers, tex, viewport, 1920.0 / canvas_size[0], &self.spec.settings, &self.breaks,
+                &mut canvas, layers, tex, viewport, self.surface[0] / canvas_size[0], &self.spec.settings, &self.breaks,
                 self.spec.storyboard.replaces_background, self.timing.start, now, completed, video,
                 self.background_entry(),
             );
@@ -510,9 +520,9 @@ impl LazerPlay {
         now: f64, progress: &super::break_overlay::Progress,
     ) {
         let mut canvas = Canvas::new(out, white);
-        let viewport = super::hud::HudViewport::on_surface(canvas_size, [1920.0, 1080.0]);
+        let viewport = super::hud::HudViewport::on_surface(canvas_size, self.surface);
         super::break_overlay::draw(
-            &mut canvas, layers, viewport, 1920.0 / canvas_size[0], &self.spec, &self.assets, &self.breaks,
+            &mut canvas, layers, viewport, self.surface[0] / canvas_size[0], &self.spec, &self.assets, &self.breaks,
             self.timing.start, now, progress,
         );
     }
@@ -524,7 +534,7 @@ impl LazerPlay {
         &self, out: &mut Vec<Quad>, white: u32, canvas_size: [f32; 2], frame: super::hud::legacy::Frame<'_>,
     ) -> (Option<f32>, f32) {
         let mut canvas = Canvas::new(out, white);
-        let viewport = super::hud::HudViewport::on_surface(canvas_size, [1920.0, 1080.0]);
+        let viewport = super::hud::HudViewport::on_surface(canvas_size, self.surface);
         super::failing_layer::draw(&mut canvas, viewport, &self.spec.settings, frame);
         let mode = self.spec.settings.hud_visibility_mode.as_str();
         let (initial, changes) = if mode == "HideDuringGameplay" {
@@ -560,7 +570,7 @@ impl LazerPlay {
     ) {
         let Some(replay) = &self.spec.replay else { return };
         let mut canvas = Canvas::new(out, white);
-        let viewport = super::hud::HudViewport::on_surface(canvas_size, [1920.0, 1080.0]);
+        let viewport = super::hud::HudViewport::on_surface(canvas_size, self.surface);
         replay.draw(&mut canvas, viewport, &self.assets, lowest_top, hud_alpha, real);
     }
 
@@ -573,7 +583,7 @@ impl LazerPlay {
     ) {
         use super::skip_overlay::SkipOverlay;
         let mut canvas = Canvas::new(out, white);
-        let viewport = super::hud::HudViewport::on_surface(canvas_size, [1920.0, 1080.0]);
+        let viewport = super::hud::HudViewport::on_surface(canvas_size, self.surface);
         let real = clock.real(now);
         let overlays = [
             SkipOverlay::intro(self.timing.start, self.timing.gameplay_start, clock),

@@ -119,7 +119,8 @@ impl Plan {
 /// Accumulate cost by column with a difference array. Weight each quad by
 /// visible height, discounting plain fills, then cut at equal cumulative cost.
 fn partition([w, h]: [usize; 2], stage: &[Quad], limit: usize) -> Option<(Vec<Tile>, usize)> {
-    let scale = Affine::rect(0.0, 0.0, w as f32 / 1920.0, h as f32 / 1080.0);
+    let [sx, sy] = super::frame_scale([w, h]);
+    let scale = Affine::rect(0.0, 0.0, sx, sy);
     let mut delta = vec![0i64; w + 1];
     let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
     let mut total = 0i64;

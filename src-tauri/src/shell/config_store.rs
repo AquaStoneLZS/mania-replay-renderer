@@ -40,6 +40,8 @@ pub struct Config {
     /// 手动轨道平移量（osu units；仅手动模式生效，缺省 0 = 居中）。
     #[serde(default)]
     pub stage_pan_x: Option<f32>,
+    #[serde(default)]
+    pub aspect_ratio: Option<String>,
     #[serde(default, deserialize_with = "deserialize_lane_colours")]
     pub lane_colours: Option<crate::render::LaneColours>,
     #[serde(default, deserialize_with = "deserialize_bg_brightness")]
@@ -66,6 +68,10 @@ pub struct Config {
     /// The GUI defaults to 1080p60 and the standard bitrate preset.
     #[serde(default)]
     pub export_height: Option<u32>,
+    #[serde(default)]
+    pub export_height_4_3: Option<u32>,
+    #[serde(default)]
+    pub export_height_16_10: Option<u32>,
     #[serde(default)]
     pub export_fps: Option<u32>,
     /// Keep the preset separate from Mbps, even if a custom value matches a preset.
@@ -124,6 +130,7 @@ impl Default for Config {
             global_offset_ms: None,
             stage_follow_skin: None,
             stage_pan_x: None,
+            aspect_ratio: None,
             lane_colours: None,
             bg_brightness: None,
             lazer_bg_brightness: None,
@@ -134,6 +141,8 @@ impl Default for Config {
             render_mode: None,
             export_dir: None,
             export_height: None,
+            export_height_4_3: None,
+            export_height_16_10: None,
             export_fps: None,
             export_bitrate_preset: None,
             export_bitrate_mbps: None,

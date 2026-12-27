@@ -358,6 +358,15 @@
               <select id="render-mode-select" class="qs-select"></select>
             </div>
             <div class="setting-row">
+              <label for="aspect-ratio" data-i18n="settings.aspectRatio">预览和导出画幅</label>
+              <select id="aspect-ratio" class="qs-select">
+                <option id="aspect-follow" value="auto"></option>
+                <option value="16:9">16:9</option>
+                <option value="16:10">16:10</option>
+                <option value="4:3">4:3</option>
+              </select>
+            </div>
+            <div class="setting-row">
               <label id="pipeline-label" for="pipeline-btn" data-i18n="settings.pipeline">渲染管线</label>
               <button id="pipeline-btn" type="button" class="qs-btn" aria-labelledby="pipeline-label pipeline-btn">CPU</button>
             </div>
@@ -551,12 +560,7 @@
         <div class="export-options">
           <label class="export-field">
             <span class="export-field-label" data-i18n="export.resolution">分辨率</span>
-            <select id="export-resolution" class="qs-select">
-              <option value="2160">3840 × 2160</option>
-              <option value="1440">2560 × 1440</option>
-              <option value="1080" selected>1920 × 1080</option>
-              <option value="720">1280 × 720</option>
-            </select>
+            <select id="export-resolution" class="qs-select"></select>
           </label>
           <label class="export-field">
             <span class="export-field-label" data-i18n="export.fps">帧率</span>

@@ -33,6 +33,24 @@ fn video_settings_validate_ranges_and_size() {
 }
 
 #[test]
+fn monitor_resolutions_choose_their_own_canvas() {
+    for (canvas, sizes) in [
+        (1440, [(1024, 768), (1280, 960), (1440, 1080), (1600, 1200), (1920, 1440), (2048, 1536)]),
+        (1728, [(1280, 800), (1440, 900), (1680, 1050), (1920, 1200), (2560, 1600), (3840, 2400)]),
+    ] {
+        for (w, h) in sizes {
+            let video = VideoSettings::from_size(w, h, 60, 8).unwrap();
+            assert_eq!(video.size(), (w, h));
+            assert_eq!(video.aspect.width(), canvas);
+            assert_eq!((video.render_scale() * canvas as f32).round() as u32, w.max(canvas));
+        }
+    }
+    for (w, h) in [(0, 0), (1600, 1080), (800, 600), (1920, 1199), (u32::MAX, u32::MAX)] {
+        assert!(VideoSettings::from_size(w, h, 60, 8).is_err());
+    }
+}
+
+#[test]
 fn timeline_frames_follow_the_frame_rate() {
     let root = env!("CARGO_MANIFEST_DIR");
     let osr = std::fs::read(format!(

@@ -214,6 +214,7 @@ impl Skip {
         now: f64,
         play_start_ms: f64,
         rate: f64,
+        canvas_width: f32,
     ) {
         use crate::gpu::{Sprite, SpriteBlend};
         let video = |chart: f64| Self::video_elapsed(Some(self), chart, play_start_ms, rate);
@@ -234,14 +235,14 @@ impl Skip {
             let scale = 1080.0 / 768.0 / if meta.is2x { 2.0 } else { 1.0 };
             let (w, h) = (meta.w as f32 * scale, meta.h as f32 * scale);
             out.push(Sprite {
-                tex: meta.slot, tint: [alpha; 4], dst: [1920.0 - w, 1080.0 - h, w, h],
+                tex: meta.slot, tint: [alpha; 4], dst: [canvas_width - w, 1080.0 - h, w, h],
                 uv: [0.0, 0.0, 1.0, 1.0], angle: 0.0, mode: SpriteBlend::Normal,
             });
         }
     }
 
     /// After a click, the whole screen starts 80 % black and fades out.
-    pub(crate) fn draw_flash(self, out: &mut Vec<crate::gpu::Sprite>, now: f64, play_start_ms: f64, rate: f64) {
+    pub(crate) fn draw_flash(self, out: &mut Vec<crate::gpu::Sprite>, now: f64, play_start_ms: f64, rate: f64, canvas_width: f32) {
         use crate::gpu::{Sprite, SpriteBlend, SLOT_WHITE};
         if let Some((_, land)) = self.jump.filter(|&(_, land)| now >= land) {
             let video = |chart: f64| Self::video_elapsed(Some(self), chart, play_start_ms, rate);
@@ -249,7 +250,7 @@ impl Skip {
             let flash = SKIP_FLASH_ALPHA * (1.0 - since / SKIP_FLASH_MS).clamp(0.0, 1.0) as f32;
             if flash > 0.0 {
                 out.push(Sprite {
-                    tex: SLOT_WHITE, tint: [0.0, 0.0, 0.0, flash], dst: [0.0, 0.0, 1920.0, 1080.0],
+                    tex: SLOT_WHITE, tint: [0.0, 0.0, 0.0, flash], dst: [0.0, 0.0, canvas_width, 1080.0],
                     uv: [0.0, 0.0, 1.0, 1.0], angle: 0.0, mode: SpriteBlend::Normal,
                 });
             }
@@ -341,7 +342,7 @@ impl Countdown {
         )
     }
 
-    pub(crate) fn draw(self, out: &mut Vec<crate::gpu::Sprite>, skin: &crate::gpu::GpuSkin, now: f32) {
+    pub(crate) fn draw(self, out: &mut Vec<crate::gpu::Sprite>, skin: &crate::gpu::GpuSkin, now: f32, canvas_width: f32) {
         use crate::gpu::{Sprite, SpriteBlend};
         use crate::skin::ElementKind::Countdown;
         let modern = skin.layout.skin_version > 1.0;
@@ -366,7 +367,7 @@ impl Countdown {
             let alpha = start(rise, peak - rise) * (1.0 - start(fade, end - fade));
             let Some(meta) = get(index).filter(|_| alpha > 0.0) else { continue };
             let (mut scale, mut angle, mut anchor) = (1.0, 0.0, 0.5);
-            let mut x = 960.0;
+            let mut x = canvas_width / 2.0;
             match index {
                 0 => {
                     scale += (if modern { 0.2 } else { 0.8 }) * start(-4.0, 1.0);

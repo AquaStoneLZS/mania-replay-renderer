@@ -128,6 +128,39 @@ pub(crate) fn stage_origin_x(
     }
 }
 
+/// Each scene lays out at 1080 units high. Only the final raster scale
+/// changes with export resolution.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AspectRatio {
+    #[default]
+    Wide16x9,
+    Wide16x10,
+    Standard4x3,
+}
+
+impl AspectRatio {
+    pub fn from_size(width: u32, height: u32) -> Option<Self> {
+        let (w, h) = (u64::from(width), u64::from(height));
+        if h == 0 { return None; }
+        if w * 9 == h * 16 { return Some(Self::Wide16x9); }
+        if w * 10 == h * 16 { return Some(Self::Wide16x10); }
+        if w * 3 == h * 4 { return Some(Self::Standard4x3); }
+        None
+    }
+
+    pub fn width(self) -> u32 {
+        match self {
+            Self::Wide16x9 => 1920,
+            Self::Wide16x10 => 1728,
+            Self::Standard4x3 => 1440,
+        }
+    }
+
+    pub fn canvas(self) -> [f32; 2] {
+        [self.width() as f32, 1080.0]
+    }
+}
+
 pub struct FrameParams {
     /// Absolute chart time, ms.
     pub now_ms: f32,
@@ -605,12 +638,9 @@ impl StageRenderer {
     }
 
     fn take_cpu_frame(&mut self, p: &FrameParams) -> Pixmap {
-        let pm = self.frame.take().unwrap_or_else(|| {
-            Pixmap::new(p.canvas_w, p.canvas_h).expect("frame buffer allocation")
-        });
-        debug_assert_eq!(pm.width(), p.canvas_w);
-        debug_assert_eq!(pm.height(), p.canvas_h);
-        pm
+        self.frame.take()
+            .filter(|pm| pm.width() == p.canvas_w && pm.height() == p.canvas_h)
+            .unwrap_or_else(|| Pixmap::new(p.canvas_w, p.canvas_h).expect("frame buffer allocation"))
     }
 
     #[cfg(any(target_arch = "wasm32", test))]
@@ -2361,6 +2391,19 @@ mod tests {
         // 同窗口像素）。
         let ftr = stage_origin_x(false, 0.0, 1920, 1080, 300.0, 277.0);
         assert!((ftr - 170.333_33).abs() < 1e-2, "fold: {ftr}");
+    }
+
+    #[test]
+    fn narrow_stages_keep_skin_coordinates_and_pan_from_the_new_centre() {
+        for w in [1440, 1728, 1920] {
+            let x = |centre, pan| {
+                let stage = stage_origin_x(centre, pan, w, 1080, 300.0, 277.0);
+                (w as f32 - 1440.0) / 2.0 + stage * 2.25
+            };
+            assert!((x(false, -20.0) - 623.25).abs() < 0.001);
+            assert_eq!(x(true, 0.0) + 337.5, w as f32 / 2.0);
+            assert_eq!(x(true, 20.0) - x(true, 0.0), 45.0);
+        }
     }
 
     /// fallback_color 映射对拍：七类特例色 + 其余全暗灰。

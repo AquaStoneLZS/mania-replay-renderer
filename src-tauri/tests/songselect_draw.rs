@@ -97,6 +97,35 @@ fn selection_mode_is_drawn_whole_at_its_bottom_left_anchor() {
 }
 
 #[test]
+fn standard_select_shifts_the_bottom_group_and_keeps_the_four_rightmost_tabs() {
+    let skin = skin_with(&[
+        ("selection-mode", 88, 90), ("selection-options", 77, 90),
+        ("mode-mania-small", 32, 32), ("selection-tab", 142, 24),
+        ("menu-back", 240, 92),
+    ], "");
+    let mut data = data();
+    data.profile.level = Some(42.5);
+    for (width, shift, tabs) in [(1440.0, -32.0, 4), (1728.0, 0.0, 5), (1920.0, 0.0, 5)] {
+        let mut list = Vec::new();
+        build_select_draw_list(&mut list, &skin, width, 1080.0, None, &data, SETTLED);
+        let left = |kind| {
+            let slot = skin.meta(&kind).unwrap().slot;
+            list.iter().find(|sp| sp.tex == slot).unwrap().dst[0] / K
+        };
+        assert!((left(ElementKind::SelectionMode) - (224.0 + shift)).abs() < 0.01);
+        assert!((left(ElementKind::SelectionOptions) - (469.76 + shift)).abs() < 0.01);
+        assert!((left(ElementKind::ModeManiaSmall) + 16.0 - (270.0 + shift)).abs() < 0.01);
+        assert_eq!(left(ElementKind::MenuBack), 0.0);
+        assert!(list.iter().any(|sp| (sp.dst[0] / K - (757.0 + shift)).abs() < 0.01
+            && (sp.dst[2] / K - 92.0).abs() < 0.01));
+        let tab = skin.meta(&ElementKind::SelectionTab).unwrap().slot;
+        let xs: Vec<_> = list.iter().filter(|sp| sp.tex == tab).map(|sp| sp.dst[0] / K).collect();
+        assert_eq!(xs.len(), tabs);
+        assert!((xs[tabs - 1] - (width / K - 85.2 - 71.0)).abs() < 0.01);
+    }
+}
+
+#[test]
 fn bottom_bar_buttons_follow_the_wider_mode_button() {
     // Default-skin sizes: an 88-wide mode button, then 74 / 74 / 77.
     let skin = skin_with(&[

@@ -99,6 +99,9 @@ const initialState = {
   selectReady: false,
   // drawer 播放页 rate slider / Auto switch：autoRate 是 Auto 会话的倍率。
   autoRate: 1.0,
+  aspectChoice: 'auto',
+  detectedAspect: null,
+  aspectRatio: '16:9',
   // 轨道位置：默认跟随 skin.ini ColumnStart；手动模式 = 居中
   // + stagePanX（osu 单位，0=居中）。bootstrap 从 config.json 恢复，
   // 抽屉的开关/滑块写这里，loop.applyStageLayout 推给 wasm 会话。
@@ -152,6 +155,9 @@ function get() {
 
 function set(patch) {
   Object.assign(state, patch);
+  if ('aspectChoice' in patch || 'detectedAspect' in patch) {
+    state.aspectRatio = state.aspectChoice === 'auto' ? state.detectedAspect ?? '16:9' : state.aspectChoice;
+  }
   listeners.forEach((fn) => fn(state));
 }
 

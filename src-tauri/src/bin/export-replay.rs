@@ -26,7 +26,7 @@ const USAGE: &str = "usage: export-replay <replay.osr|map.osu> <skin_dirs> <out.
     [--progress-bar pie|topright|bottomright|bottom] [--no-scoreboard] \
     [--intro-actions <json file>] [--skip follow|off|<seconds after play starts>] \
     [--stage skin|center] [--stage-pan <osu_units>] \
-    [--resolution 2160p|1440p|1080p|720p] [--fps <1..240>] [--bitrate <Mbps 1..200>] [--full-power] \
+    [--resolution 2160p|1440p|1080p|720p|WIDTHxHEIGHT] [--fps <1..240>] [--bitrate <Mbps 1..200>] [--full-power] \
     [--font <family>] [--font-dir <imported fonts folder>]";
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
@@ -72,7 +72,7 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
     let mut font = osr_reply_loader::fonts::Choice::default();
     let defaults = VideoSettings::default();
     let mut full_power = false;
-    let (mut height, mut fps, mut bitrate) = (defaults.height, defaults.fps, defaults.bitrate_mbps);
+    let (mut size, mut fps, mut bitrate) = (defaults.size(), defaults.fps, defaults.bitrate_mbps);
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--osu") => osu = Some(PathBuf::from(args.next().ok_or("--osu needs a directory")?)),
@@ -144,12 +144,14 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
                     .ok_or("--stage-pan needs a finite number (osu units)")?;
             }
             Some("--resolution") => {
-                height = match args.next().and_then(|a| a.into_string().ok()).as_deref() {
-                    Some("2160p") => 2160,
-                    Some("1440p") => 1440,
-                    Some("1080p") => 1080,
-                    Some("720p") => 720,
-                    _ => return Err("--resolution needs 2160p|1440p|1080p|720p".into()),
+                let value = args.next().and_then(|a| a.into_string().ok()).ok_or(USAGE)?;
+                size = match value.as_str() {
+                    "2160p" => (3840, 2160),
+                    "1440p" => (2560, 1440),
+                    "1080p" => (1920, 1080),
+                    "720p" => (1280, 720),
+                    _ => value.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+                        .ok_or("--resolution needs 2160p|1440p|1080p|720p or WIDTHxHEIGHT")?,
                 };
             }
             Some("--fps") => {
@@ -166,7 +168,7 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
     // A pan without --stage implies the centred layout, as in render-frame.
     let stage = stage_centered.or((stage_pan_x != 0.0).then_some(true))
         .map(|centered| StageLayout { follow_skin: !centered, pan_x: stage_pan_x });
-    let mut video = VideoSettings::new(height, fps, bitrate)?;
+    let mut video = VideoSettings::from_size(size.0, size.1, fps, bitrate)?;
     video.full_power = full_power;
     let source = if input.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("osu")) {
         if chart.is_some() {

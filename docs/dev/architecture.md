@@ -120,7 +120,7 @@ GPU 在场景变化后的首次绘制时，对照上次实际上传的内容和�
 | D3 | 渲染器只写一遍 | 预览 = 渲染第 N 帧，导出 = 渲染全部帧，共用同一条渲染代码 | §3、[rendering.md](rendering.md) |
 | D4 | 出片 = ffmpeg 外部进程管道 | 随包精简版（h264 + aac） | — |
 | D5 | HT / DT 是必须功能 | 判定窗只看 OD，时间轴 ÷ rate；音乐变速不变调；卷速还原公式含 rate 项 | [rendering.md](rendering.md) |
-| D6 | 画幅 16:9 | 舞台位置跟随皮肤的 `ColumnStart`（默认）或手动居中后平移 | [rendering.md](rendering.md) |
+| D6 | 预览和导出共用画幅，默认跟随 osu!，可固定为 16:9、16:10 或 4:3 | 舞台位置跟随皮肤的 `ColumnStart`（默认）或手动居中后平移 | [rendering.md](rendering.md) |
 | D7 | 不做 storyboard / 背景视频 | 支持谱面背景图 | [rendering.md](rendering.md) |
 | D8 | 皮肤兼容 = 三层回退 | 元素级回退链、内置默认皮肤、缺元素提示 | [skin.md](skin.md) |
 | D9 | 音频 = 离线混音 | 导出在采样级混合歌曲与音效；DT/HT 的保调变速由项目内的 Rust WSOLA 实现，预览与导出共用 | — |

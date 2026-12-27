@@ -38,6 +38,11 @@ const TITLE: FontUsage = FontUsage {
     family: "Torus-Alternate",
     weight: "Regular",
 };
+const SCORE_WIDTH: f32 = 728.0;
+const SCORE_TOP: f32 = 233.0;
+const SCORE_HALF_HEIGHT: f32 = 57.5;
+pub(super) const SCORE_RIGHT: f32 = SCORE_WIDTH - 7.0 - (SCORE_TOP - SCORE_HALF_HEIGHT) * SHEAR;
+
 const NORMAL: SpriteBlend = SpriteBlend::Normal;
 const TEXT_BOTTOM: Colour = hex(0xb2e5fe);
 const PERFECT: [Colour; 4] = [hex(0x00ffaa), hex(0x7cf6ff), hex(0x7cf6ff), hex(0xff9ad7)];
@@ -390,9 +395,9 @@ fn score(
 ) {
     panel(
         pen,
-        place(at, SHEAR * 57.5, 0.0),
-        728.0,
-        115.0,
+        place(at, SHEAR * SCORE_HALF_HEIGHT, 0.0),
+        SCORE_WIDTH,
+        SCORE_HALF_HEIGHT * 2.0,
         [opacity(BLUE_SCHEME.background5(), 0.98); 4],
     );
     let value = rolling(fin.score, r);
@@ -596,7 +601,7 @@ fn grid(
     }
 }
 
-fn footer(
+pub(super) fn footer(
     pen: &mut Pen<'_, '_>,
     ui: Affine,
     [width, height]: [f32; 2],
@@ -696,7 +701,6 @@ fn footer(
 pub(super) fn draw(
     pen: &mut Pen<'_, '_>,
     ui: Affine,
-    size: [f32; 2],
     spec: &SelectSpec,
     res: &ResultsSpec,
     fin: &Final,
@@ -704,7 +708,7 @@ pub(super) fn draw(
     beat: f64,
 ) {
     let top = place(ui, 0.0, toolbar_state(r).0 + TOOLBAR_HEIGHT);
-    for (i, y) in [0.0, 161.0, 233.0].into_iter().enumerate() {
+    for (i, y) in [0.0, 161.0, SCORE_TOP].into_iter().enumerate() {
         let alpha = progress(r - i as f64 * SCORE_START / 2.0, 500.0, Easing::OutQuint);
         let at = place(top, -7.0 - y * SHEAR - 50.0 * (1.0 - alpha), y - 7.0);
         fade(pen, alpha, |pen| match i {
@@ -714,7 +718,6 @@ pub(super) fn draw(
         });
     }
     grid(pen, top, spec, res, fin, r);
-    footer(pen, ui, size, spec, res, r);
 }
 
 #[cfg(test)]

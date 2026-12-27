@@ -29,7 +29,8 @@ pub(in crate::lazer_play::select) const ROLLING_DURATION: f64 = 3000.0;
 pub(in crate::lazer_play::select) const FILL_START: f64 = SCORE_START + 50.0;
 pub(in crate::lazer_play::select) const FILL_DURATION: f64 = ROLLING_DURATION - 50.0;
 pub(in crate::lazer_play::select) const IMPACT: f64 = SCORE_START + ROLLING_DURATION - 500.0;
-const DIAMETER: f32 = 540.0 - 2.0 * 40.0;
+pub(super) const PANEL_WIDTH: f32 = 540.0;
+const DIAMETER: f32 = PANEL_WIDTH - 2.0 * 40.0;
 const FONT: FontUsage = FontUsage {
     family: "Venera",
     weight: "Bold",
@@ -232,7 +233,7 @@ pub(super) fn draw(
     if enter <= 0.0 {
         return;
     }
-    let x = width - 270.0 + 30.0 * (1.0 - enter);
+    let x = width - PANEL_WIDTH / 2.0 + 30.0 * (1.0 - enter);
     let top = super::toolbar_state(r).0 + super::TOOLBAR_HEIGHT;
     let centre = place(ui, x, (height + top - 50.0) / 2.0);
     let rank = fin.rank.min(7);

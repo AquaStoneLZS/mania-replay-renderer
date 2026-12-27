@@ -30,6 +30,7 @@ fn background<'a>(
     textures: &Textures<'_>,
     quads: &'a [Quad],
     layers: &'a [BlurLayer],
+    width: f32,
 ) -> Option<(&'a Quad, Option<&'a BlurLayer>)> {
     let (q, rest) = quads.split_first()?;
     let t = q.xform;
@@ -41,7 +42,7 @@ fn background<'a>(
         || t.b != 0.0
         || t.c != 0.0
         || !(t.a * t.d).is_finite()
-        || !(t.tx <= 0.0 && t.ty <= 0.0 && t.tx + t.a >= 1920.0 && t.ty + t.d >= 1080.0)
+        || !(t.tx <= 0.0 && t.ty <= 0.0 && t.tx + t.a >= width && t.ty + t.d >= 1080.0)
         || rest.iter().any(|other| other.tex == q.tex)
     {
         return None;
@@ -87,7 +88,8 @@ pub(super) fn draw(
     let mut textures = textures(skin);
 
     let revision = skin.lazer.revision;
-    let bg = background(&textures, quads, layers);
+    let width = super::AspectRatio::from_size(frame.width(), frame.height()).unwrap_or_default().width();
+    let bg = background(&textures, quads, layers, width as f32);
     let hit = match (&*cached, &*key, bg) {
         (Some(pm), Some(old), Some((quad, layer)))
             if pm.width() == frame.width()
@@ -120,12 +122,11 @@ pub(super) fn draw(
             continue;
         };
         let map = layer.projection();
+        // BlurLayer::projection uses a fixed intermediate viewport.
+        let mut surface = Surface::full(&mut target);
+        surface.scale = [surface.canvas[0] as f32 / 1920.0, surface.canvas[1] as f32 / 1080.0];
         for q in &layer.quads {
-            paint(
-                &mut Surface::full(&mut target),
-                &textures,
-                &q.reproject(map),
-            );
+            paint(&mut surface, &textures, &q.reproject(map));
         }
         complete &= blur::apply(&mut target, layer);
         textures.insert(layer.slot, Cow::Owned(target));
@@ -288,6 +289,7 @@ fn bounds(t: Affine, width: usize, height: usize) -> Option<[usize; 4]> {
 struct Surface<'a> {
     pixels: &'a mut [Pixel],
     canvas: [usize; 2],
+    scale: [f32; 2],
     clip: [usize; 4],
     stride: usize,
     offset: usize,
@@ -305,6 +307,7 @@ impl<'a> Surface<'a> {
         Self {
             pixels: data.as_chunks_mut::<4>().0,
             canvas,
+            scale: frame_scale(canvas),
             clip: [x, y, x + w, y + h],
             stride: w,
             offset: y * w + x,
@@ -318,14 +321,20 @@ impl<'a> Surface<'a> {
     }
 }
 
+fn frame_scale([w, h]: [usize; 2]) -> [f32; 2] {
+    let aspect = super::AspectRatio::from_size(w as u32, h as u32).unwrap_or_default();
+    [w as f32 / aspect.width() as f32, h as f32 / 1080.0]
+}
+
 fn intersects(q: &Quad, [w, h]: [usize; 2], [x, y, tw, th]: [usize; 4]) -> bool {
-    let t = Affine::rect(0.0, 0.0, w as f32 / 1920.0, h as f32 / 1080.0).compose(&q.xform);
+    let [sx, sy] = frame_scale([w, h]);
+    let t = Affine::rect(0.0, 0.0, sx, sy).compose(&q.xform);
     bounds(t, w, h).is_some_and(|[l, t, r, b]| l < x + tw && r > x && t < y + th && b > y)
 }
 
 fn paint(pm: &mut Surface<'_>, textures: &Textures<'_>, q: &Quad) {
     let [w, h] = pm.canvas;
-    let (sx, sy) = (w as f32 / 1920.0, h as f32 / 1080.0);
+    let [sx, sy] = pm.scale;
     let t = Affine::rect(0.0, 0.0, sx, sy).compose(&q.xform);
     let Some([x0, y0, x1, y1]) = bounds(t, w, h) else {
         return;

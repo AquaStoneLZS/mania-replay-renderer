@@ -296,8 +296,10 @@ pub fn draw(
             if results.layout == ResultsLayout::Legacy {
                 legacy::draw(&mut pen, screen, viewport.size, top, spec, results, fin, r);
             } else {
-                v2_rank::draw(&mut pen, layers, screen, viewport.size, pixel_ratio, results, fin, r);
-                v2_panels::draw(&mut pen, screen, viewport.size, spec, results, fin, r, beat);
+                let (body, size) = fit_score_and_rank(screen, viewport.size, top);
+                v2_rank::draw(&mut pen, layers, body, size, pixel_ratio, results, fin, r);
+                v2_panels::draw(&mut pen, body, spec, results, fin, r, beat);
+                v2_panels::footer(&mut pen, screen, viewport.size, spec, results, r);
             }
         });
     }
@@ -434,9 +436,34 @@ pub(super) fn with_alpha(c: [f32; 4], alpha: f32) -> [f32; 4] {
     opacity(c, c[3] * alpha)
 }
 
+// Fit the two fixed-width panels together on narrow frames. Keep the
+// toolbar and footer edge-to-edge and the rank centred between them.
+fn fit_score_and_rank(screen: Affine, [width, height]: [f32; 2], top: f32) -> (Affine, [f32; 2]) {
+    let min_width = v2_panels::SCORE_RIGHT + v2_rank::PANEL_WIDTH;
+    if width >= min_width {
+        return (screen, [width, height]);
+    }
+    let scale = width / min_width;
+    let centre = (height + top - 50.0) / 2.0;
+    let body = screen.compose(&Affine::rect(0.0, centre * (1.0 - scale), scale, scale));
+    (body, [min_width, height])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrow_results_fit_the_rank_beside_the_score_without_stretching() {
+        for width in [1024.0, 1228.8, 1365.333] {
+            let (body, [w, _]) = fit_score_and_rank(Affine::IDENTITY, [width, 768.0], 50.0);
+            assert!(body.apply(v2_panels::SCORE_RIGHT, 0.0).0 <= body.apply(w - v2_rank::PANEL_WIDTH, 0.0).0);
+            assert_eq!(body.a, body.d);
+            assert!((body.apply(w, 384.0).0 - width).abs() < 0.001);
+            assert!((body.apply(w, 384.0).1 - 384.0).abs() < 0.001);
+            if width > 1024.0 { assert_eq!(body, Affine::IDENTITY); }
+        }
+    }
 
     #[test]
     fn expanded_panel_is_centred_between_its_neighbours() {

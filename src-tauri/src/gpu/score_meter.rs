@@ -62,20 +62,20 @@ impl History {
     /// texture when the stable install provides one.
     pub(crate) fn draw(
         &self, out: &mut Vec<Sprite>, mode: Mode, size: f32, now: f32, judge: &ManiaJudge,
-        arrow: Option<ArrowTexture>,
+        arrow: Option<ArrowTexture>, canvas_width: f32,
     ) {
-        const CENTRE: f32 = 960.0;
+        let centre = canvas_width / 2.0;
         const UNIT: f32 = 1080.0 / 480.0;
         if mode == Mode::Colour {
             let end = self.grades.partition_point(|(t, _)| *t <= now);
             let Some(&(time, _)) = self.grades.get(end.wrapping_sub(1)) else { return };
             let fade = idle_fade(now - time);
             if fade <= 0.0 { return; }
-            let width = (1920.0 / 3.0 * size).min(1850.0);
+            let width = (canvas_width / 3.0 * size).min(canvas_width - 70.0);
             let cell = 9.0 * UNIT * size;
             let slots = (width / (cell + UNIT)).floor().max(2.0) as usize;
             let step = (width - cell) / (slots - 1) as f32;
-            let left = CENTRE - width / 2.0;
+            let left = centre - width / 2.0;
             let top = 1080.0 - cell;
             rect(out, [left, top - UNIT, width, cell + UNIT], [0, 0, 0], 0.6 * fade, SpriteBlend::Normal);
             let start = end.saturating_sub(slots);
@@ -100,7 +100,7 @@ impl History {
         let fade = idle_fade(now - last.time);
         if fade <= 0.0 { return; }
         let [blue, green, limit] = judge.score_meter_windows();
-        let half = (limit * UNIT * size / 2.0).min(915.0);
+        let half = (limit * UNIT * size / 2.0).min(centre - 45.0);
         let y = 1080.0 - 6.0 * UNIT * size;
         let bar_half_height = 1.5 * UNIT * size;
         let blue_frac = blue / limit;
@@ -108,14 +108,14 @@ impl History {
         let colours = [[218, 174, 70], [87, 227, 19], [50, 188, 231]];
         let tall = 12.0 * UNIT * size;
         // Layers, bottom to top: background, bands, centre line, arrow, ticks.
-        rect(out, [CENTRE - half, y - tall / 2.0, half * 2.0, tall], [0, 0, 0], 0.6 * fade, SpriteBlend::Normal);
+        rect(out, [centre - half, y - tall / 2.0, half * 2.0, tall], [0, 0, 0], 0.6 * fade, SpriteBlend::Normal);
         for (fraction, rgb) in [1.0, green_frac, blue_frac].into_iter().zip(colours) {
             let w = half * fraction;
-            rect(out, [CENTRE - w, y - bar_half_height, 2.0 * w, 2.0 * bar_half_height], rgb, fade, SpriteBlend::Normal);
+            rect(out, [centre - w, y - bar_half_height, 2.0 * w, 2.0 * bar_half_height], rgb, fade, SpriteBlend::Normal);
         }
         let line = 1.5 * UNIT;
-        rect(out, [CENTRE - line / 2.0, y - tall / 2.0, line, tall], [255; 3], fade, SpriteBlend::Normal);
-        let arrow_x = CENTRE + last.arrow(now) * half;
+        rect(out, [centre - line / 2.0, y - tall / 2.0, line, tall], [255; 3], fade, SpriteBlend::Normal);
+        let arrow_x = centre + last.arrow(now) * half;
         let arrow_bottom = y - 3.0 * UNIT;
         // Textures are authored for a 768-high canvas.
         let k = 0.6 * size * 1080.0 / 768.0;
@@ -147,7 +147,7 @@ impl History {
             let abs = mark.offset.abs();
             let rgb = if abs < blue_frac { colours[2] } else if abs < green_frac { colours[1] } else { colours[0] };
             let alpha = 0.4 * (1.0 - (now - mark.time) / 10_000.0) * fade;
-            rect(out, [CENTRE + mark.offset * half - tick / 2.0, y - tall / 2.0, tick, tall], rgb, alpha, SpriteBlend::Additive);
+            rect(out, [centre + mark.offset * half - tick / 2.0, y - tall / 2.0, tick, tall], rgb, alpha, SpriteBlend::Additive);
         }
     }
 }
@@ -196,7 +196,7 @@ mod tests {
     fn colour_cells_dim_by_eight_percent_per_later_judgement() {
         let history = History { errors: Vec::new(), grades: (0..60).map(|i| (i as f32, 1)).collect() };
         let mut out = Vec::new();
-        history.draw(&mut out, Mode::Colour, 1.0, 59.5, &judge(), None);
+        history.draw(&mut out, Mode::Colour, 1.0, 59.5, &judge(), None, 1920.0);
         // Background first, then one sprite per cell.
         let width = 1920.0 / 3.0;
         assert_eq!(out[0].dst[0], 960.0 - width / 2.0);
@@ -219,7 +219,7 @@ mod tests {
     fn colour_never_written_cells_are_black_and_dimmed_by_every_judgement() {
         let history = History { errors: Vec::new(), grades: vec![(0.0, 0), (1.0, 5)] };
         let mut out = Vec::new();
-        history.draw(&mut out, Mode::Colour, 1.0, 1.5, &judge(), None);
+        history.draw(&mut out, Mode::Colour, 1.0, 1.5, &judge(), None, 1920.0);
         let cells = &out[1..];
         let black: Vec<_> = cells.iter().filter(|s| s.tint[..3] == [0.0, 0.0, 0.0]).collect();
         assert_eq!(black.len(), cells.len() - 2);
@@ -233,7 +233,7 @@ mod tests {
         let history = History { errors: vec![mark(0.0, 0.5)], grades: Vec::new() };
         let mut out = Vec::new();
         let arrow = ArrowTexture { slot: 7, w: 17.0, h: 8.0 };
-        history.draw(&mut out, Mode::Error, 1.0, 100.0, &judge(), Some(arrow));
+        history.draw(&mut out, Mode::Error, 1.0, 100.0, &judge(), Some(arrow), 1920.0);
         // background, 3 bands, centre line, arrow, 1 tick
         assert_eq!(out.len(), 7);
         let tall = 12.0 * UNIT;
@@ -259,7 +259,7 @@ mod tests {
     fn error_meter_without_texture_draws_a_downward_triangle() {
         let history = History { errors: vec![mark(0.0, 0.0)], grades: Vec::new() };
         let mut out = Vec::new();
-        history.draw(&mut out, Mode::Error, 1.0, 100.0, &judge(), None);
+        history.draw(&mut out, Mode::Error, 1.0, 100.0, &judge(), None, 1920.0);
         // background, 3 bands, line, 8 triangle rows, 1 tick
         assert_eq!(out.len(), 14);
         let rows = &out[5..13];

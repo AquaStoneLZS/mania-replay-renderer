@@ -3,6 +3,7 @@
 //! persistence. Business logic (their preset system) intentionally not
 //! ported; i18n lives in the UI layer.
 
+pub(crate) mod aspect;
 pub mod config_store;
 pub mod import;
 pub mod log;

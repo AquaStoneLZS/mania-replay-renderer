@@ -22,6 +22,9 @@ let searchInput = null;
 // Playback
 let autoSwitch = null;
 let scoreboardSwitch;
+let aspectSelect;
+let lastAspectChoice;
+let lastDetectedAspect;
 
 // Lane position
 let stageFollowSwitch = null;
@@ -378,6 +381,13 @@ export default {
     for (const panel of panels) layout.observe(panel);
     autoSwitch = $('auto-switch');
     scoreboardSwitch = $('scoreboard-switch');
+    aspectSelect = $('aspect-ratio');
+    aspectSelect.addEventListener('change', () => {
+      const aspectChoice = aspectSelect.value;
+      ctx.store.set({ aspectChoice });
+      void saveConfig({ aspect_ratio: aspectChoice }).catch(e => ctx.store.setStatus(errorMessage(e)));
+      aspectSelect.blur();
+    });
     stageFollowSwitch = $('stage-follow-switch');
     stagePanBlock = $('stage-pan-block');
     stagePanSlider = $('stage-pan-slider');
@@ -541,6 +551,15 @@ export default {
     autoSwitch.checked = isAuto;
     autoSwitch.disabled = !(isAuto ? s.osrPath : s.sessionKind === 'replay' && s.replayChartPath);
     if (scoreboardSwitch.checked !== s.scoreboard) scoreboardSwitch.checked = s.scoreboard;
+
+    if (lastAspectChoice !== s.aspectChoice || lastDetectedAspect !== s.detectedAspect || s.locale !== lastLocale) {
+      aspectSelect.value = s.aspectChoice;
+      lastAspectChoice = s.aspectChoice;
+      lastDetectedAspect = s.detectedAspect;
+      const key = s.aspectChoice !== 'auto' ? 'settings.followAspect'
+        : s.detectedAspect ? 'settings.gameAspect' : 'settings.fallbackAspect';
+      $('aspect-follow').textContent = window.I18N.t(key, { ratio: s.detectedAspect });
+    }
 
     // 轨道位置：开关/滑块读数；关闭开关（手动模式）才显示滑块
     // 块。滑块 value 只在读数不一致时写（拖动中 input 已同步 store，

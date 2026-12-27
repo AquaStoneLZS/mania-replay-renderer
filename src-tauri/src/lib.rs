@@ -115,6 +115,23 @@ fn osu_global_offset(osu_path: String) -> Value {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[tauri::command]
+async fn game_aspect_ratio(app: AppHandle, osu_path: Option<String>, render_mode: String) -> Value {
+    let aspect = shell::aspect::detect(&render_mode, osu_path.as_deref().map(Path::new), |index| {
+        let primary = app.primary_monitor().ok()??;
+        let monitor = if index == 0 {
+            primary
+        } else {
+            app.available_monitors().ok()?.into_iter()
+                .filter(|m| m.position() != primary.position())
+                .nth(index - 1)?
+        };
+        Some((monitor.size().width, monitor.size().height))
+    });
+    wrap_ok(json!({ "aspect": aspect }))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tauri::command]
 fn skins_list(osu_path: String) -> Value {
     wrap_ok(json!({ "skins": shell::skin_scanner::scan_skins(&osu_path) }))
 }
@@ -1564,6 +1581,7 @@ fn export_start(
     scroll_setting: Option<f64>,
     skip_mode: String,
     skip_at_ms: f64,
+    video_width: u32,
     video_height: u32,
     fps: u32,
     bitrate_mbps: u32,
@@ -1577,7 +1595,7 @@ fn export_start(
         (None, Some(chart)) => Source::Auto { chart: chart.into(), rate: auto_rate, date_text: auto_date },
         (None, None) => return wrap_err("nothing to export"),
     };
-    let mut video = match export::VideoSettings::new(video_height, fps, bitrate_mbps) {
+    let mut video = match export::VideoSettings::from_size(video_width, video_height, fps, bitrate_mbps) {
         Ok(video) => video,
         Err(e) => return wrap_err(&e),
     };
@@ -2389,6 +2407,7 @@ pub fn run() {
             osu_resolve_path,
             lazer_installed,
             osu_global_offset,
+            game_aspect_ratio,
             skins_list,
             skin_ini_read,
             skin_sound_read,

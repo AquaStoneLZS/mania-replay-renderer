@@ -182,10 +182,10 @@ const SELECT_MS: f64 = crate::gpu::songselect_draw::c::CONFIRM_MS as f64;
 const RESULTS_MS: f64 = results_draw::c::SEGMENT_MS as f64;
 const APPLAUSE_MS: f64 = results_draw::c::COVER_HOLD_UNTIL_MS as f64;
 
-/// Output video settings (GUI export dialog / CLI flags): 1080p, 1440p and
-/// 2160p render natively, 720p is the 1080p frames scaled down by FFmpeg.
+/// Below 1080p FFmpeg scales down the matching preview canvas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VideoSettings {
+    pub aspect: crate::render::AspectRatio,
     pub height: u32,
     pub fps: u32,
     pub bitrate_mbps: u32,
@@ -194,27 +194,34 @@ pub struct VideoSettings {
 
 impl Default for VideoSettings {
     fn default() -> Self {
-        Self { height: 1080, fps: 60, bitrate_mbps: 12, full_power: false }
+        Self { aspect: Default::default(), height: 1080, fps: 60, bitrate_mbps: 12, full_power: false }
     }
 }
 
 impl VideoSettings {
     pub fn new(height: u32, fps: u32, bitrate_mbps: u32) -> Result<Self, String> {
-        if ![720, 1080, 1440, 2160].contains(&height) {
-            return Err(format!("resolution must be 2160p, 1440p, 1080p or 720p, got {height}p"));
-        }
+        Self::from_size(height.saturating_mul(16) / 9, height, fps, bitrate_mbps)
+    }
+
+    pub fn from_size(width: u32, height: u32, fps: u32, bitrate_mbps: u32) -> Result<Self, String> {
+        use crate::render::AspectRatio;
+        let aspect = AspectRatio::from_size(width, height).filter(|aspect| match aspect {
+            AspectRatio::Wide16x9 => matches!(height, 720 | 1080 | 1440 | 2160),
+            AspectRatio::Standard4x3 => matches!(height, 768 | 960 | 1080 | 1200 | 1440 | 1536),
+            AspectRatio::Wide16x10 => matches!(height, 800 | 900 | 1050 | 1200 | 1600 | 2400),
+        }).ok_or_else(|| format!("unsupported resolution: {width}x{height}"))?;
         if !(1..=240).contains(&fps) {
             return Err(format!("frame rate must be 1–240 fps, got {fps}"));
         }
         if !(1..=200).contains(&bitrate_mbps) {
             return Err(format!("video bitrate must be 1–200 Mbps, got {bitrate_mbps}"));
         }
-        Ok(Self { height, fps, bitrate_mbps, full_power: false })
+        Ok(Self { aspect, height, fps, bitrate_mbps, full_power: false })
     }
 
-    /// Output frame size (16:9).
+    /// Output frame size in square pixels.
     pub fn size(&self) -> (u32, u32) {
-        (self.height * 16 / 9, self.height)
+        (self.height * self.aspect.width() / 1080, self.height)
     }
 
     /// The scale the frames render at ([`crate::gpu::render_scale`]).

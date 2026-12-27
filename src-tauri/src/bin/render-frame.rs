@@ -238,10 +238,10 @@ fn main() -> ExitCode {
             eprintln!("GPU capture requires positive dimensions and one replay frame");
             return ExitCode::from(2);
         }
-        // 1440p and 2160p render natively, as the export does; any other
-        // size is a resize of the 1080p frame.
-        let native = matches!((width, height), (2560, 1440) | (3840, 2160));
-        let scale = if native { height as f32 / 1080.0 } else { 1.0 };
+        // Keep arbitrary diagnostic sizes bounded, as before.
+        let aspect = osr_reply_loader::render::AspectRatio::from_size(width, height).unwrap_or_default();
+        let scale = export::VideoSettings::from_size(width, height, 60, 12)
+            .map_or(1.0, |settings| settings.render_scale());
         let result = (|| {
             let _scale = RenderScaleGuard::set(scale);
             let osu_root = osr_reply_loader::shell::osu_path::auto_detect();
@@ -250,6 +250,7 @@ fn main() -> ExitCode {
                 &source, osu_root.as_deref().map(Path::new), &skin_dirs, score_mode, &Default::default(), &font,
             )?;
             let session = &mut replay.session;
+            session.set_aspect_ratio(aspect);
             // Song-select beat pulse: the audition starts at PreviewTime (the
             // song-length fallback needs decoded audio, which this tool skips).
             if replay.resources.preview_time_ms >= 0 {
@@ -262,7 +263,7 @@ fn main() -> ExitCode {
             if render_mode == osr_reply_loader::session::RenderMode::Lazer {
                 let spec = osr_reply_loader::lazer::play::scene_spec(&replay.chart_path, lazer_stack.as_deref(), None, Some(Path::new(path)))?;
                 session.set_lazer_scene(spec)?;
-                if !native {
+                if osr_reply_loader::render::AspectRatio::from_size(width, height).is_none() {
                     session.set_lazer_hud_canvas(width, height);
                 }
             }
@@ -290,7 +291,7 @@ fn main() -> ExitCode {
                 SceneFrame::Play(now_ms)
             };
             session.prepare_gpu(scene);
-            let mut gpu = OffscreenRenderer::with_scale(scale)?;
+            let mut gpu = OffscreenRenderer::with_aspect(aspect, scale)?;
             let mut pixels = Vec::new();
             gpu.submit(session.gpu_frame()?)?;
             gpu.write_oldest(&mut pixels)?;

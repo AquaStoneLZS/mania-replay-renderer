@@ -312,6 +312,14 @@ impl WasmPreview {
         self.session.set_gpu_tier(tier);
     }
 
+    #[wasm_bindgen(js_name = setAspectRatio)]
+    pub fn set_aspect_ratio(&mut self, width: u32, height: u32) -> Result<(), JsValue> {
+        let aspect = crate::render::AspectRatio::from_size(width, height)
+            .ok_or_else(|| JsValue::from_str("unsupported aspect ratio"))?;
+        self.session.set_aspect_ratio(aspect);
+        Ok(())
+    }
+
     #[wasm_bindgen(js_name = setStageLayout)]
     pub fn set_stage_layout(&mut self, follow_skin: bool, pan_x: f32) {
         self.session.set_stage_layout(follow_skin, pan_x);

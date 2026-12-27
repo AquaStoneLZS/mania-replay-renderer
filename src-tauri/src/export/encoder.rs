@@ -97,7 +97,9 @@ pub fn encode(
     progress(Progress::Rendering { done: 0, total });
     let encoder = select_encoder(ffmpeg, video_settings)?;
     eprintln!("H.264 encoder: {}", encoder.name);
-    let mut gpu = OffscreenRenderer::for_export(video_settings.full_power, video_settings.render_scale())?;
+    let mut gpu = OffscreenRenderer::for_export(
+        video_settings.full_power, video_settings.render_scale(), video_settings.aspect,
+    )?;
     eprintln!("Video pipe: {}", gpu.pixel_format());
     let mut command = ffmpeg_command(ffmpeg);
     command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-n"]);

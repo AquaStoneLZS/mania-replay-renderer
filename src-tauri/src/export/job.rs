@@ -83,6 +83,7 @@ pub fn run(
     let mut input = super::open(
         &job.source, job.osu_root.as_deref(), &job.skin_dirs, &job.score_mode, &job.profile, &job.font,
     )?;
+    input.session.set_aspect_ratio(job.video.aspect);
     input.session.set_render_mode(job.render_mode);
     // The lazer scene's gameplay sample files, kept past the scene's
     // own use of its files.

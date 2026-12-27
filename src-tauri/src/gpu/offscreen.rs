@@ -5,11 +5,9 @@ use std::io::Write;
 use std::sync::mpsc;
 use std::{thread, time::Duration};
 
+use crate::render::AspectRatio;
 use super::pipeline::{GpuFrame, GpuRenderer, sampler_anisotropy};
 
-/// The virtual frame the draw lists are built in; the target is this times
-/// the render scale.
-const VIRTUAL_SIZE: (u32, u32) = (1920, 1080);
 const BUFFER_COUNT: usize = 3;
 
 // The HD 630 report ends after Vulkan adapter selection. Bypass device
@@ -105,6 +103,7 @@ struct Pending {
     device: wgpu::Device,
     buffer: wgpu::Buffer,
     submission: wgpu::SubmissionIndex,
+    rgba_width: Option<u32>,
     mapped: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
 }
 
@@ -119,17 +118,19 @@ pub struct OffscreenRenderer {
 
 impl OffscreenRenderer {
     pub fn new() -> Result<Self, String> {
-        Self::for_export(false, 1.0)
+        Self::with_scale(1.0)
     }
 
-    /// A target `scale` times the virtual 1920×1080 frame (see
-    /// [`super::render_scale`]).
     pub fn with_scale(scale: f32) -> Result<Self, String> {
-        Self::for_export(false, scale)
+        Self::with_aspect(AspectRatio::default(), scale)
     }
 
-    pub(crate) fn for_export(full_power: bool, scale: f32) -> Result<Self, String> {
-        pollster::block_on(Self::request(full_power, scale))
+    pub fn with_aspect(aspect: AspectRatio, scale: f32) -> Result<Self, String> {
+        Self::for_export(false, scale, aspect)
+    }
+
+    pub(crate) fn for_export(full_power: bool, scale: f32, aspect: AspectRatio) -> Result<Self, String> {
+        pollster::block_on(Self::request(full_power, scale, aspect))
             .map_err(|error| format!("export GPU initialization failed: {error}"))
     }
 
@@ -142,7 +143,7 @@ impl OffscreenRenderer {
         if self.nv12.is_some() { "nv12" } else { "rgba" }
     }
 
-    async fn request(full_power: bool, scale: f32) -> Result<Self, String> {
+    async fn request(full_power: bool, scale: f32, aspect: AspectRatio) -> Result<Self, String> {
         eprintln!("GPU init: selecting adapter");
         // Allow a process-local DX12 comparison without loading Vulkan at all.
         let backends = if cfg!(windows) && wgpu::Backends::from_env() == Some(wgpu::Backends::DX12) {
@@ -153,24 +154,24 @@ impl OffscreenRenderer {
         let adapter = hardware_adapter(backends).await?;
         let info = adapter.get_info();
         if !cfg!(windows) || info.backend != wgpu::Backend::Vulkan {
-            return Self::create(adapter, full_power, scale).await;
+            return Self::create(adapter, full_power, scale, aspect).await;
         }
         if avoid_vulkan(info.vendor, &info.name) {
             eprintln!("GPU init: bypassing Vulkan device creation on Intel HD 630, selecting DX12");
             drop(adapter);
         } else {
-            match Self::create(adapter, full_power, scale).await {
+            match Self::create(adapter, full_power, scale, aspect).await {
                 Ok(renderer) => return Ok(renderer),
                 Err(error) => eprintln!("GPU init: Vulkan failed ({error}), retrying DX12"),
             }
         }
         let dx12 = hardware_adapter(wgpu::Backends::DX12).await?;
-        Self::create(dx12, full_power, scale).await
+        Self::create(dx12, full_power, scale, aspect).await
     }
 
-    async fn create(adapter: wgpu::Adapter, full_power: bool, scale: f32) -> Result<Self, String> {
+    async fn create(adapter: wgpu::Adapter, full_power: bool, scale: f32, aspect: AspectRatio) -> Result<Self, String> {
         let scaled = |v: u32| (v as f32 * scale).round() as u32;
-        let (width, height) = (scaled(VIRTUAL_SIZE.0), scaled(VIRTUAL_SIZE.1));
+        let (width, height) = (scaled(aspect.width()), scaled(1080));
         eprintln!("GPU init: requesting device");
         let limits = adapter.limits();
         let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
@@ -205,7 +206,7 @@ impl OffscreenRenderer {
         eprintln!("GPU init: readback buffers");
         let buffers = (0..BUFFER_COUNT).map(|_| device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("mania export readback"),
-            size: if nv12.is_some() { nv12_bytes((width, height)) } else { u64::from(width) * 4 * u64::from(height) },
+            size: if nv12.is_some() { nv12_bytes((width, height)) } else { u64::from(super::padded_bytes_per_row(width)) * u64::from(height) },
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })).collect();
@@ -242,9 +243,7 @@ impl OffscreenRenderer {
                     buffer,
                     layout: wgpu::TexelCopyBufferLayout {
                         offset: 0,
-                        // A multiple of 256 at every export width
-                        // (1920, 2560, 3840), as wgpu requires.
-                        bytes_per_row: Some(self.texture.width() * 4),
+                        bytes_per_row: Some(super::padded_bytes_per_row(self.texture.width())),
                         rows_per_image: Some(self.texture.height()),
                     },
                 },
@@ -257,7 +256,8 @@ impl OffscreenRenderer {
             let _ = tx.send(result);
         });
         let buffer = self.buffers.pop().expect("reserved readback slot");
-        Ok(Pending { device: self.gpu.device.clone(), buffer, submission, mapped })
+        let rgba_width = self.nv12.is_none().then_some(self.texture.width());
+        Ok(Pending { device: self.gpu.device.clone(), buffer, submission, mapped, rgba_width })
     }
 
     pub fn write_oldest(&mut self, writer: &mut impl Write) -> Result<bool, String> {
@@ -314,7 +314,14 @@ impl Pending {
         let result = {
             let view = buffer.slice(..).get_mapped_range()
                 .map_err(|e| format!("read mapped GPU buffer: {e}"))?;
-            writer.write_all(&view)
+            // GPU texture copies require aligned rows. The encoder and PNG
+            // sampler consume tightly packed pixels. NV12 is already packed.
+            if let Some(width) = self.rgba_width.filter(|&w| super::padded_bytes_per_row(w) != w * 4) {
+                view.chunks_exact(super::padded_bytes_per_row(width) as usize)
+                    .try_for_each(|row| writer.write_all(&row[..width as usize * 4]))
+            } else {
+                writer.write_all(&view)
+            }
         };
         buffer.unmap();
         result.map_err(|e| format!("write video frame: {e}"))

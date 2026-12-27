@@ -9,7 +9,7 @@ use crate::judge::{
 };
 use crate::osr::Replay;
 use crate::osu::Beatmap;
-use crate::render::{chart_scroll_speed_px_per_ms, scroll, FrameParams, StageRenderer};
+use crate::render::{chart_scroll_speed_px_per_ms, scroll, AspectRatio, FrameParams, StageRenderer};
 use crate::skin::{ElementKind, LoadedSkin};
 
 pub enum SceneFrame {
@@ -87,7 +87,7 @@ impl LazerState {
             pp_difficulty: None,
             pp_mods: crate::lazer_play::hud::performance::Mods::from_replay(replay, f64::from(rate)),
             recorded_counts: replay.and_then(Replay::lazer_counts),
-            hud_canvas: [1920.0, 1080.0],
+            hud_canvas: AspectRatio::default().canvas(),
             current: Vec::new(),
             consumed: 0,
             quads: Vec::new(),
@@ -167,6 +167,7 @@ pub struct RenderSession {
     notes_end_ms: f32,
     #[cfg(target_arch = "wasm32")]
     pub(crate) keys: usize,
+    aspect: AspectRatio,
     /// 轨道布局（UI 开关/滑块，setStageLayout）：true = 跟随皮肤
     /// ColumnStart（默认）；false = 居中 + `stage_pan_x`。
     stage_follow_skin: bool,
@@ -472,6 +473,7 @@ impl RenderSession {
             notes_end_ms: last_hit_ms,
             #[cfg(target_arch = "wasm32")]
             keys,
+            aspect: AspectRatio::default(),
             stage_follow_skin: true,
             stage_pan_x: 0.0,
             bg_brightness: None,
@@ -622,6 +624,7 @@ impl RenderSession {
             notes_end_ms: last_hit_ms,
             #[cfg(target_arch = "wasm32")]
             keys,
+            aspect: AspectRatio::default(),
             stage_follow_skin: true,
             stage_pan_x: 0.0,
             bg_brightness: None,
@@ -888,7 +891,7 @@ impl RenderSession {
             "previous" => (state.row.saturating_sub(1), true),
             "next" => ((state.row + 1).min(diffs.len() - 1), true),
             "toggle" => (state.row, !state.expanded),
-            "click" => match select::hit_row(x, y, time, state, data, &self.gpu_skin)? {
+            "click" => match select::hit_row(x, y, time, state, data, &self.gpu_skin, self.aspect.width() as f32 / (1080.0 / 768.0))? {
                 Some(row) => (row, true),
                 None => (state.row, !state.expanded),
             },
@@ -922,7 +925,7 @@ impl RenderSession {
                 let t = timeline::real(f64::from(time), rate);
                 let changes = timeline::changes(&spec.carousel, actions, rate);
                 let size = crate::lazer_play::hud::HudViewport::new(self.lazer.hud_canvas).size;
-                select::hit_difficulty(spec, size, &changes, t, x * size[0] / (768.0 * 16.0 / 9.0), y * size[1] / 768.0)?
+                select::hit_difficulty(spec, size, &changes, t, x, y)?
             }
             _ => return None,
         };
@@ -1123,7 +1126,7 @@ impl RenderSession {
             now_ms,
             scroll_px_per_ms,
             // Keep the preview size in sync with the GPU viewport and HTML canvas.
-            canvas_w: 1920,
+            canvas_w: self.aspect.width(),
             canvas_h: 1080,
             stage_centered: !self.stage_follow_skin,
             stage_pan_x: self.stage_pan_x,
@@ -1281,6 +1284,7 @@ impl RenderSession {
         let params = self.advance(now_ms);
         let tier = self.gpu_tier;
         let tail_fade_end = self.tail_fade_end_ms();
+        let width = params.canvas_w as f32;
         {
             let RenderSession {
                 notes,
@@ -1305,11 +1309,11 @@ impl RenderSession {
                 if let Some(meta) = gpu_skin.meta_dynamic("__bg__") {
                     if meta.decoded && meta.w > 0 && meta.h > 0 {
                         let (bw, bh) = (meta.w as f32, meta.h as f32);
-                        let cover = (1920.0 / bw).max(1080.0 / bh);
+                        let cover = (width / bw).max(1080.0 / bh);
                         gpu_draw_list.push(crate::gpu::Sprite {
                             tex: meta.slot,
                             tint: [1.0, 1.0, 1.0, 1.0],
-                            dst: [(1920.0 - bw * cover) / 2.0, (1080.0 - bh * cover) / 2.0, bw * cover, bh * cover],
+                            dst: [(width - bw * cover) / 2.0, (1080.0 - bh * cover) / 2.0, bw * cover, bh * cover],
                             uv: [0.0, 0.0, 1.0, 1.0],
                             angle: 0.0,
                             mode: crate::gpu::SpriteBlend::Normal,
@@ -1321,7 +1325,7 @@ impl RenderSession {
                     gpu_draw_list.push(crate::gpu::Sprite {
                         tex: crate::gpu::SLOT_WHITE,
                         tint: [0.0, 0.0, 0.0, 1.0],
-                        dst: [0.0, 0.0, 1920.0, 1080.0],
+                        dst: [0.0, 0.0, self.aspect.width() as f32, 1080.0],
                         uv: [0.0, 0.0, 1.0, 1.0],
                         angle: 0.0,
                         mode: crate::gpu::SpriteBlend::Normal,
@@ -1352,7 +1356,7 @@ impl RenderSession {
                         });
                     self.meter_history.draw(
                         gpu_draw_list, self.meter_mode, self.meter_size,
-                        now_ms - self.now_offset_ms, &self.judge, arrow,
+                        now_ms - self.now_offset_ms, &self.judge, arrow, width,
                     );
                 }
                 if now_ms > tail_fade_start {
@@ -1364,14 +1368,14 @@ impl RenderSession {
                     if let Some(meta) = gpu_skin.meta_dynamic("__bg__") {
                         if meta.decoded && meta.w > 0 && meta.h > 0 {
                             let (bw, bh) = (meta.w as f32, meta.h as f32);
-                            let cover = (1920.0 / bw).max(1080.0 / bh);
+                            let cover = (width / bw).max(1080.0 / bh);
                             gpu_draw_list.insert(
                                 0,
                                 crate::gpu::Sprite {
                                     tex: meta.slot,
                                     tint: [1.0, 1.0, 1.0, 1.0],
                                     dst: [
-                                        (1920.0 - bw * cover) / 2.0,
+                                        (width - bw * cover) / 2.0,
                                         (1080.0 - bh * cover) / 2.0,
                                         bw * cover,
                                         bh * cover,
@@ -1507,7 +1511,7 @@ impl RenderSession {
         crate::gpu::songselect_draw::build_interactive_draw_list(
             list,
             &self.gpu_skin,
-            1920.0,
+            self.aspect.width() as f32,
             1080.0,
             bg,
             data,
@@ -1529,12 +1533,11 @@ impl RenderSession {
         // advance（每帧重放判定前缀纯属浪费）——静态层键只看
         // canvas 尺寸/亮度/stage 布局（ensure_static_layer）。stage 参数
         // 必须与游玩帧一致：键是实现细节，参数失配会让每次进出场景段
-        // 都白重建一轮静态层。尺寸 1920×1080 与 advance/VIEWPORT 的
-        // 画布常量同源（gpu/mod.rs、index.html 三处同步纪律）。
+        // 都白重建一轮静态层。
         let params = crate::render::FrameParams {
             now_ms: 0.0,
             scroll_px_per_ms: 0.0,
-            canvas_w: 1920,
+            canvas_w: self.aspect.width(),
             canvas_h: 1080,
             stage_centered: !self.stage_follow_skin,
             stage_pan_x: self.stage_pan_x,
@@ -1722,7 +1725,7 @@ impl RenderSession {
             crate::gpu::results_draw::build_results_draw_list(
                 gpu_draw_list,
                 &scene,
-                1920.0,
+                self.aspect.width() as f32,
                 1080.0,
                 bg,
                 t_rel,
@@ -1792,6 +1795,17 @@ impl RenderSession {
         }
         self.render_mode = mode;
         self.apply_play_timing();
+    }
+
+    /// The stage, scene overlays and hit tests share one virtual frame.
+    pub fn set_aspect_ratio(&mut self, aspect: AspectRatio) {
+        self.aspect = aspect;
+        self.lazer.cancel_tiles();
+        self.lazer.select_cache = None;
+        self.lazer.hud_canvas = aspect.canvas();
+        if let Some(scene) = self.lazer.scene.as_mut() {
+            scene.set_surface(aspect.canvas());
+        }
     }
 
     /// Requested canvas dimensions of the native frame sampler.
@@ -1915,6 +1929,7 @@ impl RenderSession {
         if let Some(brightness) = self.bg_brightness {
             scene.set_bg_brightness(brightness);
         }
+        scene.set_surface(self.aspect.canvas());
         self.lazer.scene = Some(scene);
         self.update_lazer_scroll();
         self.lazer.completed_at = self.last_judgement_ms();
@@ -1994,7 +2009,7 @@ impl RenderSession {
     // background quad, not the stable texture cached for the CPU fallback.
     fn ensure_lazer_static_layer(&mut self) {
         let scale = self.gpu_skin.render_scale();
-        let size = [1920.0, 1080.0].map(|v| (v * scale).round() as u32);
+        let size = self.aspect.canvas().map(|v| (v * scale).round() as u32);
         if !self.renderer.cached_static_layer().is_some_and(|(_, w, h, _)| [w, h] == size) {
             self.select_static_layer();
         }
@@ -2121,7 +2136,7 @@ impl RenderSession {
         self.gpu_draw_list.push(crate::gpu::Sprite {
             tex: crate::gpu::SLOT_WHITE,
             tint: [0.0, 0.0, 0.0, 1.0],
-            dst: [0.0, 0.0, 1920.0, 1080.0],
+            dst: [0.0, 0.0, self.aspect.width() as f32, 1080.0],
             uv: [0.0, 0.0, 1.0, 1.0],
             angle: 0.0,
             mode: crate::gpu::SpriteBlend::Normal,
@@ -2145,7 +2160,7 @@ impl RenderSession {
         self.gpu_draw_list.push(crate::gpu::Sprite {
             tex: crate::gpu::SLOT_WHITE,
             tint: [0.0, 0.0, 0.0, 1.0],
-            dst: [0.0, 0.0, 1920.0, 1080.0],
+            dst: [0.0, 0.0, self.aspect.width() as f32, 1080.0],
             uv: [0.0, 0.0, 1.0, 1.0],
             angle: 0.0,
             mode: crate::gpu::SpriteBlend::Normal,
@@ -2194,7 +2209,7 @@ impl RenderSession {
         self.gpu_draw_list.push(crate::gpu::Sprite {
             tex: crate::gpu::SLOT_WHITE,
             tint: [0.0, 0.0, 0.0, 1.0],
-            dst: [0.0, 0.0, 1920.0, 1080.0],
+            dst: [0.0, 0.0, self.aspect.width() as f32, 1080.0],
             uv: [0.0, 0.0, 1.0, 1.0],
             angle: 0.0,
             mode: crate::gpu::SpriteBlend::Normal,
@@ -2208,16 +2223,16 @@ impl RenderSession {
             SceneFrame::Play(ms) => {
                 self.render_play_frame(ms);
                 if let Some(countdown) = self.opening.countdown {
-                    countdown.draw(&mut self.gpu_draw_list, &self.gpu_skin, ms);
+                    countdown.draw(&mut self.gpu_draw_list, &self.gpu_skin, ms, self.aspect.width() as f32);
                 }
                 let (now, start, rate) = (f64::from(ms), f64::from(self.play_start_ms), f64::from(self.rate));
                 if let Some(skip) = self.skip {
-                    skip.draw_button(&mut self.gpu_draw_list, &self.gpu_skin, now, start, rate);
+                    skip.draw_button(&mut self.gpu_draw_list, &self.gpu_skin, now, start, rate, self.aspect.width() as f32);
                 }
                 self.draw_scoreboard(ms);
                 self.blend_select_exit(ms);
                 if let Some(skip) = self.skip {
-                    skip.draw_flash(&mut self.gpu_draw_list, now, start, rate);
+                    skip.draw_flash(&mut self.gpu_draw_list, now, start, rate, self.aspect.width() as f32);
                 }
             }
             SceneFrame::Results(ms) => self.render_results_frame(ms),
@@ -2771,6 +2786,35 @@ fn replay_session_with_images(images: HashMap<String, Vec<u8>>) -> RenderSession
     );
     let chart = include_str!("../tests/fixtures/Cardboard Box - He He He (DannyPX) [SPEEEDDD!!!].osu");
     RenderSession::from_replay(replay, chart, images, "").unwrap()
+}
+
+#[test]
+fn changing_aspect_replaces_the_cpu_canvas_and_matches_the_gpu_viewport() {
+    use crate::lazer_play::{SceneSpec, spec::StageSpec};
+
+    let mut session = replay_session();
+    session.set_stage_layout(false, 0.0);
+    session.set_lazer_scene(SceneSpec::new(StageSpec::unskinned(4), Default::default())).unwrap();
+    for mode in [RenderMode::Stable, RenderMode::Lazer] {
+        session.set_render_mode(mode);
+        for aspect in [AspectRatio::Wide16x9, AspectRatio::Standard4x3, AspectRatio::Wide16x10, AspectRatio::Wide16x9] {
+            session.set_aspect_ratio(aspect);
+            session.frame_prepare(15_000.0);
+            let frame = session.cpu_frame().unwrap();
+            assert_eq!((frame.width(), frame.height()), (aspect.width(), 1080));
+            let state = session.render_state();
+            let quads = session.lazer.quads.clone();
+            session.prepare_gpu(SceneFrame::Play(15_000.0));
+            assert_eq!(session.render_state(), state);
+            let gpu = session.gpu_frame().unwrap();
+            assert_eq!((gpu.static_layer.1, gpu.static_layer.2), (aspect.width(), 1080));
+            assert_eq!(gpu.sprites[0].dst, [0.0, 0.0, aspect.width() as f32, 1080.0]);
+            if mode == RenderMode::Lazer {
+                assert_eq!(gpu.quads, quads);
+                assert!(!gpu.quads.is_empty());
+            }
+        }
+    }
 }
 
 #[test]

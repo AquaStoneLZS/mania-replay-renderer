@@ -12,7 +12,7 @@ An offline replay renderer for osu!mania, built entirely by AI: drop in a `.osr`
 - **lazer render mode** uses assets from your local osu!lazer installation for song select, loading, gameplay and results (experimental). Custom HUDs support scrolling keypress bars and both standard and Argon judgement counters. Previews and exports use the classic results screen even if you enable the new one in-game.
 - **Your own skins**: use skin folders or `.osk` files directly; stack several skins; missing elements are filled in by a built-in default skin, so rendering never fails on any key count.
 - **What you preview is what you export**: preview and export share the same rendering code.
-- **Hardware-encoded export**: NVENC / AMF / QSV, 4K / 1440p / 1080p / 720p, up to 240 fps.
+- **Hardware-encoded export**: NVENC / AMF / QSV, with 16:9, 16:10 and 4:3 output at up to 240 fps.
 - **Export queue**: keep adding exports while one runs; they finish one by one. A beatmap without a replay can be exported as an Auto play.
 - **Recent replays**: the start page lists your local stable and lazer mania replays, grouped by beatmap, with filters and search.
 
@@ -21,7 +21,7 @@ An offline replay renderer for osu!mania, built entirely by AI: drop in a `.osr`
 2. Windows 10 / 11 x64 and the WebView2 runtime are required (Windows 11 and recently updated Windows 10 already include it).
 3. Having osu!stable installed and launched at least once is recommended, so beatmaps are found automatically. It also works without stable: beatmaps are looked up in imported packs and your local osu!lazer, and the stable render mode then only has the built-in default skin.
 4. Drop an `.osr` onto the window, or pick a replay from the list on the start page.
-5. Choose a skin in **Settings → Skins**, close Settings and scrub the timeline to preview. Click **Export MP4** in the bottom bar and pick resolution, frame rate, bitrate and destination.
+5. Choose a skin in **Settings → Skins**. Preview and export follow the gameplay aspect ratio of the selected osu! client by default, with 16:9 as the fallback. You can lock the ratio to 16:9, 4:3 or 16:10 in **Settings → Display & rendering**. Close Settings and scrub the timeline to preview. Click **Export MP4** in the bottom bar and pick resolution, frame rate, bitrate and destination.
 6. See the [user guide (Chinese)](docs/release/使用说明.txt) for export settings, offset, hit-error bars, scene fonts and command-line options.
 
 Playback shortcuts are suspended while a text field has focus.
@@ -66,7 +66,7 @@ Pass an `.osu` beatmap as the first argument to export its Auto play (`--rate` s
 |---|---|
 | `--render-mode stable\|lazer` | Render mode, default `stable` |
 | `--score-mode v1\|v2\|lazer` | Scoring rules, default `v1` |
-| `--resolution 2160p\|1440p\|1080p\|720p`, `--fps`, `--bitrate` | Output format, default 1080p60, H.264 12 Mbps |
+| `--resolution WIDTHxHEIGHT`, `--fps`, `--bitrate` | Use a [supported size](docs/dev/export.md) such as `1600x1200` or `1920x1200`. For 16:9 you can also use `720p`, `1080p`, `1440p` or `2160p`. Default is 1080p60, H.264 at 12 Mbps |
 | `--full-power` | Full-power mode: NV12 conversion on the GPU, less transfer |
 | `--score-meter`, `--score-meter-size`, `--progress-bar` | Hit-error bar and progress bar styles |
 | `--stage center`, `--stage-pan` | Stage position: centered, then panned |

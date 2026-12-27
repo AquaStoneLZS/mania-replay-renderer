@@ -29,8 +29,8 @@ use crate::gpu::{
     GpuSkin, Sprite, SpriteBlend, SLOT_STATIC, SLOT_WHITE,
 };
 
-/// Destination, UV, tint, and texture size / sampling / rotation.
-const INSTANCE_FLOATS: usize = 16;
+/// Destination, UV, tint, texture size / sampling / rotation, and viewport width.
+const INSTANCE_FLOATS: usize = 17;
 const INSTANCE_BYTES: usize = INSTANCE_FLOATS * 4;
 const QUAD_BYTES: usize = QUAD_FLOATS * 4;
 // A common ceiling keeps the mip base consistent on desktop and WebView.
@@ -47,8 +47,7 @@ pub struct GpuDevice {
     surface: wgpu::Surface<'static>,
     format: wgpu::TextureFormat,
     alpha_mode: wgpu::CompositeAlphaMode,
-    /// `canvas.width`/`canvas.height` at attach (the preview canvas is a
-    /// fixed 1920×1080; reconfigured if it ever differs).
+    /// Initial canvas size. A different aspect reconfigures the same surface.
     canvas_size: (u32, u32),
     /// Real max texture dimension — oversize skin art (投皮 128×40000
     /// bodies) is nearest-downsampled to fit instead of failing the device.
@@ -255,9 +254,8 @@ impl GpuRenderer {
         });
         // No viewport uniform: on WebGPU a uniform-mapped viewport never
         // reaches the shader (every vertex clips — bare quad red, uniform-
-        // mapped quad magenta in the tier bisection). The canvas is a
-        // fixed 1920x1080 (WasmPreview hardcodes it), so the shader carries
-        // VIEWPORT as a compile-time constant. Group 0: sampler + texture.
+        // mapped quad magenta in the tier bisection). Pass the viewport
+        // width with the geometry so switching aspect keeps the device.
         let tex_bind_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("tex"),
@@ -318,6 +316,11 @@ impl GpuRenderer {
                     format: wgpu::VertexFormat::Float32x4,
                     offset: 48,
                     shader_location: 3,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32,
+                    offset: 64,
+                    shader_location: 4,
                 },
             ],
         })];
@@ -845,6 +848,7 @@ impl GpuRenderer {
             self.lazer_revision = skin.lazer.revision;
         }
         let (static_rgba, static_w, static_h, static_version) = static_layer;
+        let canvas_width = (static_w as f32 / scale).round();
         if self.static_uploaded != Some((static_w, static_h, static_version)) {
             self.upload_texture(SLOT_STATIC, static_w, static_h, static_rgba)?;
             self.static_uploaded = Some((static_w, static_h, static_version));
@@ -863,6 +867,7 @@ impl GpuRenderer {
             f[12..14].copy_from_slice(&size);
             f[14] = self.anisotropy;
             f[15] = sp.angle;
+            f[16] = canvas_width;
             for v in f {
                 data.extend_from_slice(&v.to_le_bytes());
             }
@@ -888,7 +893,12 @@ impl GpuRenderer {
             self.quad_buf = Self::make_quad_buffer(&self.device, self.quad_cap);
         }
         if !all_quads.is_empty() {
-            let bytes: Vec<u8> = all_quads.iter().flat_map(pack).flat_map(f32::to_le_bytes).collect();
+            let bytes: Vec<u8> = all_quads.iter().enumerate().flat_map(|(i, quad)| {
+                let mut data = pack(quad);
+                // Offscreen layer children already use BlurLayer::projection.
+                data[7] = if i < quads.len() { canvas_width } else { 1920.0 };
+                data
+            }).flat_map(f32::to_le_bytes).collect();
             self.queue.write_buffer(&self.quad_buf, 0, &bytes);
         }
         self.record_blur_layers(encoder, blur_layers, quads.len())?;

@@ -651,6 +651,10 @@ pub(crate) fn build_interactive_draw_list(
     out.clear();
     let k = canvas_h / 768.0; // x768 逻辑 → 屏幕像素（唯一比例）
     let w768 = canvas_w / k;
+    // stable 实机录像反推: at 4:3 the mode button starts at x=192
+    // instead of 224. The profile shares its shift, the back button does not.
+    let compact = w768 <= 1024.0;
+    let bottom_dx = if compact { -32.0 } else { 0.0 };
     let t = t_ms.clamp(0.0, c::SEGMENT_MS);
     let layout = &gpu_skin.layout;
 
@@ -745,13 +749,16 @@ pub(crate) fn build_interactive_draw_list(
     // ================= 用户面板（压在 selection-mode 大图之下）
     let start = out.len();
     draw_user_panel(out, gpu_skin, k, data, a);
+    for sp in &mut out[start..] {
+        sp.dst[0] += bottom_dx * k;
+    }
     mark(out, start, Group::Down);
 
     // ================= 分组 tab（wiki：142×24 左上锚、乘色）
     let start = out.len();
     if let Some(meta) = gpu_skin.meta(&ElementKind::SelectionTab).filter(|m| m.decoded) {
         let (tw, th) = (tex_w(meta), tex_h(meta));
-        for from_right in c::TAB_CENTRES_FROM_RIGHT {
+        for from_right in c::TAB_CENTRES_FROM_RIGHT.into_iter().skip(usize::from(compact)) {
             let cx = w768 - from_right;
             out.push(textured(meta, (cx - tw / 2.0) * k, (c::TAB_CENTRE_Y - th / 2.0) * k, tw * k, th * k, a));
         }
@@ -771,13 +778,13 @@ pub(crate) fn build_interactive_draw_list(
     {
         if let Some(meta) = gpu_skin.meta_anim(kind, t).filter(|m| m.decoded) {
             let (bw, bh) = (tex_w(meta), tex_h(meta));
-            out.push(textured(meta, c::BAR_BTN_XS[i] * k, (c::BAR_BTN_BOTTOM - bh) * k, bw * k, bh * k, a));
+            out.push(textured(meta, (c::BAR_BTN_XS[i] + bottom_dx) * k, (c::BAR_BTN_BOTTOM - bh) * k, bw * k, bh * k, a));
         }
     }
     if let Some(meta) = gpu_skin.meta(&ElementKind::ModeManiaSmall).filter(|m| m.decoded) {
         let (mw, mh) = (tex_w(meta), tex_h(meta));
         let (cx, cy) = c::MODE_ICON_CENTRE;
-        out.push(textured(meta, (cx - mw / 2.0) * k, (cy - mh / 2.0) * k, mw * k, mh * k, a));
+        out.push(textured(meta, (cx + bottom_dx - mw / 2.0) * k, (cy - mh / 2.0) * k, mw * k, mh * k, a));
     }
     mark(out, start, Group::Down);
 
@@ -1142,10 +1149,10 @@ fn draw_carousel(
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn hit_row(
     x: f32, y: f32, t_ms: f32, selection: crate::intro::Selection, data: &SsData, gpu_skin: &GpuSkin,
+    w768: f32,
 ) -> Option<Option<usize>> {
     let bar_h = gpu_skin.meta(&ElementKind::MenuButtonBackground)
         .filter(|m| m.decoded).map(tex_h).unwrap_or(c::PANEL_H_FALLBACK);
-    let w768 = 768.0 * 16.0 / 9.0;
     let pull = c::ENTER_X_PULL * approach(c::ENTER_X_K, t_ms);
     carousel_layout(data.diffs.len(), data.above.len(), data.below.len(), selection, t_ms, w768)
         .into_iter()

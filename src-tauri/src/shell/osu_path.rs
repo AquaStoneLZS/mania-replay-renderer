@@ -139,11 +139,15 @@ pub fn get_skins_path(osu_path: &str) -> PathBuf {
     PathBuf::from(osu_path).join("Skins")
 }
 
-/// Read the current Windows user's universal offset (osu 官方 wiki).
-pub fn global_offset_ms(osu_path: &Path) -> Option<i16> {
+pub(super) fn user_cfg(osu_path: &Path) -> Option<String> {
     let user = std::env::var("USERNAME").ok()?;
     let cfg = std::fs::read(osu_path.join(format!("osu!.{user}.cfg"))).ok()?;
-    parse_global_offset(&String::from_utf8_lossy(&cfg))
+    Some(String::from_utf8_lossy(&cfg).into_owned())
+}
+
+/// Read the current Windows user's universal offset (osu 官方 wiki).
+pub fn global_offset_ms(osu_path: &Path) -> Option<i16> {
+    parse_global_offset(&user_cfg(osu_path)?)
 }
 
 fn parse_global_offset(cfg: &str) -> Option<i16> {

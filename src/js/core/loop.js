@@ -9,6 +9,7 @@ import store, { effectiveBgBrightness, playbackOffsets } from './store.js';
 import { convertFileSrc, errorMessage, invoke, unwrap } from './ipc.js';
 import { sessionRebuildActive, waitSessionIdle } from './session-gate.js';
 import { createSoundCache } from './sound-cache.js';
+import { frameWidth, selectPoint } from './aspect.js';
 import { drawCpuFrame } from './cpu-frame.js';
 import { CpuLights } from './cpu-lights.js';
 import { attachPreviewGpu, probeGpuBackend } from './preview-gpu.js';
@@ -359,6 +360,7 @@ export function createReplayPreview(data, introActions = [], scoreMode = store.g
   if (introActions.length) next.restoreIntro(JSON.stringify(introActions));
   // 轨道位置：新会话带上前端保存的开关/平移（默认跟随皮肤）。
   const stage = store.get();
+  next.setAspectRatio(frameWidth(stage.aspectRatio, 1080), 1080);
   next.setStageLayout(stage.stageFollowSkin, stage.stagePanX);
   next.setRenderMode(stage.renderMode);
   // 计分模式：重建判定层+hub。
@@ -386,6 +388,7 @@ export function createAutoPreview(data, rate) {
   // 轨道位置：与 createReplayPreview 同款（换肤/换倍速重建也
   // 必须继承，否则一次重建就把用户摆好的轨道位置打回默认）。
   const stage = store.get();
+  next.setAspectRatio(frameWidth(stage.aspectRatio, 1080), 1080);
   next.setStageLayout(stage.stageFollowSkin, stage.stagePanX);
   next.setRenderMode(stage.renderMode);
   if (typeof next.setScoreMode === 'function') next.setScoreMode(stage.scoreMode || 'v1');
@@ -614,9 +617,21 @@ function gpuFailed(reason) {
   store.setStatus(`${window.I18N.t('gpu.initFailed')}: ${reason}`);
 }
 
+let canvasAspect;
 // Show exactly one of the twin canvases — and hide BOTH when no session is
 // open (首屏画布 + 拖入引导 owns the window; scenes render GPU-only).
 function syncCanvases(s) {
+  if (canvasAspect !== s.aspectRatio) {
+    canvasAspect = s.aspectRatio;
+    const width = frameWidth(canvasAspect, 1080);
+    if (gpuCanvas.width !== width) gpuCanvas.width = width;
+    if (preview) {
+      cancelCpuFrame();
+      preview.setAspectRatio(width, 1080);
+      if (s.renderMode === 'lazer' && s.nowMs < s.playStartMs) void refreshPlaybackCues();
+      scheduleSettingsRender();
+    }
+  }
   cpuCanvas.hidden = !s.open || s.pipeline !== 'cpu';
   gpuCanvas.hidden = !s.open || s.pipeline !== 'gpu';
 }
@@ -629,13 +644,8 @@ function bindGpuCanvas() {
     if (editIntro(event.deltaY > 0 ? 'next' : 'previous')) event.preventDefault();
   }, { passive: false });
   gpuCanvas.addEventListener('click', (event) => {
-    const { width, height, left, top } = gpuCanvas.getBoundingClientRect();
-    const scale = Math.min(width / (768 * 16 / 9), height / 768);
-    if (scale <= 0) return;
-    const x = (event.clientX - left - width / 2) / scale + 768 * 8 / 9;
-    const y = (event.clientY - top - height / 2) / scale + 384;
-    if (x < 0 || x > 768 * 16 / 9 || y < 0 || y > 768) return;
-    if (editIntro('click', x, y)) gpuCanvas.focus();
+    const point = selectPoint(store.get().aspectRatio, gpuCanvas.getBoundingClientRect(), event.clientX, event.clientY);
+    if (point && editIntro('click', ...point)) gpuCanvas.focus();
   });
 }
 
@@ -647,6 +657,8 @@ async function attachGpu(backend) {
   if (result.canvas !== gpuCanvas) {
     gpuCanvas.replaceWith(result.canvas);
     gpuCanvas = result.canvas;
+    canvasAspect = null;
+    syncCanvases(store.get());
     bindGpuCanvas();
   }
   // Reuse the working backend across G toggles and session changes.
@@ -1033,9 +1045,10 @@ function cueTables(s) {
     tables.gameplay = JSON.parse(preview.gameplayAudio());
     tables.beats = beats;
   }
-  if (s.renderMode === 'lazer' && (!tables.ui || tables.actions !== s.lazerIntroActions)) {
+  if (s.renderMode === 'lazer' && (!tables.ui || tables.actions !== s.lazerIntroActions || tables.aspect !== s.aspectRatio)) {
     tables.ui = JSON.parse(preview.uiAudio());
     tables.actions = s.lazerIntroActions;
+    tables.aspect = s.aspectRatio;
   }
   return tables;
 }

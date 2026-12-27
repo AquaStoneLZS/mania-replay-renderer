@@ -341,8 +341,8 @@ impl BlurLayer {
         ((self.rect[2] * self.scale).ceil().max(1.0) as u32, (self.rect[3] * self.scale).ceil().max(1.0) as u32)
     }
 
-    /// Maps screen px onto the framebuffer for the quad shader, whose
-    /// vertex stage assumes the fixed 1920×1080 viewport.
+    /// Intermediate blur passes use a fixed projection independently
+    /// of the main frame's aspect ratio.
     pub fn projection(&self) -> Affine {
         let [x, y, w, h] = self.rect;
         let (sx, sy) = (1920.0 / w, 1080.0 / h);
@@ -527,8 +527,7 @@ struct QuadOut {
     @location(9) @interpolate(flat) flags: vec4f,
 };
 
-// Must match the sprite shader's VIEWPORT (fixed 1920x1080 canvas).
-const VIEWPORT: vec2f = vec2f(1920.0, 1080.0);
+// xform_b.w carries the virtual width of this pass.
 const HALF_PI: f32 = 1.57079632679;
 const TWO_PI: f32 = 6.28318530718;
 
@@ -572,7 +571,7 @@ fn vs_quad(
         xform_a.y * c.x + xform_a.w * c.y + xform_b.y,
     );
     var out: QuadOut;
-    out.pos = vec4f(px.x / VIEWPORT.x * 2.0 - 1.0, 1.0 - px.y / VIEWPORT.y * 2.0, 0.0, 1.0);
+    out.pos = vec4f(px.x / xform_b.w * 2.0 - 1.0, 1.0 - px.y / 1080.0 * 2.0, 0.0, 1.0);
     out.uv = mix(uv.xy, uv.zw, c);
     out.colour = colour;
     out.mask_pos = vec2f(

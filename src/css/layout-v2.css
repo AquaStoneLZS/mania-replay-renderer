@@ -35,7 +35,7 @@ body {
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: contain; /* 16:9 letterbox in any window shape */
+  object-fit: contain; /* preserve the selected aspect in any window shape */
   background: var(--osu-bg);
 }
 

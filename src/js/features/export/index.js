@@ -8,6 +8,7 @@
 // queued the window is free again, because the job keeps the settings it was
 // queued with. The backend runs the queued jobs one at a time.
 
+import { ASPECTS, bitrateHeight, frameWidth } from '../../core/aspect.js';
 import { $ } from '../../core/dom.js';
 import {
   invoke, unwrap, errorMessage, localizeError, saveConfig, pickSaveFile, videoDir, revealInFolder, channel,
@@ -25,6 +26,7 @@ let dialogCancelBtn = null;
 let startBtn = null;
 let settingsErrorEl = null;
 let resolutionSel = null;
+let dialogAspect;
 let fpsSel = null;
 let bitrateSel = null;
 let bitrateInput = null;
@@ -40,7 +42,7 @@ let lastKey = null;
 
 const t = (key, vars) => window.I18N.t(key, vars);
 
-const DEFAULT_SETTINGS = { height: 1080, fps: 60, preset: 'standard' };
+const DEFAULT_SETTINGS = { fps: 60, preset: 'standard' };
 // Target Mbps by output height and fps, in the same order as the menu.
 const BITRATE_PRESETS = ['smallest', 'small', 'standard', 'high', 'highest'];
 const BITRATES = {
@@ -260,7 +262,7 @@ function selectValue(select, value, fallback) {
 }
 
 function currentBitrates() {
-  return BITRATES[resolutionSel.value][fpsSel.value];
+  return BITRATES[bitrateHeight(dialogAspect, Number(resolutionSel.value))][fpsSel.value];
 }
 
 function validBitrate(mbps) {
@@ -287,7 +289,10 @@ function refreshBitrates(preset = bitrateSel.value) {
 }
 
 function fillSettings(config) {
-  selectValue(resolutionSel, config.export_height, DEFAULT_SETTINGS.height);
+  dialogAspect = ctx.store.get().aspectRatio;
+  const { heights, initial, key } = ASPECTS[dialogAspect];
+  resolutionSel.replaceChildren(...heights.map(h => new Option(`${frameWidth(dialogAspect, h)} × ${h}`, h)));
+  selectValue(resolutionSel, config[key], initial);
   selectValue(fpsSel, config.export_fps, DEFAULT_SETTINGS.fps);
   // Older configs only stored Mbps. Keep that value available under Custom.
   const preset = config.export_bitrate_preset;
@@ -373,6 +378,7 @@ async function openSettings() {
   ctx.skins?.applyDraft?.();
   ctx.drawer?.close?.();
   await ctx.skins?.settled?.();
+  await ctx.aspectSettled?.();
   const now = ctx.store.get();
   if (now.exporting || !exportable(now)) return;
   if (now.osrPath !== osrPath || now.chartPath !== chartPath || sessionRebuildActive()) return;
@@ -401,7 +407,7 @@ async function startExport() {
   }
   settingsErrorEl.textContent = '';
   void saveConfig({
-    export_height: settings.height,
+    [ASPECTS[dialogAspect].key]: settings.height,
     export_fps: settings.fps,
     export_bitrate_preset: settings.preset,
     export_bitrate_mbps: settings.bitrateMbps,
@@ -450,6 +456,7 @@ async function startExport() {
       scrollSetting: s.scrollOverride,
       skipMode: s.skipMode,
       skipAtMs: s.skipAtSec * 1000,
+      videoWidth: frameWidth(dialogAspect, settings.height),
       videoHeight: settings.height,
       fps: settings.fps,
       bitrateMbps: settings.bitrateMbps,

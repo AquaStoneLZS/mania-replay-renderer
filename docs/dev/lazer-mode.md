@@ -20,7 +20,7 @@
 | `osu.Framework.dll` | FontAwesome、Roboto 字体 |
 | `client.realm`（只读） | 谱面库、文件名 ↔ 哈希映射、已装皮肤、本地成绩 |
 | `game.ini` 与 realm 里的规则集设置 | 卷速、下落方向、HUD 模式、DimLevel / BlurLevel、打击音量、皮肤 / 颜色 / 音效的查找开关等 |
-| `framework.ini`（宿主存储） | 本地化等 |
+| `framework.ini`（宿主存储） | 本地化、窗口模式、显示器和分辨率 |
 
 没装 lazer 时 lazer 模式不可用：启动回退 stable 并提示；已存的配置保留，装好后恢复。
 
@@ -50,6 +50,10 @@
 片头动作的编辑与确认规则见 [frontend.md](frontend.md) §12。
 
 ## 5. 游玩画面
+
+选择「跟随 osu!」时，从 `framework.ini` 读取窗口模式。窗口用 `WindowedSize`，全屏用 `SizeFullscreen`，无边框或全屏尺寸为 `9999x9999` 时取 `LastDisplayDevice` 对应显示器的物理像素。渲染器按主屏在前、其余屏幕按系统枚举顺序匹配。再读取 `game.ini`，当 `Scaling` 为 `Everything`、`ExcludeOverlays` 或 `Gameplay` 时，宽高分别乘以 `ScalingSizeX` 和 `ScalingSizeY`。整段视频采用游玩区比例，忽略位置偏移和界面缩放。依据为 lazer 源码 `osu.Framework/Configuration/FrameworkConfigManager.cs`、`osu.Game/Configuration/OsuConfigManager.cs`、`osu.Game/Graphics/Containers/ScalingContainer.cs`、`osu.Game/OsuGame.cs` 和 `osu.Game/Screens/Play/Player.cs`。
+
+渲染器切换画幅时，按新宽度重新计算舞台和 HUD 的布局。选曲、加载和结算使用同一画布，选曲列表的点击位置和音效也按该画幅计算。
 
 - **轨道颜色**与 stable 共用「设置 → 皮肤」里的手动配色。[游玩场景](../../src-tauri/src/lazer_play/scene.rs)只替换选中列的底色，手动 A 直接表示不透明度。跟随皮肤的列继续用原有底色。Argon 和 Argon Pro 保留圆角，Triangles 在手动半透明或全透明的列下方留出背景，保留列间黑色。Legacy 仅对皮肤定义的底色应用两次 Alpha。按键光效、物件和长条颜色独立于手动配色。皮肤默认画法依据为 lazer 源码 `osu.Game.Rulesets.Mania/UI/Components/{DefaultStageBackground,DefaultColumnBackground}.cs` 和 `osu.Game.Rulesets.Mania/Skinning/{Argon/ArgonColumnBackground,Legacy/LegacyStageBackground}.cs`。
 - **回放视角 = 玩家游玩**：不画回放覆盖层（顶部滚动消息、回放设置齿轮）；HUD 显隐、mod 图标显示、游玩内排行榜的收起，都按「没加载回放的 Player」处理。旧版结算页在回放按钮旁多画一个重试按钮，stable 模式的结算页右上角同样画。新版结算页按回放布局保留观看回放按钮，隐藏重试。
@@ -100,6 +104,8 @@ lazer 模式的基准仍为 `2026.1117.0-lazer`。新版结算单独对照 `2026
 | 开关开启，全局皮肤栈任一层含自定义 `Results.json` | 记录警告，回退到旧版结算页 |
 | 开关开启，使用 Argon、Argon Pro 或 Triangles 的默认布局 | 共享新版布局，左侧显示谱面、玩家、总分、判定统计和模组，右侧显示分段评级环与 Classic 评级图 |
 | 开关开启，使用 Classic、Retro 或其他 Legacy 皮肤的默认布局 | 新版 Legacy 首屏，成绩面板、数字和评级图按皮肤栈取材，血量曲线取自回放 |
+
+渲染器在 4:3 下把新版 Argon、Argon Pro 和 Triangles 的分数面板与评级圆一起等比缩小，避免总分挡住评级。顶栏与底栏仍铺满画面。16:10 和 16:9 保留原尺寸。
 
 [布局选择](../../src-tauri/src/lazer/skin/chain.rs)跳过谱面皮肤，按全局皮肤栈顶层选取默认布局。游玩 HUD 的 `MainHUDComponents.json` 不影响这个选择。新版只绘制默认首屏及其入场动画，底栏按钮只作展示，不进入排名、更多统计或目录等扩展页。新版不为结算列表额外查询其他本地成绩。布局依据为上述新版的 **lazer 源码** `osu.Game/Skinning/{ArgonSkin,TrianglesSkin,LegacySkin,SkinnableContainer}.cs`。
 

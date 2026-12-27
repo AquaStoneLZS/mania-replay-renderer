@@ -24,13 +24,9 @@ struct VsOut {
     @location(2) @interpolate(flat) sampling: vec4f,
 };
 
-// The preview canvas is a fixed 1920x1080 (WasmPreview hardcodes it), so
-// the viewport is a COMPILE-TIME constant: the uniform-buffer route was
-// built first and its data flow never reached the shader on WebGPU
-// (bisection tier1: bare quad red, uniform-mapped quad magenta = every
-// vertex clipped). Must match wasm.rs FrameParams canvas_w/h AND the
-// canvas attributes in index.html — three sites, one resolution.
-const VIEWPORT: vec2f = vec2f(1920.0, 1080.0);
+// Only the diagnostic full-screen quad has fixed coordinates. The
+// shipping path receives the current width as an instance attribute.
+const DIAGNOSTIC_SIZE: vec2f = vec2f(1920.0, 1080.0);
 // Group 0 = the texture layout (the viewport uniform's group was removed
 // with it -- the shader groups must match the pipeline layout order).
 @group(0) @binding(0) var samp: sampler;
@@ -73,7 +69,7 @@ fn vs_inst_hard(@builtin(vertex_index) vi: u32) -> VsOut {
     } else if vi == 5u {
         px = vec2f(0.0, 1080.0);
     }
-    let ndc = vec2f(px.x / VIEWPORT.x * 2.0 - 1.0, 1.0 - px.y / VIEWPORT.y * 2.0);
+    let ndc = vec2f(px.x / DIAGNOSTIC_SIZE.x * 2.0 - 1.0, 1.0 - px.y / DIAGNOSTIC_SIZE.y * 2.0);
     var out: VsOut;
     out.pos = vec4f(ndc, 0.0, 1.0);
     out.uv = vec2f(0.0, 0.0);
@@ -90,6 +86,7 @@ fn vs(
     @location(1) uv: vec4f,
     @location(2) tint: vec4f,
     @location(3) texture_info: vec4f,
+    @location(4) canvas_width: f32,
 ) -> VsOut {
     var c = vec2f(0.0, 0.0);
     if vi == 1u {
@@ -107,7 +104,7 @@ fn vs(
         let sn = sin(angle);
         px = dst.xy + 0.5 * dst.zw + vec2f(cs * d.x - sn * d.y, sn * d.x + cs * d.y);
     }
-    let ndc = vec2f(px.x / VIEWPORT.x * 2.0 - 1.0, 1.0 - px.y / VIEWPORT.y * 2.0);
+    let ndc = vec2f(px.x / canvas_width * 2.0 - 1.0, 1.0 - px.y / 1080.0 * 2.0);
     var out: VsOut;
     out.pos = vec4f(ndc, 0.0, 1.0);
     out.uv = mix(uv.xy, uv.zw, c);
@@ -190,7 +187,7 @@ std::thread_local! {
 
 /// Output pixels per virtual pixel for what is built on this thread: 1 in
 /// the preview and at 1080p or below, 4/3 at 1440p, 2 at 2160p. Draw lists
-/// stay in the virtual 1920×1080 space; whatever rasterises on the CPU for
+/// stay in the virtual 1080-high space; whatever rasterises on the CPU for
 /// the output (text, the static layer, thumbnails) reads this when it is
 /// built.
 pub fn render_scale() -> f32 {
