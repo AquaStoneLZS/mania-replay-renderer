@@ -303,9 +303,13 @@ export default {
         // throws here and is never saved.
         const { path, adjusted } = unwrap(await invoke('osu_resolve_path', { path: picked }));
         await saveConfig({ osu_path: path });
+        const changed = ctx.store.get().osuPath !== path;
         ctx.store.set({ osuPath: path });
         ctx.store.setStatus(window.I18N.t(adjusted ? 'osuDir.adjusted' : 'osuDir.changed', { path }));
         await ctx.skins.refreshSkins();
+        // The new installation can supply different defaults even at the same texture density.
+        const s = ctx.store.get();
+        if (changed && s.open && s.stableSkinSource === 'auto') await ctx.skins.reload('defaults');
       } catch (e) {
         ctx.store.setStatus(errorMessage(e));
       }

@@ -9,8 +9,8 @@
 //!
 //! 皮肤贴图层一律**原尺寸、不裁剪**：投皮把整页装饰画进 `selection-mode`
 //! （左下锚）与 `mode-*-small`（模式钮中心锚）两张大图，stable 照原样画。
-//! 层序（实机）：carousel < 顶/底栏 < 用户面板 < tab < selection-mode/
-//! 四钮 < mode-small < 信息/榜单/下拉框 < 返回钮 < 滚动条 < 光标。
+//! Draw order: carousel, bars, profile, skin tabs, mode buttons, mode-small,
+//! client tabs, info / scores / dropdowns, back, scrollbar, cursor.
 //!
 //! After confirmation the select UI retires over gameplay for one second.
 
@@ -104,6 +104,13 @@ pub mod c {
     // 中心 x 取实机皮肤装饰上的标签位，距右缘；y 中心）----
     pub const TAB_CENTRES_FROM_RIGHT: [f32; 5] = [559.3, 443.3, 320.5, 207.9, 85.2];
     pub const TAB_CENTRE_Y: f32 = 66.2;
+    // stable 实机录像反推: the client's blank tab is tinted crimson.
+    // At 1440 high the left edges are spaced 222 px apart.
+    pub const CLIENT_TAB_RIGHT_INSET: f32 = 156.8;
+    pub const CLIENT_TAB_STEP: f32 = 118.4;
+    pub const CLIENT_TAB_TOP: f32 = 53.6;
+    pub const TAB_TEXT: [&str; 5] = ["__ss_tab0", "__ss_tab1", "__ss_tab2", "__ss_tab3", "__ss_tab4"];
+    pub const CLIENT_TAB_TINT: [f32; 4] = [220.0 / 255.0, 20.0 / 255.0, 60.0 / 255.0, 1.0];
 
     // ---- carousel（实机）----
     /// 收起的曲包行左缘距右 544（x480 340）；展开的难度行再左移 80（x480 50）。
@@ -321,6 +328,8 @@ pub struct SsData {
     pub group_label: String,
     #[serde(default)]
     pub sort_label: String,
+    #[serde(default)]
+    pub tab_labels: Vec<String>,
     /// osu! 设置 SongSelectThumbnails（与皮肤版本门一起决定缩略图）。
     #[serde(default)]
     pub thumbnails: bool,
@@ -469,6 +478,7 @@ enum Origin {
     TopLeft,
     TopRight,
     CentreLeft,
+    Centre,
 }
 
 /// stable 排版的文字贴图（session `add_text`）挂到 480 坐标 (x, y)。
@@ -481,6 +491,7 @@ fn push_text(out: &mut Vec<Sprite>, skin: &GpuSkin, name: &str, x: f32, y: f32, 
         Origin::TopLeft => (px, py),
         Origin::TopRight => (px - w, py),
         Origin::CentreLeft => (px, py - h / 2.0),
+        Origin::Centre => (px - w / 2.0, py - h / 2.0),
     };
     push_tinted(out, skin, name, left, top, alpha, rgb);
 }
@@ -754,16 +765,11 @@ pub(crate) fn build_interactive_draw_list(
     }
     mark(out, start, Group::Down);
 
-    // ================= 分组 tab（wiki：142×24 左上锚、乘色）
-    let start = out.len();
-    if let Some(meta) = gpu_skin.meta(&ElementKind::SelectionTab).filter(|m| m.decoded) {
-        let (tw, th) = (tex_w(meta), tex_h(meta));
-        for from_right in c::TAB_CENTRES_FROM_RIGHT.into_iter().skip(usize::from(compact)) {
-            let cx = w768 - from_right;
-            out.push(textured(meta, (cx - tw / 2.0) * k, (c::TAB_CENTRE_Y - th / 2.0) * k, tw * k, th * k, a));
-        }
+    if !gpu_skin.stable_selection_tab {
+        let start = out.len();
+        draw_tabs(out, gpu_skin, w768, k, compact, a);
+        mark(out, start, Group::Up);
     }
-    mark(out, start, Group::Up);
 
     // ================= 底栏四钮 + 模式小图标（皮肤贴图原尺寸、不裁剪）
     let start = out.len();
@@ -788,8 +794,12 @@ pub(crate) fn build_interactive_draw_list(
     }
     mark(out, start, Group::Down);
 
-    // ================= 信息栏 + 下拉框（压在皮肤大图之上）
+    // The mode art may have an opaque backing underneath the client tabs.
     let start = out.len();
+    if gpu_skin.stable_selection_tab {
+        draw_tabs(out, gpu_skin, w768, k, compact, a);
+    }
+    // ================= 信息栏 + 下拉框（压在皮肤大图之上）
     if data.ranked {
         push_art(out, gpu_skin, art::RANKED, c::RANKED_ICON, k, a);
     }
@@ -878,6 +888,28 @@ pub(crate) fn build_interactive_draw_list(
                 Group::Cursor => sp.tint = sp.tint.map(|ch| ch * f),
                 Group::Scrollbar => {}
             }
+        }
+    }
+}
+
+fn draw_tabs(out: &mut Vec<Sprite>, skin: &GpuSkin, width: f32, k: f32, compact: bool, alpha: f32) {
+    let Some(meta) = skin.meta(&ElementKind::SelectionTab).filter(|m| m.decoded) else { return };
+    let (w, h) = (tex_w(meta), tex_h(meta));
+    for (i, centre) in c::TAB_CENTRES_FROM_RIGHT.into_iter().enumerate().skip(usize::from(compact)) {
+        let (x, y) = if skin.stable_selection_tab {
+            let from_right = (c::TAB_CENTRES_FROM_RIGHT.len() - i - 1) as f32;
+            (width - c::CLIENT_TAB_RIGHT_INSET - from_right * c::CLIENT_TAB_STEP, c::CLIENT_TAB_TOP)
+        } else {
+            (width - centre - w / 2.0, c::TAB_CENTRE_Y - h / 2.0)
+        };
+        let mut tab = textured(meta, x * k, y * k, w * k, h * k, alpha);
+        if skin.stable_selection_tab {
+            tab.tint = c::CLIENT_TAB_TINT.map(|v| v * alpha);
+        }
+        out.push(tab);
+        if skin.stable_selection_tab {
+            let cx = x + c::CLIENT_TAB_STEP / 2.0;
+            push_text(out, skin, c::TAB_TEXT[i], cx / 1.6, c::TAB_CENTRE_Y / 1.6, Origin::Centre, k, alpha, [1.0; 3]);
         }
     }
 }

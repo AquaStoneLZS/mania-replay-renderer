@@ -60,9 +60,9 @@ pub fn frontend(level: &str, message: &str) {
 pub fn export_started(job: &crate::export::job::ExportJob) {
     let (width, height) = job.video.size();
     line(&format!(
-        "export started: {width}x{height}, {} fps, {} Mbps, full power {}, supersample {}, textures {:?}, render {:?}, score {}",
+        "export started: {width}x{height}, {} fps, {} Mbps, full power {}, supersample {}, textures {:?}, stable skin {:?}, render {:?}, score {}",
         job.video.fps, job.video.bitrate_mbps, job.video.full_power, job.video.supersample,
-        job.texture_mode, job.render.render_mode, job.render.score_mode,
+        job.texture_mode, job.stable_skin_source, job.render.render_mode, job.render.score_mode,
     ));
 }
 

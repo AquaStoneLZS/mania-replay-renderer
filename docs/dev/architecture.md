@@ -24,7 +24,7 @@ mania-replay-renderer/
 │   │   ├── commands/         桌面命令与应用状态
 │   │   ├── session/          会话装配、判定推进、场景准备、音效和时序
 │   │   ├── bin/              命令行工具：export-replay、render-frame、replay-check、skin-check
-│   │   └── assets/           内置默认皮肤（由 tools/default-skin/generate.py 生成）
+│   │   └── assets/           内置默认皮肤及选曲标签译文
 │   ├── icons/                程序图标：icon.svg 是源文件，icon.ico 随包
 │   ├── capabilities/         Tauri 权限声明
 │   └── tests/                集成测试
@@ -132,7 +132,7 @@ GPU 在场景变化后的首次绘制时，对照上次实际上传的内容和�
 | D5 | HT / DT 是必须功能 | 判定窗只看 OD，时间轴 ÷ rate；音乐变速不变调；卷速还原公式含 rate 项 | [rendering.md](rendering.md) |
 | D6 | 预览和导出共用画幅，默认跟随 osu!，可固定为 16:9、16:10 或 4:3 | 舞台位置跟随皮肤的 `ColumnStart`（默认）或手动居中后平移 | [rendering.md](rendering.md) |
 | D7 | 不做 storyboard / 背景视频 | 支持谱面背景图 | [rendering.md](rendering.md) |
-| D8 | 皮肤兼容 = 三层回退 | 元素级回退链、内置默认皮肤、缺元素提示 | [skin.md](skin.md) |
+| D8 | 皮肤兼容 = 三层回退 | 元素级回退链（含本机 stable 与绿色内置皮肤）、渲染兜底、缺元素提示 | [skin.md](skin.md) |
 | D9 | 音频 = 离线混音 | 导出在采样级混合歌曲与音效；DT/HT 的保调变速由项目内的 Rust WSOLA 实现，预览与导出共用 | — |
 | D10 | 许可 | 代码全链 MIT，GPL 来源只作教材；第三方皮肤素材不捆绑 | [sources.md](../reference/sources.md) |
 | D11 | 预览与导出的渲染层用 wgpu（GPU） | tiny-skia 保留为参照与兜底；导出复用同一 GPU 核心 | §3 |

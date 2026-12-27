@@ -11,7 +11,7 @@
 //!                [--stage skin] [--stage-pan <osu_units>] [--bench N]
 //!                [--gpu] [--score-mode v1|v2|lazer] [--render-mode stable|lazer]
 //!                [--bg-brightness <0..1>] [--lazer-skin <ids>]
-//!                [--texture-mode hd|sd|sd-strict]
+//!                [--texture-mode hd|sd|sd-strict] [--stable-skin-source auto|builtin]
 //!                [--font <family>] [--font-dir <imported fonts folder>]
 //!                [--intro-actions <file.json>]
 //!   <skin_dirs> = skin stack top-down, `;`-separated (built-in default below).
@@ -67,7 +67,7 @@ fn main() -> ExitCode {
             "usage: render-frame <chart.osu> <skin_dirs> <keys> <now_ms> <out.png> \
              [--replay <osr>] [--scroll-from-replay] [--speed <u/ms>] \
              [--width W] [--height H] [--stage skin] [--stage-pan <u>] [--bg-brightness <0..1>] \
-             [--texture-mode hd|sd|sd-strict]"
+             [--texture-mode hd|sd|sd-strict] [--stable-skin-source auto|builtin]"
         );
         return ExitCode::from(2);
     }
@@ -112,6 +112,7 @@ fn main() -> ExitCode {
     let mut state_path = None;
     let mut lazer_stack: Option<Vec<String>> = None;
     let mut texture_mode = skin::TextureMode::default();
+    let mut stable_skin_source = skin::StableSkinSource::default();
     let mut intro_actions_path = None;
     let mut font = osr_reply_loader::fonts::Choice::default();
     let mut i = 5;
@@ -208,6 +209,16 @@ fn main() -> ExitCode {
                 }
                 i += 2;
             }
+            "--stable-skin-source" if i + 1 < args.len() => {
+                match args[i + 1].parse() {
+                    Ok(source) => stable_skin_source = source,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
             "--texture-mode" if i + 1 < args.len() => {
                 match args[i + 1].parse() {
                     Ok(mode) => texture_mode = mode,
@@ -260,7 +271,8 @@ fn main() -> ExitCode {
             let osu_root = osr_reply_loader::shell::osu_path::auto_detect();
             let source = export::Source::Replay { osr: path.into(), chart: Some(chart_path.into()) };
             let mut replay = export::load(
-                &source, osu_root.as_deref().map(Path::new), &skin_dirs, texture_mode, &Default::default(), &font,
+                &source, osu_root.as_deref().map(Path::new), &skin_dirs, texture_mode,
+                stable_skin_source, &Default::default(), &font,
             )?;
             let session = &mut replay.session;
             session.set_score_mode(score_mode)?;
@@ -356,7 +368,10 @@ fn main() -> ExitCode {
     };
 
     // Load skin.
-    let skin_stack = skin::SkinStack::new(&skin_dirs).with_texture_mode(texture_mode);
+    let mut skin_stack = skin::SkinStack::new(&skin_dirs).with_texture_mode(texture_mode);
+    if let Some(root) = osr_reply_loader::shell::osu_path::auto_detect() {
+        skin_stack = skin_stack.with_default_source(Path::new(&root), stable_skin_source);
+    }
     let loaded_skin = skin_stack.load(keys);
     println!(
         "skin: {} found / {} missing elements",

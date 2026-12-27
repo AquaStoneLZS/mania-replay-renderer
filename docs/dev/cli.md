@@ -17,6 +17,7 @@ export-replay <回放.osr | 谱面.osu> <皮肤目录> <输出.mp4> [选项]
 | `--rate <0.5..2>` | Auto 演奏的倍率，默认 1；回放的倍率取自它的 mod |
 | `--ffmpeg <路径>` | 指定 `ffmpeg.exe`，默认在程序同目录的 `tools/ffmpeg/` |
 | `--render-mode stable\|lazer` | 渲染模式，默认 `stable` |
+| `--stable-skin-source auto\|builtin` | 默认 `auto` 优先使用本机 stable 贴图，`builtin` 用绿色内置皮肤补图。自定义皮肤始终优先 |
 | `--texture-mode hd\|sd\|sd-strict` | 默认 `hd` 优先高清图，`sd` 优先普通图且允许高清图回退。`sd-strict` 用于复现 stable 的 SD 模式，忽略外置皮肤的高清图。选图与分辨率无关 |
 | `--score-mode v1\|v2\|lazer` | 计分模式，默认 `v1` |
 | `--resolution WIDTHxHEIGHT`、`--fps <1..240>`、`--bitrate <1..200>` | 使用[预设分辨率](export.md)，如 `1024x768`、`1920x1200`。16:9 也支持 `720p`、`1080p`、`1440p`、`2160p`。默认 1080p60、12 Mbps，各规格按输出尺寸直接渲染 |
@@ -49,6 +50,7 @@ render-frame <谱面.osu> <皮肤目录> <键数> <时刻 ms> <输出.png> [选�
 | `--speed <单位/ms>`、`--scroll-from-replay` | 卷速：直接给，或从回放里的卷速标记还原 |
 | `--width`、`--height` | 输出尺寸，默认 1920 × 1080。配 `--gpu` 时，16:9、16:10 和 4:3 按对应画幅布局。所有[预设分辨率](export.md)按输出尺寸直接渲染，其余诊断尺寸从高 1080 的帧缩放 |
 | `--stage skin`、`--stage-pan <osu 单位>` | 舞台位置 |
+| `--stable-skin-source auto\|builtin` | 默认 `auto` 优先使用本机 stable 贴图，`builtin` 用绿色内置皮肤补图。自定义皮肤始终优先 |
 | `--texture-mode hd\|sd\|sd-strict` | 皮肤贴图选择规则同 `export-replay`，默认 `hd` |
 | `--gpu` | 走 GPU 管线 |
 | `--score-mode v1\|v2\|lazer`、`--render-mode stable\|lazer` | 计分模式、渲染模式 |

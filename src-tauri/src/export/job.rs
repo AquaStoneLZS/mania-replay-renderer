@@ -23,10 +23,11 @@ pub struct PlaybackSettings {
 
 pub struct ExportJob {
     pub source: Source,
-    /// Skin stack top-down (empty = the built-in default skin only).
+    /// Skin stack top-down (empty = default layers only).
     pub skin_dirs: Vec<PathBuf>,
     /// Resolved at queue time. A later client or preview change cannot switch the artwork.
     pub texture_mode: crate::skin::TextureMode,
+    pub stable_skin_source: crate::skin::StableSkinSource,
     pub output: PathBuf,
     pub osu_root: Option<PathBuf>,
     pub ffmpeg: Option<PathBuf>,
@@ -74,7 +75,8 @@ pub fn run(
     let _scale = crate::gpu::RenderScaleGuard::set(job.video.render_scale());
     let playback = &job.playback;
     let mut input = super::load(
-        &job.source, job.osu_root.as_deref(), &job.skin_dirs, job.texture_mode, &job.profile, &job.font,
+        &job.source, job.osu_root.as_deref(), &job.skin_dirs, job.texture_mode,
+        job.stable_skin_source, &job.profile, &job.font,
     )?;
     job.render.apply_to(&mut input.session, job.video.aspect)?;
     // The lazer scene's gameplay sample files, kept past the scene's

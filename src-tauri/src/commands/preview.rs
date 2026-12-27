@@ -26,10 +26,13 @@ pub(crate) async fn preview_load_bytes(
     osr_path: String,
     skin_names: Vec<String>,
     texture_mode: Option<skin::TextureMode>,
+    stable_skin_source: Option<skin::StableSkinSource>,
     cached: Option<Vec<String>>,
 ) -> Value {
     let held = held_keys(cached);
-    run_blocking(move || preview_load_bytes_blocking(app, osr_path, skin_names, texture_mode.unwrap_or_default(), &held)).await
+    run_blocking(move || preview_load_bytes_blocking(
+        app, osr_path, skin_names, texture_mode.unwrap_or_default(), stable_skin_source.unwrap_or_default(), &held,
+    )).await
 }
 
 /// The content keys a load command was told the preview holds.
@@ -42,6 +45,7 @@ fn preview_load_bytes_blocking(
     osr_path: String,
     skin_names: Vec<String>,
     texture_mode: skin::TextureMode,
+    stable_skin_source: skin::StableSkinSource,
     held: &HashSet<String>,
 ) -> Value {
     let config = shell::config_store::load(&app);
@@ -100,7 +104,8 @@ fn preview_load_bytes_blocking(
     );
     let date_text = play_input::replay_date_text(&replay);
     let assets = match load_assets(
-        osu_path.as_deref(), &skin_names, texture_mode, &chart, &resources, Some(&replay), held, &font_choice(&app, &config),
+        osu_path.as_deref(), &skin_names, texture_mode, stable_skin_source,
+        &chart, &resources, Some(&replay), held, &font_choice(&app, &config),
     ) {
         Ok(assets) => assets,
         Err(e) => return wrap_err(&e),
@@ -159,10 +164,13 @@ pub(crate) async fn preview_load_chart(
     skin_names: Vec<String>,
     rate: f32,
     texture_mode: Option<skin::TextureMode>,
+    stable_skin_source: Option<skin::StableSkinSource>,
     cached: Option<Vec<String>>,
 ) -> Value {
     let held = held_keys(cached);
-    run_blocking(move || preview_load_chart_blocking(app, chart_path, skin_names, rate, texture_mode.unwrap_or_default(), &held)).await
+    run_blocking(move || preview_load_chart_blocking(
+        app, chart_path, skin_names, rate, texture_mode.unwrap_or_default(), stable_skin_source.unwrap_or_default(), &held,
+    )).await
 }
 
 fn preview_load_chart_blocking(
@@ -171,6 +179,7 @@ fn preview_load_chart_blocking(
     skin_names: Vec<String>,
     rate: f32,
     texture_mode: skin::TextureMode,
+    stable_skin_source: skin::StableSkinSource,
     held: &HashSet<String>,
 ) -> Value {
     let config = shell::config_store::load(&app);
@@ -200,7 +209,8 @@ fn preview_load_chart_blocking(
     };
     let resources = beatmap_resources::collect(chart_text, &files);
     let assets = match load_assets(
-        osu_path.as_deref(), &skin_names, texture_mode, &chart, &resources, None, held, &font_choice(&app, &config),
+        osu_path.as_deref(), &skin_names, texture_mode, stable_skin_source,
+        &chart, &resources, None, held, &font_choice(&app, &config),
     ) {
         Ok(assets) => assets,
         Err(e) => return wrap_err(&e),
@@ -233,6 +243,7 @@ fn chart_checksum(path: &Path) -> String {
 }
 
 struct PreviewAssets {
+    stable_defaults: bool,
     images: serde_json::Map<String, Value>,
     deferred: Value,
     deferred_names: Vec<String>,
@@ -252,6 +263,7 @@ impl PreviewAssets {
         let audio_path = resources.audio_path.as_deref().map(Path::to_string_lossy).unwrap_or_default();
         let mut data = json!({
             "chart": chart_text,
+            "stable_defaults": self.stable_defaults,
             "audio_path": audio_path,
             "preview_time_ms": resources.preview_time_ms,
             "date_text": date_text,
@@ -271,6 +283,7 @@ fn load_assets(
     osu_path: Option<&str>,
     skin_names: &[String],
     texture_mode: skin::TextureMode,
+    stable_skin_source: skin::StableSkinSource,
     chart: &osu::Beatmap,
     resources: &BeatmapResources,
     replay: Option<&osr::Replay>,
@@ -278,7 +291,10 @@ fn load_assets(
     fonts: &fonts::Choice,
 ) -> Result<PreviewAssets, String> {
     let stack = match osu_path {
-        Some(path) => skin_stack(path, skin_names).with_texture_mode(texture_mode).with_stable_effects(Path::new(path)),
+        Some(path) => skin_stack(path, skin_names)
+            .with_texture_mode(texture_mode)
+            .with_stable_effects(Path::new(path))
+            .with_default_source(Path::new(path), stable_skin_source),
         None => skin::SkinStack::new(&[]),
     };
     let mut assets = load_skin_payload(&stack, chart, resources, replay, held)?;
@@ -354,6 +370,7 @@ fn load_skin_payload(
         };
     })?;
     Ok(PreviewAssets {
+        stable_defaults: stack.has_stable_defaults(),
         images,
         deferred: json!({ "results": def_results, "select": def_select }),
         deferred_names: def_names,
@@ -447,6 +464,7 @@ mod tests {
             &SetFiles::Folder(PathBuf::new()),
         );
         let assets = PreviewAssets {
+            stable_defaults: true,
             images: serde_json::Map::from_iter([("skin0/skin.ini".into(), json!("ini"))]),
             deferred: json!({ "results": { "grade": "bytes" }, "select": {} }),
             deferred_names: vec!["grade".into()],
@@ -458,6 +476,7 @@ mod tests {
         let data = assets.into_payload("text", &resources, songselect, "date".into());
         assert_eq!(data, json!({
             "chart": "text",
+            "stable_defaults": true,
             "audio_path": "song.mp3",
             "preview_time_ms": 1200,
             "date_text": "date",
@@ -490,6 +509,7 @@ mod tests {
         for mode in [Hd, Sd, SdStrict] {
             let stack = skin::SkinStack::new(&dirs).with_texture_mode(mode);
             let assets = load_skin_payload(&stack, &chart, &resources, None, &Default::default()).unwrap();
+            assert!(!assets.stable_defaults);
             let suffix = if mode == Hd { "@2x.png" } else { ".png" };
             for frame in 0..2 {
                 assert!(assets.images.contains_key(&format!("skin0/custom-{frame}{suffix}")));

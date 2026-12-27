@@ -14,6 +14,7 @@ use std::{
     collections::HashMap,
     fs::File,
     io::{Read, Seek, SeekFrom},
+    ops::Range,
     path::Path,
     sync::Mutex,
 };
@@ -72,6 +73,14 @@ impl ResourceDll {
 
     /// Read a resource by its fully qualified .NET manifest name.
     pub(crate) fn read_manifest(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.read_manifest_prefix(name, usize::MAX)?.map(|(_, bytes)| bytes))
+    }
+
+    /// A .resources store may span most of its DLL. Return the full payload
+    /// range for later seeks, but read only the requested prefix for indexing.
+    pub(crate) fn read_manifest_prefix(
+        &self, name: &str, limit: usize,
+    ) -> Result<Option<(Range<u64>, Vec<u8>)>, String> {
         let Some(&offset) = self.entries.get(name) else {
             return Ok(None);
         };
@@ -84,9 +93,10 @@ impl ResourceDll {
         if len > file.metadata().map_err(|e| e.to_string())?.len().saturating_sub(offset + 4) {
             return Err(truncated());
         }
-        let mut bytes = vec![0; len as usize];
+        let start = offset + 4;
+        let mut bytes = vec![0; limit.min(len as usize)];
         file.read_exact(&mut bytes).map_err(|e| format!("read resource {name}: {e}"))?;
-        Ok(Some(bytes))
+        Ok(Some((start..start + len, bytes)))
     }
 }
 

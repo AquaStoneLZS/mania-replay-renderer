@@ -43,10 +43,11 @@ struct OsuSettings {
     group: String,
     sort: String,
     thumbnails: bool,
+    tabs: &'static str,
 }
 
 fn read_settings(osu_root: &Path) -> OsuSettings {
-    let mut settings = OsuSettings { group: "Show_All".into(), sort: "Title".into(), thumbnails: true };
+    let mut settings = OsuSettings { group: "Show_All".into(), sort: "Title".into(), thumbnails: true, tabs: "zh" };
     let Some(text) = settings_file(osu_root).and_then(|p| std::fs::read_to_string(p).ok()) else {
         return settings;
     };
@@ -54,6 +55,7 @@ fn read_settings(osu_root: &Path) -> OsuSettings {
         let Some((key, value)) = line.split_once('=') else { continue };
         let value = value.trim();
         match key.trim() {
+            "Language" => settings.tabs = if value.starts_with("zh") { "zh" } else { "en" },
             "TreeSortMode" => settings.group = value.to_string(),
             "TreeSortMode2" => settings.sort = value.to_string(),
             "SongSelectThumbnails" => settings.thumbnails = value != "0",
@@ -167,6 +169,9 @@ pub fn build(
     rate: f32,
 ) -> SongSelect {
     let settings = read_settings(osu_root);
+    // stable 实机录像反推: the original tab texture has no caption.
+    let tabs: Value = serde_json::from_str(include_str!("../assets/songselect-tabs.json"))
+        .expect("bundled song-select captions");
     // Rows of this chart's own set resolve through a lazer set's file list.
     let stored = matches!(files, SetFiles::Stored(_)).then_some(files);
     let songs = osu_root.join("Songs");
@@ -290,6 +295,7 @@ pub fn build(
             "scores": local_board(scores, current),
             "above": above,
             "below": below,
+            "tab_labels": tabs[settings.tabs],
             "group_label": group_label(&settings.group),
             "sort_label": sort_label(&settings.sort),
             "thumbnails": settings.thumbnails,

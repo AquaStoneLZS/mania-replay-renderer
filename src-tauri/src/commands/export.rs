@@ -36,6 +36,8 @@ pub(crate) struct ExportRequest {
     skin_names: Vec<String>,
     #[serde(default)]
     texture_mode: crate::skin::TextureMode,
+    #[serde(default)]
+    stable_skin_source: crate::skin::StableSkinSource,
     out_path: PathBuf,
     render: RenderSettings,
     playback: export::job::PlaybackSettings,
@@ -72,6 +74,7 @@ impl ExportRequest {
             source: self.source,
             skin_dirs,
             texture_mode: self.texture_mode,
+            stable_skin_source: self.stable_skin_source,
             output: self.out_path,
             osu_root: osu_path.map(PathBuf::from),
             ffmpeg: None,
@@ -223,6 +226,18 @@ mod tests {
         assert_eq!(request.playback.global_offset_ms, -10);
         assert_eq!(request.playback.scroll_setting, Some(19.2));
         assert!(matches!(request.source, export::Source::Replay { chart: Some(_), .. }));
+    }
+
+    #[test]
+    fn export_preserves_the_loaded_default_skin_source_and_accepts_older_requests() {
+        use crate::skin::StableSkinSource::{Auto, Builtin};
+        let mut json: Value = serde_json::from_str(REQUEST).unwrap();
+        let source = |value| serde_json::from_value::<ExportRequest>(value).unwrap().stable_skin_source;
+        assert_eq!(source(json.clone()), Auto);
+        json["stableSkinSource"] = json!("builtin");
+        assert_eq!(source(json.clone()), Builtin);
+        json.as_object_mut().unwrap().remove("stableSkinSource");
+        assert_eq!(source(json), Auto);
     }
 
     #[test]

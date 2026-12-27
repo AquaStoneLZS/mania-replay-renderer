@@ -47,6 +47,19 @@ test('native low-resolution export keeps the effective preview textures for both
   }
 });
 
+test('queued jobs retain the loaded default skin even if a pending preference or availability changes', () => {
+  for (const [activeStableSkinSource, stableDefaults, expected] of [
+    ['auto', true, 'auto'], ['auto', false, 'builtin'], ['builtin', false, 'builtin'],
+  ]) {
+    const state = {
+      ...store.get(), activeStableSkinSource, stableDefaults, stableSkinSource: stableDefaults ? 'builtin' : 'auto',
+    };
+    const request = exportRequest(state, [], 'out.mp4', '16:9', { height: 720, textureMode: 'sd' });
+    state.stableDefaults = !stableDefaults;
+    assert.equal(request.stableSkinSource, expected);
+  }
+});
+
 test('texture overrides and supersampling only affect the requested export', () => {
   const state = { ...store.get(), textureMode: 'sd-strict' };
   const options = { textureMode: 'hd', fullPower: true, supersample: true };

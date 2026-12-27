@@ -85,7 +85,33 @@ test('switching textures during a load replaces stale bytes for both replay and 
     await Promise.resolve();
     assert.deepEqual(calls.shift(), [cmd, 'sd']);
     store.set({ textureChoice: 'hd' });
-    assert.deepEqual(await loaded, { data: { images: { note: 'hd' } }, textureMode: 'hd' });
+    const { data, loadedSkin } = await loaded;
+    assert.deepEqual(data.images, { note: 'hd' });
+    assert.equal(loadedSkin.textureMode, 'hd');
     assert.deepEqual(calls.shift(), [cmd, 'hd']);
+  }
+});
+
+test('default skin changes discard stale assets and keep the live preview until replacement', async t => {
+  const calls = [];
+  const invoke = async (cmd, { stableSkinSource }) => {
+    calls.push(stableSkinSource);
+    return { success: true, data: { stable_defaults: stableSkinSource === 'auto' } };
+  };
+  globalThis.window = { __TAURI__: { core: { invoke } } };
+  t.after(() => {
+    delete globalThis.window;
+    store.set({ stableSkinSource: 'auto', stableDefaults: null });
+  });
+  for (const source of [{ osrPath: 'sample.osr' }, { chartPath: 'sample.osu' }]) {
+    store.set({ stableSkinSource: 'auto', stableDefaults: true });
+    const pending = loadPreviewData({}, source, []);
+    await Promise.resolve();
+    store.set({ stableSkinSource: 'builtin' });
+    const { loadedSkin } = await pending;
+    assert.deepEqual(calls.splice(0), ['auto', 'builtin']);
+    assert.equal(loadedSkin.activeStableSkinSource, 'builtin');
+    assert.equal(loadedSkin.stableDefaults, false);
+    assert.equal(store.get().stableDefaults, true);
   }
 });

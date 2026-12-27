@@ -26,7 +26,7 @@ let scoreboardSwitch;
 let aspectSelect;
 let lastAspectChoice;
 let lastDetectedAspect;
-let previewHeightSelect, textureSelect;
+let previewHeightSelect, textureSelect, stableSkinSourceSelect;
 let lastCanvasAspect, lastTextureMode, lastTextureChoice;
 
 // Lane position
@@ -406,6 +406,14 @@ export default {
       void saveConfig({ texture_mode: textureChoice }).catch(e => ctx.store.setStatus(errorMessage(e)));
       textureSelect.blur();
     });
+    stableSkinSourceSelect = $('stable-skin-source');
+    stableSkinSourceSelect.addEventListener('change', () => {
+      const stableSkinSource = stableSkinSourceSelect.value;
+      ctx.store.set({ stableSkinSource });
+      ctx.skins.refreshPreferences();
+      void saveConfig({ stable_skin_source: stableSkinSource }).catch(e => ctx.store.setStatus(errorMessage(e)));
+      stableSkinSourceSelect.blur();
+    });
     stageFollowSwitch = $('stage-follow-switch');
     stagePanBlock = $('stage-pan-block');
     stagePanSlider = $('stage-pan-slider');
@@ -585,6 +593,7 @@ export default {
         new Option(`${frameWidth(s.aspectRatio, height)} × ${height}`, height)));
     }
     if (previewHeightSelect.value !== String(s.previewHeight)) previewHeightSelect.value = String(s.previewHeight);
+    if (stableSkinSourceSelect.value !== s.stableSkinSource) stableSkinSourceSelect.value = s.stableSkinSource;
     const activeMode = s.open ? s.textureMode : requestedTextureMode(s);
     if (lastTextureMode !== activeMode || lastTextureChoice !== s.textureChoice || s.locale !== lastLocale) {
       lastTextureMode = activeMode;
@@ -611,6 +620,7 @@ export default {
       clearTimeout(bgDimTimer);
       bgDimTimer = null;
       bgDimReset.hidden = !lazerHud;
+      $('stable-skin-source-row').hidden = lazerHud;
     }
     const following = s.lazerBgBrightness === null;
     if (bgDimReset.disabled !== following) bgDimReset.disabled = following;

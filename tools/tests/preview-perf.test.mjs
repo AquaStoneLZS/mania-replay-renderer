@@ -293,6 +293,35 @@ async function setupDrawer(t, stats = perf.stats) {
   return { ui, poll };
 }
 
+test('stable default skin preference persists and is hidden in lazer mode', async t => {
+  const { ui } = await setupDrawer(t);
+  const calls = [];
+  let rebuilds = 0;
+  ui.skins = { refreshPreferences() { rebuilds++; } };
+  window.__TAURI__.core.invoke = async (cmd, args) => {
+    calls.push([cmd, args.patch]);
+    return { success: true };
+  };
+  t.after(() => {
+    delete window.__TAURI__.core.invoke;
+    store.set({ stableSkinSource: 'auto', renderMode: 'stable' });
+  });
+  store.set({ stableSkinSource: 'auto', renderMode: 'stable' });
+  const row = document.getElementById('stable-skin-source-row');
+  const select = document.getElementById('stable-skin-source');
+  assert.equal(row.hidden, false);
+  assert.equal(select.value, 'auto');
+  select.value = 'builtin';
+  select.dispatchEvent(new Event('change'));
+  assert.equal(store.get().stableSkinSource, 'builtin');
+  assert.equal(rebuilds, 1);
+  assert.deepEqual(calls, [['config_save', { stable_skin_source: 'builtin' }]]);
+  store.set({ renderMode: 'lazer' });
+  assert.equal(row.hidden, true);
+  store.set({ renderMode: 'stable' });
+  assert.equal(select.value, 'builtin');
+});
+
 test('settings navigation follows scrolling and search restores the previous location', async t => {
   const { ui } = await setupDrawer(t);
   const el = document.getElementById;

@@ -1,6 +1,6 @@
 // Skin stack (drawer 皮肤 tab), resource-pack style: the "enabled" list is
 // the stack — the top skin wins, each element a skin lacks comes from the
-// next one down, and the built-in default skin is the fixed bottom layer.
+// next one down, then the selected default source fills the remaining gaps.
 // Below it, the searchable list of available skins: click (or ↑/↓ + Enter)
 // puts a skin on top of the stack; Esc closes the drawer. Enabled rows
 // reorder by drag or the ↑/↓ buttons and leave with ✕.
@@ -60,7 +60,7 @@ const ICONS = {
 let ctx = null;
 let search = null;       // #skin-search
 let listEl = null;       // #skin-list (available skins)
-let stackEl = null;      // #skin-stack (enabled skins + built-in row)
+let stackEl = null;      // #skin-stack (enabled skins + default row)
 let quickEl = null;      // #skin-quick (replay panel button, opens this page)
 let quickNameEl = null;  // #skin-quick-name
 let applyBarEl = null;   // #skin-apply-bar
@@ -71,6 +71,7 @@ let draft = null;        // edited stable stack awaiting Apply; null = no edit
 let activeIndex = -1;    // keyboard-active row index (into `rows`)
 let rows = [];           // available rows currently rendered: [name]
 let lastAppliedStack = null;
+let lastFallback = null;
 let lastLocale = null;
 let dragFrom = -1;       // stack index being dragged
 let rebuilding = false;
@@ -123,6 +124,12 @@ function nameOf(id) {
 
 const t = (key) => window.I18N.t(key);
 
+function fallbackKey(s) {
+  if (isLazer()) return 'skins.lazerFallback';
+  if (s.open) return s.stableDefaults ? 'skins.stableDefault' : 'skins.builtin';
+  return s.stableSkinSource === 'auto' ? 'skins.autoDefault' : 'skins.builtin';
+}
+
 function actButton(kind, disabled, onClick) {
   return el('button', {
     type: 'button',
@@ -144,6 +151,7 @@ function clearDropMarks() {
 }
 
 function renderStack() {
+  lastFallback = fallbackKey(ctx.store.get());
   const shown = shownStack();
   const applied = appliedShown();
   const nodes = shown.map((id, i) => {
@@ -188,7 +196,7 @@ function renderStack() {
   });
   nodes.push(el('li', { class: 'skin-item is-builtin' }, [
     el('span', { class: 'skin-order', text: String(shown.length + 1) }),
-    el('span', { class: 'skin-item-name', text: t(isLazer() ? 'skins.lazerFallback' : 'skins.builtin') }),
+    el('span', { class: 'skin-item-name', text: t(lastFallback) }),
   ]));
   stackEl.replaceChildren(...nodes);
   noteEl.hidden = !isLazer() || lazerInstalled;
@@ -228,12 +236,10 @@ function renderRows() {
 }
 
 // Replay panel quick button: names the top of the APPLIED stack
-// (the built-in default when it is empty) and opens the skins page.
+// (the effective default when it is empty) and opens the skins page.
 function renderQuick() {
   const top = appliedShown()[0];
-  quickNameEl.textContent = top === undefined
-    ? t(isLazer() ? 'skins.lazerFallback' : 'skins.builtin')
-    : nameOf(top);
+  quickNameEl.textContent = top === undefined ? t(lastFallback) : nameOf(top);
   quickEl.title = t('skins.open');
 }
 
@@ -398,9 +404,9 @@ function setStack(next) {
 let rebuildDone = Promise.resolve();
 
 function requestRebuild(reason = 'skin') {
-  // A pending skin edit must still run even if the current session
-  // already picked up the new height or texture mode during loading.
-  if (queuedRebuild !== 'skin') queuedRebuild = reason;
+  // Folder and stack changes must run even when a loading session has
+  // already picked up the new preferences. Only stack edits need saving.
+  if (!queuedRebuild || queuedRebuild === 'preferences' || reason === 'skin') queuedRebuild = reason;
   if (rebuilding) return rebuildDone;
   rebuilding = true;
   rebuildDone = (async () => {
@@ -419,7 +425,8 @@ function requestRebuild(reason = 'skin') {
 
 // The loaded session remains authoritative until its replacement is ready.
 function preferencesChanged(s) {
-  return s.textureMode !== requestedTextureMode(s) || s.activePreviewHeight !== s.previewHeight;
+  return s.textureMode !== requestedTextureMode(s) || s.activePreviewHeight !== s.previewHeight
+    || s.activeStableSkinSource !== s.stableSkinSource;
 }
 
 function refreshPreferences() {
@@ -470,14 +477,14 @@ async function changeSkin(reason) {
     startLoading('load.skin');
     stepLoading(0.1, 'load.stage.read');
     const source = s.chartPath ? { chartPath: s.chartPath, rate: s.rate } : { osrPath: s.osrPath };
-    const { data, textureMode } = await loadPreviewData(ctx, source, skinStack);
+    const { data, loadedSkin } = await loadPreviewData(ctx, source, skinStack);
     stepLoading(0.6, 'load.stage.session');
     const next = source.chartPath
       ? createAutoPreview(data, source.rate, s.introActions)
       : createReplayPreview(data, s.introActions);
     const wasGpu = s.pipeline === 'gpu';
     setSession(next, s.scrollOverride);
-    ctx.store.set({ pipeline: 'cpu', textureMode, activePreviewHeight: s.previewHeight });
+    ctx.store.set({ pipeline: 'cpu', ...loadedSkin, activePreviewHeight: s.previewHeight });
     const meta = next.meta();
     ctx.flow.exitResults(); // 新会话=退出结算场景（与拖入路径同语义）
     ctx.store.set({ skipPlan: JSON.parse(meta.skip_plan || 'null') });
@@ -606,6 +613,9 @@ export default {
       lastLocale = s.locale;
       refreshLabels();
       renderAll();
+    } else if (fallbackKey(s) !== lastFallback) {
+      renderStack();
+      renderQuick();
     }
   },
 };

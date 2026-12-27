@@ -147,6 +147,8 @@ pub struct LoadedSkin {
     /// Stacked loads only: elements none of the user's skins provide, so
     /// they come from the bottom layer (the built-in default skin).
     pub from_base: Vec<ElementKind>,
+    /// The selected element comes from the local client, not a custom skin.
+    pub from_stable: Vec<ElementKind>,
     pub results_wide: bool,
     pub results_score_overlap: i32,
 }
@@ -565,6 +567,7 @@ fn load_elements(probe: elements::Probe, keys: usize, results_wide: Option<bool>
         missing,
         anims,
         from_base: Vec::new(),
+        from_stable: Vec::new(),
         results_wide,
         results_score_overlap,
     }
@@ -586,6 +589,10 @@ const STABLE_EFFECTS: [(ElementKind, &str, &str); 4] = [
     (ElementKind::EditorRateArrow, "editor-rate-arrow", "ui"),
 ];
 
+// The virtual layer travels through the same skin.ini byte map as user layers.
+// Mark it explicitly so the WASM resolver retains the original sprite semantics.
+const STABLE_DEFAULT_INI: &[u8] = b"[General]\nName: osu!stable (local resources)\nVersion: latest\n";
+
 /// Load a skin stack (like resource packs: the top layer wins). Each
 /// element resolves inside one layer with that layer's own skin.ini names
 /// and in-skin fallbacks, so an animation never mixes frames from two
@@ -597,23 +604,35 @@ const STABLE_EFFECTS: [(ElementKind, &str, &str); 4] = [
 /// one unlayered skin.
 /// The results suffix keeps the top layer's score prefix in every lookup.
 pub fn load_stack(probe: elements::Probe, keys: usize) -> LoadedSkin {
+    resolve_stack(probe, keys, |_| true)
+}
+
+// The native host probes the DLL index cheaply, then validates only images
+// that won against all user skins. A bad frame rejects the entire animation.
+// The WASM byte map already contains only the final validated selections.
+fn resolve_stack(probe: elements::Probe, keys: usize, valid: impl Fn(&str) -> bool) -> LoadedSkin {
     let count = (0..)
         .take_while(|&i| probe(&layer_key(i, "skin.ini")).is_some())
         .count();
     if count == 0 {
         return load_with(probe, keys);
     }
+    let mut stable_layer = None;
     let mut results_wide = None;
     let layers: Vec<(LoadedSkin, bool)> = (0..count)
         .map(|i| {
             let layer_probe = |rel: &str| probe(&layer_key(i, rel));
             let ini = probe(&layer_key(i, "skin.ini")).unwrap_or_default();
+            if i + 2 == count && ini == STABLE_DEFAULT_INI {
+                stable_layer = Some(i);
+            }
             let sections = ini_reader::read_skin_ini_text(&String::from_utf8_lossy(&ini));
             let skin = load_elements(&layer_probe, keys, results_wide);
             results_wide = Some(skin.results_wide);
             (skin, ManiaLayout::has_section(&sections, keys))
         })
         .collect();
+    let user_layers = stable_layer.unwrap_or(count - 1);
     let layout_from = layers.iter().position(|(_, has)| *has).unwrap_or(count - 1);
     let layout = layers[layout_from].0.layout.clone();
     let prefixed = |i: usize, name: &Path| PathBuf::from(layer_key(i, &name.to_string_lossy()));
@@ -656,6 +675,7 @@ pub fn load_stack(probe: elements::Probe, keys: usize) -> LoadedSkin {
         missing: Vec::new(),
         anims: Vec::new(),
         from_base: Vec::new(),
+        from_stable: Vec::new(),
         results_wide: layers[0].0.results_wide,
         results_score_overlap: layers[0].0.results_score_overlap,
     };
@@ -665,7 +685,10 @@ pub fn load_stack(probe: elements::Probe, keys: usize) -> LoadedSkin {
             continue;
         }
         let first = if kind == ElementKind::RankingBackgroundOverlay { count - 1 } else { 0 };
-        let source = (first..count).find(|&i| layers[i].0.found.iter().any(|(k, _)| *k == kind));
+        let source = (first..count).find(|&i| {
+            let mut files = layers[i].0.found.iter().filter(|(k, _)| *k == kind).peekable();
+            files.peek().is_some() && (Some(i) != stable_layer || files.all(|(_, p)| valid(&p.to_string_lossy())))
+        });
         let Some(i) = source else {
             let tried = layers[count - 1]
                 .0
@@ -692,7 +715,9 @@ pub fn load_stack(probe: elements::Probe, keys: usize) -> LoadedSkin {
             ElementKind::ModIcon(_) | ElementKind::ScoreEntryGlyph(_) | ElementKind::ScoreboardExplosion(_)
                 | ElementKind::RankingBackgroundOverlay
         );
-        if count > 1 && i == count - 1 && !optional {
+        if Some(i) == stable_layer {
+            out.from_stable.push(kind);
+        } else if i == count - 1 && user_layers > 0 && !optional {
             out.from_base.push(kind);
         }
     }
@@ -701,11 +726,40 @@ pub fn load_stack(probe: elements::Probe, keys: usize) -> LoadedSkin {
     for i in 0..count {
         let layer_probe = |rel: &str| probe(&layer_key(i, rel));
         if let Some(name) = score_x_texture(&layer_probe, score_prefix) {
+            if Some(i) == stable_layer {
+                if !valid(&name) {
+                    continue;
+                }
+                out.from_stable.push(ElementKind::ScoreX);
+            }
             out.found.push((ElementKind::ScoreX, PathBuf::from(layer_key(i, &name))));
             break;
         }
     }
     out
+}
+
+/// Which skin to consult after the last user skin. Green remains the last resort.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StableSkinSource {
+    #[default]
+    Auto,
+    Builtin,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::str::FromStr for StableSkinSource {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "auto" => Ok(Self::Auto),
+            "builtin" => Ok(Self::Builtin),
+            _ => Err("--stable-skin-source needs auto|builtin"),
+        }
+    }
 }
 
 /// Resolved before skin discovery, independently of the output dimensions.
@@ -751,13 +805,14 @@ impl TextureMode {
     }
 }
 
-/// One native skin stack: the user's skin directories top-down, then the
-/// built-in default skin as the bottom layer. [`SkinStack::read`] serves
+/// One native skin stack: user directories, optional local stable resources,
+/// then the built-in default skin. [`SkinStack::read`] serves
 /// the [`layer_key`] namespace that [`load_stack`] probes.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct SkinStack {
     dirs: Vec<(PathBuf, std::collections::HashMap<String, PathBuf>)>,
     stable_effects: std::collections::HashMap<String, Vec<u8>>,
+    stable_defaults: Option<stable_effects::StableDefaults>,
     texture_mode: TextureMode,
 }
 
@@ -772,6 +827,7 @@ impl SkinStack {
                 .map(|d| (d.clone(), file_index(d)))
                 .collect(),
             stable_effects: Default::default(),
+            stable_defaults: None,
             texture_mode: TextureMode::default(),
         }
     }
@@ -786,14 +842,30 @@ impl SkinStack {
         self
     }
 
+    pub fn with_default_source(mut self, root: &Path, source: StableSkinSource) -> Self {
+        self.stable_defaults = match source {
+            StableSkinSource::Auto => stable_effects::defaults(root),
+            StableSkinSource::Builtin => None,
+        };
+        self
+    }
+
+    pub fn has_stable_defaults(&self) -> bool {
+        self.stable_defaults.is_some()
+    }
+
     /// Number of layers, the built-in default included.
     pub fn layers(&self) -> usize {
-        self.dirs.len() + 1
+        self.dirs.len() + usize::from(self.has_stable_defaults()) + 1
     }
 
     /// Bytes for one `skinN/<rel>` key. A layer's `skin.ini` always reads
     /// (empty when the skin has none) so the layer count stays visible.
     pub fn read(&self, key: &str) -> Option<Vec<u8>> {
+        self.lookup(key, false)
+    }
+
+    fn lookup(&self, key: &str, probe_only: bool) -> Option<Vec<u8>> {
         if let Some(bytes) = self.stable_effects.get(key) {
             return Some(bytes.clone());
         }
@@ -812,13 +884,28 @@ impl SkinStack {
                 }
                 read(path)
             }
-            None if layer == self.dirs.len() => builtin::read(&rel).map(<[u8]>::to_vec),
+            None if layer == self.layers() - 1 => {
+                let bytes = builtin::read(&rel)?;
+                Some(if probe_only && rel != "skin.ini" { Vec::new() } else { bytes.to_vec() })
+            }
+            None if layer == self.dirs.len() => {
+                let defaults = self.stable_defaults.as_ref()?;
+                if rel == "skin.ini" {
+                    return Some(STABLE_DEFAULT_INI.to_vec());
+                }
+                if probe_only {
+                    return defaults.contains(&rel, self.texture_mode).then(Vec::new);
+                }
+                defaults.read(&rel, self.texture_mode)
+            }
             None => None,
         }
     }
 
     pub fn load(&self, keys: usize) -> LoadedSkin {
-        load_stack(&|key: &str| self.read(key), keys)
+        resolve_stack(&|key| self.lookup(key, true), keys, |rel| {
+            self.stable_defaults.as_ref().is_some_and(|s| s.validate(rel, self.texture_mode))
+        })
     }
 
     /// The first file among `names` (skin-root level, tried in order) in
@@ -905,6 +992,33 @@ pub(crate) fn all_kinds() -> Vec<ElementKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stable_layer_follows_user_layers_and_rejects_a_broken_animation_as_a_unit() {
+        use ElementKind::*;
+        let probe = |key: &str| match key {
+            "skin0/skin.ini" | "skin1/skin.ini" | "skin3/skin.ini" => Some(vec![]),
+            "skin2/skin.ini" => Some(STABLE_DEFAULT_INI.to_vec()),
+            "skin0/songselect-top.png" => Some(tiny_skia::Pixmap::new(1, 1).unwrap().encode_png().unwrap()),
+            "skin1/selection-mode.png" | "skin2/selection-mode@2x.png" | "skin2/songselect-top@2x.png"
+            | "skin2/selection-tab@2x.png" | "skin2/mania-note1l-0@2x.png" | "skin2/mania-note1l-1@2x.png"
+            | "skin2/ranking-panel@2x.png" | "skin3/mania-note1l@2x.png" | "skin3/selection-tab@2x.png"
+            | "skin3/selection-mode@2x.png" | "skin3/songselect-top@2x.png" => Some(vec![1]),
+            _ => None,
+        };
+        let loaded = resolve_stack(&probe, 4, |rel| {
+            assert!(!matches!(rel, "songselect-top@2x.png" | "selection-mode@2x.png"));
+            rel != "mania-note1l-1@2x.png"
+        });
+        let body = NoteBody { column: 0 };
+        assert_eq!(loaded.path_of(&SongselectTop), Some(Path::new("skin0/songselect-top.png")));
+        assert_eq!(loaded.path_of(&SelectionMode), Some(Path::new("skin1/selection-mode.png")));
+        assert_eq!(loaded.path_of(&body), Some(Path::new("skin3/mania-note1l@2x.png")));
+        assert!(loaded.anims.iter().all(|(kind, _)| *kind != body));
+        assert!(loaded.from_stable.contains(&SelectionTab));
+        assert!(loaded.from_stable.contains(&RankingPanel));
+        assert!(loaded.from_base.contains(&body));
+    }
 
     /// family_of 归属对拍：结算族=1、选曲族=2、其余全 0。
     #[test]

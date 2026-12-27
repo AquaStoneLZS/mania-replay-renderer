@@ -10,7 +10,7 @@ An offline replay renderer for osu!mania, built entirely by AI: drop in a `.osr`
 - **Re-judged and re-scored**: judges by stable or lazer rules (ScoreV1 / ScoreV2 / lazer), with DT, NC, HT, DC, HR, EZ, Mirror, Random and more.
 - **stable render mode**: per-element skin fallback chain, multi-frame animations and lighting, SV changes, HUD, song-select intro and results screen.
 - **lazer render mode** uses assets from your local osu!lazer installation for song select, loading, gameplay and results (experimental). Custom HUDs support scrolling keypress bars and both standard and Argon judgement counters. Previews and exports use the classic results screen even if you enable the new one in-game.
-- **Your own skins**: use skin folders or `.osk` files directly; stack several skins; missing elements are filled in by a built-in default skin, so rendering never fails on any key count.
+- **Custom skins** can be loaded from folders or `.osk` files and stacked in any order. For missing textures, stable mode checks your local osu!stable installation first, then the built-in skin.
 - **What you preview is what you export**: preview and export share the same rendering code.
 - **Hardware-encoded export**: NVENC / AMF / QSV, with 16:9, 16:10 and 4:3 output at up to 240 fps.
 - **Export queue**: keep adding exports while one runs; they finish one by one. A beatmap without a replay can be exported as an Auto play.
@@ -50,6 +50,8 @@ Playback shortcuts are suspended while a text field has focus.
 
 ## Settings
 Press `Ctrl+O` to open Settings. Scroll through all eight sections or click an icon on the left to jump to a section. You can also start typing to search. Try “offset” to see both the local song offset and the global offset. See the [user guide (Chinese)](docs/release/使用说明.txt) for details.
+
+**Settings → Skins → Default skin source** defaults to **Auto (prefer osu!stable)**. Song select, gameplay and results use your enabled skins first. Missing textures come from your local osu!stable installation when available. The built-in green skin fills any remaining gaps. Select **Built-in (green)** to keep the previous look. This setting does not affect lazer.
 
 **Settings → Display & rendering → Preview resolution** affects the preview only. If playback stutters, try 720 or 540 pixels high. You can still export at 4K. **Settings → Skins → Skin textures** follows osu! by default. You can also select HD or SD manually.
 

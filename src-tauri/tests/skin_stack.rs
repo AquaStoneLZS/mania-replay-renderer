@@ -231,6 +231,67 @@ fn user_skin_sits_above_the_builtin_layer() {
     assert!(skin.from_base.contains(&ElementKind::StageLeft));
 }
 
+#[test]
+fn auto_falls_back_without_an_install_and_builtin_never_needs_one() {
+    use skin::StableSkinSource::{Auto, Builtin};
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/skins/mini-4k");
+    for source in [Auto, Builtin] {
+        let stack = SkinStack::new(&[]).with_default_source(&root, source);
+        assert!(!stack.has_stable_defaults());
+        assert_eq!(stack.layers(), 1);
+        let loaded = stack.load(4);
+        assert!(loaded.from_stable.is_empty());
+        assert_eq!(path(&loaded, ElementKind::SongselectTop), "skin0/songselect-top@2x.png");
+    }
+}
+
+/// Set OSU_STABLE_DIR to a local installation. No client assets are fixtures.
+#[test]
+#[ignore]
+fn client_default_frames_and_layer_provenance_survive_preview_handover() {
+    use skin::{StableSkinSource::{Auto, Builtin}, TextureMode::{Hd, Sd, SdStrict}};
+    use ElementKind::*;
+    let root = PathBuf::from(std::env::var("OSU_STABLE_DIR").expect("OSU_STABLE_DIR"));
+    let builtin = SkinStack::new(&[]).with_default_source(&root, Builtin);
+    assert!(!builtin.has_stable_defaults());
+    for mode in [Hd, Sd, SdStrict] {
+        let stack = SkinStack::new(&[]).with_texture_mode(mode).with_stable_effects(&root)
+            .with_default_source(&root, Auto);
+        assert!(stack.has_stable_defaults());
+        assert_eq!(stack.layers(), 2);
+        let loaded = stack.load(4);
+        let mut bytes = HashMap::new();
+        for layer in 0..stack.layers() {
+            let name = skin::layer_key(layer, "skin.ini");
+            bytes.insert(name.clone(), stack.read(&name).unwrap());
+        }
+        for (_, name) in &loaded.found {
+            let key = name.to_string_lossy().into_owned();
+            bytes.insert(key.clone(), stack.read(&key).unwrap());
+        }
+        let handover = load(&bytes, 4);
+        for kind in [SongselectTop, SongselectBottom, SelectionTab, SelectionMode, Star,
+                     Note { column: 0 }, ScoreDigit { digit: 0 }, RankingPanel, RankingTitle, Hit300g] {
+            assert!(loaded.from_stable.contains(&kind), "{kind:?}");
+            assert!(handover.from_stable.contains(&kind), "{kind:?}");
+            assert_eq!(loaded.path_of(&kind), handover.path_of(&kind));
+            assert_eq!(path(&loaded, kind).contains("@2x.png"), mode == Hd);
+        }
+        for (kind, count) in [(NoteBody { column: 0 }, 6), (Hit300g, 2)] {
+            let frames = |s: &LoadedSkin| s.anims.iter().find(|(k, _)| *k == kind).unwrap().1.clone();
+            assert_eq!(frames(&loaded).len(), count);
+            assert_eq!(frames(&loaded), frames(&handover));
+        }
+        assert!(loaded.missing.is_empty());
+        assert!(handover.missing.is_empty());
+        assert_eq!(path(&loaded, MenuBack), "skin1/menu-back@2x.png");
+        let top = stack.read(&path(&loaded, SongselectTop)).unwrap();
+        let top = image::load_from_memory(&top).unwrap().into_rgba8();
+        let scale = if mode == Hd { 2 } else { 1 };
+        assert_eq!(top.get_pixel(395 * scale, 138 * scale)[3], 0);
+    }
+}
+
 /// Manual check against a real stable install:
 /// `OSU_STABLE_DIR=<install> cargo test --test skin_stack -- --ignored editor_rate_arrow_reads`.
 #[test]

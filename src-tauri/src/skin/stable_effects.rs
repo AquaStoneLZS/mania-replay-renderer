@@ -1,22 +1,83 @@
-//! Read the built-in effects from the user's stable installation.
-//! The PE manifest reader is shared with lazer. The .resources entries are
-//! read as bytes and only their embedded PNG payloads are used.
+//! Index the user's stable .resources stores. Only selected PNGs are read;
+//! the serialized bitmap objects enclosing them are never instantiated.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    fs::{File, Metadata},
+    io::{Cursor, Read, Seek, SeekFrom},
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
+    time::SystemTime,
+};
 
 use crate::lazer::resources::ResourceDll;
 
 use super::{STABLE_EFFECTS, TextureMode};
 
+const PARTS: [&str; 2] = ["ui", "gameplay"];
+// Keep just the latest installation and no open handles between loads.
+// The cached bytes remain compressed, including across HD/SD switches.
+static STORES: [Mutex<Option<Arc<Store>>>; PARTS.len()] = [const { Mutex::new(None) }; PARTS.len()];
+
+#[derive(Clone)]
+pub(super) struct StableDefaults([Option<Arc<Store>>; PARTS.len()]);
+
+pub(super) fn defaults(root: &Path) -> Option<StableDefaults> {
+    let stores = std::array::from_fn(|i| {
+        let path = root.join(format!("osu!{}.dll", PARTS[i]));
+        let stamp = stamp(&path.metadata().ok()?)?;
+        let mut cache = STORES[i].lock().ok()?;
+        if let Some(hit) = cache.as_ref().filter(|s| s.path == path && s.stamp == stamp) {
+            return Some(Arc::clone(hit));
+        }
+        let dll = ResourceDll::open(&path).ok()?;
+        let manifest = format!("osu_{}.ResourcesStore.resources", PARTS[i]);
+        // Both name tables fit in 64 KiB. Leave room for future additions,
+        // without trusting a corrupt data offset as an allocation size.
+        let (range, prefix) = dll.read_manifest_prefix(&manifest, 256 * 1024).ok()??;
+        let entries = index_records(&prefix, range)?;
+        let store = Arc::new(Store { path, stamp, entries });
+        *cache = Some(Arc::clone(&store));
+        Some(store)
+    });
+    stores.iter().any(Option::is_some).then_some(StableDefaults(stores))
+}
+
+impl StableDefaults {
+    // The skin probe asks for @2x first. Suppress that candidate only when
+    // this same store has the SD image, retaining HD-only fallback images.
+    fn find(&self, rel: &str, mode: TextureMode) -> Option<(&Store, &Entry)> {
+        let key = rel.strip_suffix(".png")?;
+        let (store, entry) = self.0.iter().flatten()
+            .find_map(|s| s.entries.get(key).map(|entry| (s.as_ref(), entry)))?;
+        if mode != TextureMode::Hd
+            && key.strip_suffix("@2x").is_some_and(|sd| store.entries.contains_key(sd))
+        {
+            return None;
+        }
+        Some((store, entry))
+    }
+
+    pub(super) fn contains(&self, rel: &str, mode: TextureMode) -> bool {
+        self.find(rel, mode).is_some()
+    }
+
+    pub(super) fn validate(&self, rel: &str, mode: TextureMode) -> bool {
+        self.find(rel, mode).is_some_and(|(store, entry)| store.read(entry).is_some())
+    }
+
+    pub(super) fn read(&self, rel: &str, mode: TextureMode) -> Option<Vec<u8>> {
+        let (store, entry) = self.find(rel, mode)?;
+        store.read(entry).map(<[u8]>::to_vec)
+    }
+}
+
 pub(super) fn load(root: &Path, mode: TextureMode) -> HashMap<String, Vec<u8>> {
     let mut effects = HashMap::new();
-    for part in ["ui", "gameplay"] {
-        let manifest = format!("osu_{part}.ResourcesStore.resources");
-        let Ok(Some(bytes)) = ResourceDll::open(&root.join(format!("osu!{part}.dll")))
-            .and_then(|dll| dll.read_manifest(&manifest))
-        else {
-            continue;
-        };
+    let Some(stores) = defaults(root) else { return effects };
+    for (part, store) in PARTS.into_iter().zip(stores.0) {
+        let Some(store) = store else { continue };
         for (_, name, _) in STABLE_EFFECTS.iter().filter(|(_, _, from)| *from == part) {
             let hi_res = format!("{name}@2x");
             let order = match mode {
@@ -24,7 +85,7 @@ pub(super) fn load(root: &Path, mode: TextureMode) -> HashMap<String, Vec<u8>> {
                 _ => [*name, hi_res.as_str()],
             };
             for key in order {
-                if let Some(png) = bitmap_png(&bytes, key) {
+                if let Some(png) = store.entries.get(key).and_then(|entry| store.read(entry)) {
                     effects.insert(format!("__stable_fx/{key}.png"), png.to_vec());
                     break;
                 }
@@ -32,6 +93,53 @@ pub(super) fn load(root: &Path, mode: TextureMode) -> HashMap<String, Vec<u8>> {
         }
     }
     effects
+}
+
+struct Store {
+    path: PathBuf,
+    stamp: (SystemTime, u64),
+    entries: HashMap<String, Entry>,
+}
+
+fn stamp(meta: &Metadata) -> Option<(SystemTime, u64)> {
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+struct Entry {
+    range: Range<u64>,
+    png: OnceLock<Vec<u8>>,
+}
+
+impl Store {
+    fn read<'a>(&self, entry: &'a Entry) -> Option<&'a [u8]> {
+        if let Some(bytes) = entry.png.get() {
+            return Some(bytes);
+        }
+        // Reopen on a cache miss only. Don't apply stale offsets to a
+        // different DLL installed after the skin stack was constructed.
+        let mut file = File::open(&self.path).ok()?;
+        if stamp(&file.metadata().ok()?)? != self.stamp {
+            return None;
+        }
+        let len = entry.range.end.checked_sub(entry.range.start)?;
+        if len > 16 * 1024 * 1024 {
+            return None;
+        }
+        let mut record = vec![0; len as usize];
+        file.seek(SeekFrom::Start(entry.range.start)).ok()?;
+        file.read_exact(&mut record).ok()?;
+        let bytes = embedded_png(&record)?;
+        // A corrupt image must fall through before the selected filename
+        // and bytes are handed to the preview or export session.
+        let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(64 * 1024 * 1024);
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        reader.limits(limits);
+        reader.decode().ok()?;
+        Some(entry.png.get_or_init(|| bytes.to_vec()))
+    }
 }
 
 fn read_u32(bytes: &[u8], offset: usize) -> Option<usize> {
@@ -54,7 +162,7 @@ fn read_7bit(bytes: &[u8], offset: &mut usize) -> Option<usize> {
     None
 }
 
-fn bitmap_png<'a>(bytes: &'a [u8], key: &str) -> Option<&'a [u8]> {
+fn index_records(bytes: &[u8], range: Range<u64>) -> Option<HashMap<String, Entry>> {
     // ResourceReader v2 layout: manager header, types, aligned name hashes
     // and offsets, UTF-16 names, then the typed data records.
     if read_u32(bytes, 0)? != 0xbeef_cace {
@@ -76,18 +184,30 @@ fn bitmap_png<'a>(bytes: &'a [u8], key: &str) -> Option<&'a [u8]> {
     let data_offset = positions.checked_add(count.checked_mul(4)?)?;
     let data = read_u32(bytes, data_offset)?;
     let names = bytes.get(data_offset + 4..data)?;
-    let data = bytes.get(data..)?;
-    let target: Vec<u8> = key.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let base = range.start.checked_add(data as u64)?;
+    let mut records = Vec::with_capacity(count);
     for i in 0..count {
         let mut name = read_u32(bytes, positions + i * 4)?;
         let len = read_7bit(names, &mut name)?;
         let end = name.checked_add(len)?;
-        if names.get(name..end)? == target {
-            let start = read_u32(names, end)?;
-            return embedded_png(data.get(start..)?);
-        }
+        let raw = names.get(name..end)?;
+        if len % 2 != 0 { return None; }
+        let units = raw.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect::<Vec<_>>();
+        let key = String::from_utf16(&units).ok()?.to_lowercase();
+        let start = base.checked_add(read_u32(names, end)? as u64)?;
+        records.push((start, key));
     }
-    None
+    // Names are stored in hash order. Bound each record by the next
+    // offset in file order, so a bad PNG never consumes its neighbour.
+    records.sort_unstable_by_key(|(start, _)| *start);
+    let mut entries = HashMap::with_capacity(count);
+    let mut end = range.end;
+    for (start, key) in records.into_iter().rev() {
+        if start >= end { return None; }
+        entries.insert(key, Entry { range: start..end, png: OnceLock::new() });
+        end = start;
+    }
+    (!entries.is_empty()).then_some(entries)
 }
 
 fn embedded_png(record: &[u8]) -> Option<&[u8]> {
@@ -103,4 +223,90 @@ fn embedded_png(record: &[u8]) -> Option<&[u8]> {
     let len = read_u32(record, start.checked_sub(5)?)?;
     let png = record.get(start..start.checked_add(len)?)?;
     png.ends_with(b"IEND\xaeB\x60\x82").then_some(png)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use TextureMode::{Hd, Sd, SdStrict};
+
+    // A ResourceReader directory without the data records. Each pair
+    // supplies a name and an offset relative to the first data record.
+    fn directory(names: &[(&str, u32)]) -> Vec<u8> {
+        let mut index = Vec::new();
+        for n in [0xbeef_cace, 1, 0, 2, names.len() as u32, 0] {
+            index.extend(n.to_le_bytes());
+        }
+        index.resize(index.len() + 4 * names.len(), 0);
+        let mut table = Vec::new();
+        for &(name, offset) in names {
+            index.extend((table.len() as u32).to_le_bytes());
+            table.push((2 * name.len()) as u8);
+            table.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
+            table.extend(offset.to_le_bytes());
+        }
+        index.extend(((index.len() + 4 + table.len()) as u32).to_le_bytes());
+        index.extend(table);
+        index
+    }
+
+    #[test]
+    fn indexes_frames_by_name_without_loading_record_bytes() {
+        let index = directory(&[("mania-note1L-0", 32), ("mania-note1L-0@2x", 0), ("only@2x", 48)]);
+        let start = 700 + index.len() as u64;
+        let entries = index_records(&index, 700..start + 80).unwrap();
+        assert_eq!(entries["mania-note1l-0"].range, start + 32..start + 48);
+        assert_eq!(entries["mania-note1l-0@2x"].range, start..start + 32);
+        let store = Store { path: PathBuf::new(), stamp: (SystemTime::UNIX_EPOCH, 0), entries };
+        let defaults = StableDefaults([None, Some(Arc::new(store))]);
+        assert!(defaults.contains("mania-note1l-0@2x.png", Hd));
+        for mode in [Sd, SdStrict] {
+            assert!(!defaults.contains("mania-note1l-0@2x.png", mode));
+            assert!(defaults.contains("mania-note1l-0.png", mode));
+            assert!(defaults.contains("only@2x.png", mode));
+        }
+        assert!(!defaults.contains("skin.ini", Hd));
+        assert!(!defaults.contains("mania-note1l-0.jpg", Hd));
+        assert!(!defaults.validate("mania-note1l-0@2x.png", Hd));
+    }
+
+    #[test]
+    fn rejects_truncated_tables_and_records_outside_the_manifest() {
+        let index = directory(&[("sprite", 0), ("other", 8)]);
+        let end = index.len() as u64 + 16;
+        for len in 0..index.len() {
+            assert!(index_records(&index[..len], 0..end).is_none());
+        }
+        assert!(index_records(&index, 0..end - 9).is_none());
+        assert!(index_records(&directory(&[("sprite", 0), ("other", 0)]), 0..end).is_none());
+    }
+
+    #[test]
+    fn only_validated_pngs_survive_an_installation_change() {
+        let png = crate::skin::builtin::read("cursor@2x.png").unwrap();
+        let mut record = (png.len() as u32).to_le_bytes().to_vec();
+        record.push(2);
+        record.extend_from_slice(png);
+        let mut bad = record.clone();
+        bad[17] = 0; // Broken IHDR, with both PNG signature and IEND intact.
+        let size = record.len() as u32;
+        let mut bytes = directory(&[("valid", 0), ("broken", size), ("uncached", 2 * size)]);
+        bytes.extend(&record);
+        bytes.extend(&bad);
+        bytes.extend(&record);
+        let entries = index_records(&bytes, 0..bytes.len() as u64).unwrap();
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../temp");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("stable-store-{}.resources", std::process::id()));
+        std::fs::write(&path, &bytes).unwrap();
+        let store = Store { path: path.clone(), stamp: stamp(&path.metadata().unwrap()).unwrap(), entries };
+        let defaults = StableDefaults([Some(Arc::new(store)), None]);
+        assert!(defaults.validate("valid.png", Hd));
+        assert!(!defaults.validate("broken.png", Hd));
+        bytes.push(0);
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(!defaults.validate("uncached.png", Hd));
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(defaults.read("valid.png", Hd).as_deref(), Some(png));
+    }
 }

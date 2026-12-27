@@ -88,7 +88,10 @@ const initialState = {
   // 计分模式：'v1' | 'v2' | 'lazer'——会话内重建判定层+hub。
   scoreMode: 'v1',
   build: '',
-  skinStack: [], // enabled skins, top priority first (built-in default below)
+  skinStack: [], // Enabled skins only, top priority first.
+  stableSkinSource: 'auto',
+  activeStableSkinSource: 'auto', // Preference used for the live preview.
+  stableDefaults: null, // Whether that preview found the local default skin.
   lazerSkinStack: null, // lazer 模式的皮肤栈（lazer:<guid> / import:<id>）；null = 跟随 lazer 当前皮肤
   // transport
   nowMs: 0,

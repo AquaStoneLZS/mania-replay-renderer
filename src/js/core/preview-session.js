@@ -77,16 +77,22 @@ function imageTable(images) {
   return { names, bytes };
 }
 
-// Keep the mode of the bytes actually delivered, not the requested output
-// resolution. A slow load may overlap a manual change or client detection.
+// A slow load may overlap a manual change or client detection. Publish the
+// resolved defaults only when this load becomes the new preview.
 export async function loadPreviewData(ctx, source, skinNames) {
   for (;;) {
     await ctx.aspectSettled?.();
     const textureMode = requestedTextureMode(store.get());
+    const { stableSkinSource } = store.get();
     const data = unwrap(await invoke(source.chartPath ? 'preview_load_chart' : 'preview_load_bytes', {
-      ...source, skinNames, textureMode, cached: cachedContentKeys(),
+      ...source, skinNames, textureMode, stableSkinSource, cached: cachedContentKeys(),
     }));
-    if (textureMode === requestedTextureMode(store.get())) return { data, textureMode };
+    const now = store.get();
+    if (textureMode !== requestedTextureMode(now) || stableSkinSource !== now.stableSkinSource) continue;
+    const loadedSkin = {
+      textureMode, activeStableSkinSource: stableSkinSource, stableDefaults: data.stable_defaults === true,
+    };
+    return { data, loadedSkin };
   }
 }
 

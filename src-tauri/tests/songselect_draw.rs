@@ -126,6 +126,49 @@ fn standard_select_shifts_the_bottom_group_and_keeps_the_four_rightmost_tabs() {
 }
 
 #[test]
+fn only_the_client_tab_is_crimson_and_drawn_above_the_mode_art() {
+    let probe = |name: &str| match name {
+        "selection-tab@2x.png" => Some(png(286, 48, [255; 4])),
+        "mode-mania-small.png" => Some(png(32, 32, [0, 0, 0, 255])),
+        _ => None,
+    };
+    let mut loaded = osr_reply_loader::skin::load_with(&probe, 4);
+    for client in [false, true] {
+        if client {
+            loaded.from_stable.push(ElementKind::SelectionTab);
+        }
+        let mut skin = GpuSkin::build(&loaded, &probe);
+        let caption = skin.add_dynamic(c::TAB_TEXT[4], tiny_skia::Pixmap::new(50, 18).unwrap()).slot;
+        let tab = skin.meta(&ElementKind::SelectionTab).unwrap().slot;
+        let mode = skin.meta(&ElementKind::ModeManiaSmall).unwrap().slot;
+        for (width, count) in [(1440.0, 4), (1728.0, 5), (1920.0, 5)] {
+            let mut list = Vec::new();
+            build_select_draw_list(&mut list, &skin, width, 1080.0, None, &data(), SETTLED);
+            let mode_index = list.iter().position(|sp| sp.tex == mode).unwrap();
+            let label = list.iter().position(|sp| sp.tex == caption);
+            assert_eq!(label.is_some(), client);
+            if let Some(index) = label {
+                assert!(index > list.iter().rposition(|sp| sp.tex == tab).unwrap());
+                assert!(list[index].dst[0] + list[index].dst[2] < width);
+            }
+            let tabs: Vec<_> = list.iter().enumerate().filter(|(_, sp)| sp.tex == tab).collect();
+            assert_eq!(tabs.len(), count);
+            for (i, (index, sprite)) in tabs.iter().rev().enumerate() {
+                assert_eq!(*index > mode_index, client);
+                if client {
+                    assert_eq!(sprite.tint, [220.0 / 255.0, 20.0 / 255.0, 60.0 / 255.0, 1.0]);
+                    assert!((width - sprite.dst[0] - (156.8 + 118.4 * i as f32) * K).abs() < 0.01);
+                } else {
+                    assert_eq!(sprite.tint, [1.0; 4]);
+                }
+            }
+        }
+        let y = |time| build(&skin, &data(), time).into_iter().find(|sp| sp.tex == tab).unwrap().dst[1];
+        assert!((y(SETTLED) - y(c::SEGMENT_MS) - c::EXIT_SHIFT * K).abs() < 0.01);
+    }
+}
+
+#[test]
 fn bottom_bar_buttons_follow_the_wider_mode_button() {
     // Default-skin sizes: an 88-wide mode button, then 74 / 74 / 77.
     let skin = skin_with(&[

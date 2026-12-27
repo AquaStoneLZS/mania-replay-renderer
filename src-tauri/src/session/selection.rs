@@ -103,6 +103,11 @@ impl RenderSession {
         add_text(gpu_skin, font, "__ss_info4", &text, &c::INFO_STYLES[4]);
         add_text(gpu_skin, font, "__ss_group", &data.group_label, &TextStyle::new(13.0).shadow());
         add_text(gpu_skin, font, "__ss_sort", &data.sort_label, &TextStyle::new(13.0).shadow());
+        if gpu_skin.stable_selection_tab {
+            for (name, caption) in c::TAB_TEXT.into_iter().zip(&data.tab_labels) {
+                add_text(gpu_skin, font, name, caption, &TextStyle::new(10.0).bold().shadow());
+            }
+        }
         add_carousel_rows(gpu_skin, font, data);
 
         let profile = &data.profile;

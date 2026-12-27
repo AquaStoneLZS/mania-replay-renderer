@@ -12,6 +12,7 @@ export function exportRequest(s, skinNames, outPath, aspectRatio, settings) {
     source, skinNames, outPath,
     // Follow the loaded skin, even when the output resolution changes.
     textureMode: textureMode === 'follow' ? s.textureMode ?? 'hd' : textureMode,
+    stableSkinSource: s.stableDefaults === false ? 'builtin' : s.activeStableSkinSource,
     render: renderSettings(s),
     video: { aspectRatio, height, fps, bitrateMbps, fullPower, supersample: height < 1080 && settings.supersample === true },
     // Preview resolves these after client detection and scene loading.

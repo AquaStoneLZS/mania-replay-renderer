@@ -405,6 +405,13 @@
 
           <section class="drawer-panel" data-panel="skins" id="settings-skins" aria-labelledby="heading-skins">
             <h3 class="lz-section-title" id="heading-skins" data-i18n="drawer.tab.skins">皮肤</h3>
+            <div class="setting-row" id="stable-skin-source-row">
+              <label for="stable-skin-source" data-i18n="settings.stableSkinSource">默认皮肤来源</label>
+              <select id="stable-skin-source" class="qs-select">
+                <option value="auto" data-i18n="settings.stableSkinAuto">自动（优先 osu!stable）</option>
+                <option value="builtin" data-i18n="settings.stableSkinBuiltin">渲染器内置（绿色）</option>
+              </select>
+            </div>
             <div class="setting-row">
               <label for="texture-mode" data-i18n="settings.textureMode">皮肤贴图</label>
               <select id="texture-mode" class="qs-select">

@@ -138,6 +138,8 @@ pub struct GpuSkin {
     pub layout: crate::skin::ManiaLayout,
     pub results_wide: bool,
     pub results_score_overlap: i32,
+    /// The client's neutral tab is tinted above the mode art on song select.
+    pub(crate) stable_selection_tab: bool,
     textures: HashMap<ElementKind, GpuTextureMeta>,
     /// Frame sequences; an entry takes draw priority over the same kind's
     /// static texture.
@@ -227,6 +229,7 @@ impl GpuSkin {
             layout: skin.layout.clone(),
             results_wide: skin.results_wide,
             results_score_overlap: skin.results_score_overlap,
+            stable_selection_tab: skin.from_stable.contains(&ElementKind::SelectionTab),
             textures,
             anims,
             uploads,

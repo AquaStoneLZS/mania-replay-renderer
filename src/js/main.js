@@ -61,6 +61,7 @@ async function bootstrap() {
       aspectChoice: normalizeAspect(cfg.aspect_ratio, 'auto'),
       previewHeight: normalizePreviewHeight(cfg.preview_height),
       textureChoice: normalizeTextureChoice(cfg.texture_mode),
+      stableSkinSource: cfg.stable_skin_source === 'builtin' ? 'builtin' : 'auto',
       stageFollowSkin: cfg.stage_follow_skin !== false,
       laneColours: cfg.lane_colours ?? store.get().laneColours,
       stagePanX: Number.isFinite(cfg.stage_pan_x)

@@ -3,6 +3,7 @@
   "skinNames": [],
   "outPath": "sample.mp4",
   "textureMode": "hd",
+  "stableSkinSource": "auto",
   "render": {
     "renderMode": "lazer",
     "scoreMode": "v2",

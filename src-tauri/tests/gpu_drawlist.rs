@@ -220,6 +220,34 @@ fn stage_pan_shifts_column_geometry() {
 }
 
 #[test]
+fn client_hold_and_perfect_animations_keep_the_static_results_label() {
+    use skin::ElementKind::{Hit300g, NoteBody, RankingHit};
+
+    let probe = |name: &str| {
+        let stem = name.strip_suffix("@2x.png")?;
+        let (width, count, index) = if let Some(i) = stem.strip_prefix("mania-note1l-") {
+            (8, 6, i)
+        } else {
+            (12, 2, stem.strip_prefix("mania-hit300g-")?)
+        };
+        let frame: u32 = index.parse().ok()?;
+        (frame < count).then(|| png(width + frame, 4, [255; 4]))
+    };
+    let loaded = skin::load_with(&probe, 4);
+    let result = RankingHit { judgement: 0 };
+    assert_eq!(loaded.path_of(&result), loaded.path_of(&Hit300g));
+    let gpu = GpuSkin::build(&loaded, &probe);
+    for (kind, step, width, count) in [(NoteBody { column: 0 }, 30.0, 8u32, 6u32), (Hit300g, 50.0, 12, 2)] {
+        for i in 0..=count {
+            let frame = gpu.meta_anim(&kind, i as f32 * step).unwrap();
+            assert!(frame.is2x && frame.decoded);
+            assert_eq!(frame.w, width + i % count);
+        }
+    }
+    assert_eq!(gpu.meta(&result).unwrap().w, 12);
+}
+
+#[test]
 fn held_ln_body_tiles_anchor_to_true_top() {
     // 500ms LN held at the line; body texture 8×4 → tile_h = 45×0.5 = 22.5px.
     // head_y clamps at 603, tail_y = 351 → true_top = 351, clip window

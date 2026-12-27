@@ -20,10 +20,12 @@ pub struct Config {
     /// Old single-skin pick; the front end migrates it to `skin_stack`.
     #[serde(default)]
     pub last_skin: Option<String>,
-    /// Enabled skins, top priority first (the built-in default skin sits
-    /// below them and is not listed).
+    /// Enabled skins, top priority first. Default layers are not listed.
     #[serde(default)]
     pub skin_stack: Option<Vec<String>>,
+    /// auto | builtin. Only affects the defaults below stable skins.
+    #[serde(default)]
+    pub stable_skin_source: Option<String>,
     /// The lazer-mode stack (`lazer:<guid>` / `import:<id>`), top first;
     /// None follows the skin lazer itself uses.
     #[serde(default)]
@@ -131,6 +133,7 @@ impl Default for Config {
             osu_path: None,
             last_skin: None,
             skin_stack: None,
+            stable_skin_source: None,
             lazer_skin_stack: None,
             locale: None,
             global_offset_ms: None,
@@ -231,11 +234,13 @@ mod tests {
     fn preview_preferences_are_independent_of_export_resolution() {
         let old: Config = serde_json::from_str(r#"{"export_height":720}"#).unwrap();
         assert_eq!((old.preview_height, old.texture_mode), (None, None));
+        assert!(old.stable_skin_source.is_none());
         let cfg: Config = serde_json::from_value(json!({
-            "texture_mode": "hd", "preview_height": 540, "export_height": 720,
+            "texture_mode": "hd", "preview_height": 540, "export_height": 720, "stable_skin_source": "builtin",
         })).unwrap();
         let saved = serde_json::to_value(cfg).unwrap();
         assert_eq!(saved["texture_mode"], "hd");
+        assert_eq!(saved["stable_skin_source"], "builtin");
         assert_eq!(saved["preview_height"], 540);
         assert_eq!(saved["export_height"], 720);
     }

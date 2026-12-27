@@ -18,7 +18,7 @@ use osr_reply_loader::{
     session::settings::{HudSettings, RenderSettings, StageLayout},
     session::RenderMode,
     shell::osu_path,
-    skin::TextureMode,
+    skin::{StableSkinSource, TextureMode},
 };
 
 const USAGE: &str = "usage: export-replay <replay.osr|map.osu> <skin_dirs> <out.mp4> \
@@ -28,7 +28,7 @@ const USAGE: &str = "usage: export-replay <replay.osr|map.osu> <skin_dirs> <out.
     [--progress-bar pie|topright|bottomright|bottom] [--no-scoreboard] \
     [--intro-actions <json file>] [--skip follow|off|<seconds after play starts>] \
     [--stage skin|center] [--stage-pan <osu_units>] [--texture-mode hd|sd|sd-strict] \
-    [--resolution 2160p|1440p|1080p|720p|WIDTHxHEIGHT] [--fps <1..240>] [--bitrate <Mbps 1..200>] [--full-power] [--supersample] \
+    [--stable-skin-source auto|builtin] [--resolution 2160p|1440p|1080p|720p|WIDTHxHEIGHT] [--fps <1..240>] [--bitrate <Mbps 1..200>] [--full-power] [--supersample] \
     [--font <family>] [--font-dir <imported fonts folder>]";
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
@@ -51,7 +51,7 @@ fn main() -> ExitCode {
 fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> {
     // A chart instead of a replay exports its Auto play.
     let input = args.next().map(PathBuf::from).ok_or(USAGE)?;
-    // Skin stack top-down, `;`-separated; empty = the built-in default only.
+    // Skin stack top-down, `;`-separated; empty = default layers only.
     let skins: Vec<PathBuf> = args.next().ok_or(USAGE)?.to_string_lossy()
         .split(';').filter(|dir| !dir.is_empty()).map(PathBuf::from).collect();
     let output = args.next().map(PathBuf::from).ok_or(USAGE)?;
@@ -61,6 +61,7 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
     let mut ffmpeg = None;
     let mut render_mode = RenderMode::Stable;
     let mut texture_mode = TextureMode::default();
+    let mut stable_skin_source = StableSkinSource::default();
     let mut score_mode = "v1".to_string();
     let mut score_meter = Mode::Error;
     let mut score_meter_size = 1.0;
@@ -92,6 +93,10 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
             Some("--render-mode") => {
                 render_mode = RenderMode::parse(args.next().and_then(|a| a.into_string().ok())
                     .as_deref().ok_or("--render-mode needs stable|lazer")?)?;
+            }
+            Some("--stable-skin-source") => {
+                stable_skin_source = args.next().and_then(|a| a.into_string().ok())
+                    .ok_or("--stable-skin-source needs auto|builtin")?.parse()?;
             }
             Some("--texture-mode") => {
                 texture_mode = args.next().and_then(|a| a.into_string().ok())
@@ -199,6 +204,7 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
         source,
         skin_dirs: skins,
         texture_mode,
+        stable_skin_source,
         output,
         osu_root: osu.or_else(|| osu_path::auto_detect().map(PathBuf::from)),
         ffmpeg,

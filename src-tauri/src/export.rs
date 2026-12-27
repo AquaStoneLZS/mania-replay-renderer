@@ -54,7 +54,9 @@ pub fn open(
     profile: &crate::songselect_data::Profile,
     font: &crate::fonts::Choice,
 ) -> Result<LocalPlay, String> {
-    let mut input = load(source, osu_root, skin_dirs, crate::skin::TextureMode::Hd, profile, font)?;
+    let mut input = load(
+        source, osu_root, skin_dirs, crate::skin::TextureMode::Hd, Default::default(), profile, font,
+    )?;
     input.session.set_score_mode(score_mode)?;
     Ok(input)
 }
@@ -65,6 +67,7 @@ pub fn load(
     osu_root: Option<&Path>,
     skin_dirs: &[PathBuf],
     texture_mode: crate::skin::TextureMode,
+    stable_skin_source: crate::skin::StableSkinSource,
     profile: &crate::songselect_data::Profile,
     font: &crate::fonts::Choice,
 ) -> Result<LocalPlay, String> {
@@ -114,7 +117,7 @@ pub fn load(
     let resources = beatmap_resources::collect(chart_text, &files);
     let mut skins = crate::skin::SkinStack::new(skin_dirs).with_texture_mode(texture_mode);
     if let Some(root) = osu_root {
-        skins = skins.with_stable_effects(root);
+        skins = skins.with_stable_effects(root).with_default_source(root, stable_skin_source);
     }
     let mut images = HashMap::new();
     play_input::read_skin_files(

@@ -772,7 +772,7 @@ input[type="range"].dock-slider:disabled {
 }
 
 /* Settings use a common right edge; the range controls keep their full width. */
-.setting-row {
+.setting-row:not([hidden]) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 55%);
   align-items: center;
