@@ -808,11 +808,84 @@ input[type="range"].dock-slider:disabled {
   color: var(--osu-text);
 }
 
+#lane-editor {
+  gap: 12px;
+  padding: 4px 0;
+}
+
+#lane-selection .rate-head {
+  align-items: center;
+  color: var(--osu-text-muted);
+  font-size: 13px;
+}
+
+#lane-buttons {
+  display: grid;
+  grid-template-columns: repeat(var(--lane-count), minmax(0, 1fr));
+  gap: 6px;
+}
+
+#lane-buttons button {
+  flex-direction: column;
+  height: 40px;
+  padding: 3px;
+  gap: 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+#lane-buttons button::after {
+  content: "";
+  width: 100%;
+  height: 9px;
+  border-radius: 3px;
+  background: linear-gradient(var(--lane-colour), var(--lane-colour)),
+    repeating-conic-gradient(#655c61 0 25%, #423a3e 0 50%) 0 0 / 8px 8px;
+}
+
+#lane-buttons [aria-pressed="true"] {
+  border-color: var(--osu-accent);
+  color: var(--osu-accent);
+}
+
+.lane-channels {
+  display: grid;
+  grid-template-columns: 42px repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+
+.lane-channels label {
+  text-align: center;
+  color: var(--osu-text-muted);
+  font-size: 12px;
+}
+
+.lane-channels input[type="number"] {
+  margin-top: 4px;
+  padding: 0 3px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+#lane-picker {
+  width: 100%;
+  height: 32px;
+  padding: 2px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--osu-border);
+  background: var(--osu-bg);
+  cursor: pointer;
+}
+
+#lane-picker::-webkit-color-swatch-wrapper { padding: 0; }
+#lane-picker::-webkit-color-swatch { border: 0; border-radius: 4px; }
+
 .drawer-panel :is(.rate-block, .settings-block) {
   min-width: 0;
 }
 
-.settings-block,
+.settings-block:not([hidden]),
 .avatar-actions {
   display: flex;
   gap: 8px;

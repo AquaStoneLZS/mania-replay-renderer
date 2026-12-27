@@ -43,6 +43,7 @@ pub struct ExportJob {
     pub include_music_edges: bool,
     pub video: VideoSettings,
     pub bg_brightness: Option<f64>,
+    pub lane_colours: Option<crate::render::LaneColours>,
     /// `None` keeps the session default (follow the skin).
     pub stage: Option<StageLayout>,
     pub global_offset_ms: i16,
@@ -109,6 +110,9 @@ pub fn run(
     }
     if let Some(brightness) = job.bg_brightness {
         input.session.set_bg_brightness(brightness);
+    }
+    if let Some(colours) = &job.lane_colours {
+        input.session.set_lane_colours(colours);
     }
     input.session.set_score_meter(job.score_meter, job.score_meter_size);
     input.session.set_progress_bar(job.progress_bar);

@@ -33,7 +33,7 @@ use super::default;
 use super::judgement::{LazerResult, EXPLOSION_DURATION};
 use super::legacy;
 use super::spec::{JudgementPiece, Piece, SceneSpec};
-use super::stage::{Canvas, Layout};
+use super::stage::{colour, Canvas, Layout};
 use super::timing::{
     bar_lines, closest_beat_divisor, divisor_colour, multiplier_points, time_range, BarLine, ControlPoints, SequentialScroll,
 };
@@ -380,41 +380,62 @@ impl LazerPlay {
         (tail.iter().map(|&(t, down)| (t / self.rate, down)).collect(), now / self.rate)
     }
 
-    pub fn draw(&self, out: &mut Vec<Quad>, white: u32, notes: &NoteData, now: f64, judged: &Judged<'_>) {
+    pub(crate) fn skin_lane_colour(&self, k: usize) -> [f32; 4] {
+        let accent = self.spec.stage.columns[k].accent;
+        match (self.spec.stage.pieces.column_background, &self.spec.legacy) {
+            (Piece::Legacy, Some(stage)) => legacy::doubled_alpha(stage.columns[k].background_colour),
+            (Piece::Argon, _) => argon::column_fill(accent),
+            (Piece::Empty, _) => [0.0; 4],
+            _ => default::column_fill(accent),
+        }
+    }
+
+    fn draw_backgrounds(&self, canvas: &mut Canvas<'_>, now: f64, draw_fill: bool, overrides: &[Option<[u8; 4]>]) {
+        let l = &self.layout;
+        let pieces = &self.spec.stage.pieces;
+        match (pieces.stage_background, &self.spec.legacy) {
+            (Piece::Empty | Piece::Argon, _) => {}
+            (Piece::Legacy, Some(stage)) => {
+                legacy::stage_background(canvas, l, stage, &self.assets, draw_fill, overrides);
+            }
+            _ if draw_fill => default::stage_background(canvas, l, overrides),
+            _ => {}
+        }
+        if pieces.column_background == Piece::Empty {
+            return;
+        }
+        let to_screen = l.to_screen();
+        for (k, &(x, w)) in l.columns.iter().enumerate() {
+            let (presses, clock) = self.game_clock_presses(k, now);
+            if let (Piece::Legacy, Some(stage)) = (pieces.column_background, &self.spec.legacy) {
+                legacy::column_light(canvas, l, k, &stage.columns[k], &self.assets, &presses, clock);
+                continue;
+            }
+            let accent = self.spec.stage.columns[k].accent;
+            let flash = default::column_flash(&presses, clock);
+            let fill = match (draw_fill, overrides.get(k)) {
+                (false, _) => None,
+                (true, Some(Some(rgba))) => Some(colour(*rgba)),
+                _ => Some(self.skin_lane_colour(k)),
+            };
+            let rect = [x, 0.0, w, l.height];
+            if pieces.column_background == Piece::Argon {
+                argon::column_background(canvas, to_screen, rect, accent, flash, fill);
+            } else {
+                default::column_background(canvas, to_screen, rect, accent, flash, fill);
+            }
+        }
+    }
+
+    pub fn draw(
+        &self, out: &mut Vec<Quad>, white: u32, notes: &NoteData, now: f64, judged: &Judged<'_>,
+        overrides: &[Option<[u8; 4]>],
+    ) {
         let l = &self.layout;
         let pieces = &self.spec.stage.pieces;
         let mut canvas = Canvas::new(out, white);
-        let to_screen = l.to_screen();
-        let inner = [0.0, 0.0, l.width, l.height];
-        // Reveal the brightening beatmap background behind the empty lanes
-        // as soon as the last judgement completes.
-        let draw_track_fill = judged.completed.is_none_or(|completed| now < completed);
-
-        match (pieces.stage_background, &self.spec.legacy) {
-            // `ArgonStageBackground` draws nothing.
-            (Piece::Empty | Piece::Argon, _) => {}
-            (Piece::Legacy, Some(stage)) => legacy::stage_background(&mut canvas, l, stage, &self.assets, draw_track_fill),
-            _ if draw_track_fill => default::stage_background(&mut canvas, to_screen, inner),
-            _ => {}
-        }
-        for (k, &(x, w)) in l.columns.iter().enumerate() {
-            let (presses, clock) = self.game_clock_presses(k, now);
-            let presses = presses.as_slice();
-            match (pieces.column_background, &self.spec.legacy) {
-                (Piece::Empty, _) => {}
-                (Piece::Legacy, Some(stage)) => legacy::column_light(&mut canvas, l, k, &stage.columns[k], &self.assets, presses, clock),
-                (Piece::Argon, _) => {
-                    let accent = self.spec.stage.columns[k].accent;
-                    let flash = default::column_flash(presses, clock);
-                    argon::column_background(&mut canvas, to_screen, [x, 0.0, w, l.height], accent, flash, draw_track_fill);
-                }
-                _ => {
-                    let accent = self.spec.stage.columns[k].accent;
-                    let flash = default::column_flash(presses, clock);
-                    default::column_background(&mut canvas, to_screen, [x, 0.0, w, l.height], accent, flash, draw_track_fill);
-                }
-            }
-        }
+        let draw_fill = judged.completed.is_none_or(|completed| now < completed);
+        self.draw_backgrounds(&mut canvas, now, draw_fill, overrides);
         if pieces.bar_line != Piece::Empty {
             // "Barlines mask": vertical masking over the inner height.
             let clip = l.screen_rect([l.width / 2.0 - 683.0, 0.0, 1366.0, l.height]);

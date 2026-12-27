@@ -16,6 +16,7 @@ import info from './features/info/index.js';
 import skins from './features/skins/index.js';
 import settings from './features/settings/index.js';
 import drawer from './features/drawer/index.js';
+import laneColours from './features/drawer/lane-colours.js';
 import chrome from './features/chrome/index.js';
 import exporter from './features/export/index.js';
 import recent from './features/recent/index.js';
@@ -26,7 +27,7 @@ import sfx from './core/sfx.js';
 
 const ctx = { store };
 
-const registry = [loop, keys, drop, importer, player, timeline, info, skins, settings, drawer, chrome, exporter, recent, guide, update, sfx, rangeFill];
+const registry = [loop, keys, drop, importer, player, timeline, info, skins, settings, drawer, laneColours, chrome, exporter, recent, guide, update, sfx, rangeFill];
 
 for (const mod of registry) mod.init(ctx);
 for (const mod of registry) {
@@ -57,6 +58,7 @@ async function bootstrap() {
       globalOffsetOverride: Number.isInteger(cfg.global_offset_ms)
         ? Math.min(300, Math.max(-300, cfg.global_offset_ms)) : null,
       stageFollowSkin: cfg.stage_follow_skin !== false,
+      laneColours: cfg.lane_colours ?? store.get().laneColours,
       stagePanX: Number.isFinite(cfg.stage_pan_x)
         ? Math.round(Math.min(STAGE_PAN_LIMIT, Math.max(-STAGE_PAN_LIMIT, cfg.stage_pan_x)))
         : 0,

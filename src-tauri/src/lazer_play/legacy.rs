@@ -81,7 +81,7 @@ pub const EXPLOSION_FADE_IN: f64 = 80.0;
 
 /// `LegacyColourCompatibility.ApplyWithDoubledAlpha`: the alpha applies as
 /// the drawable's alpha and (unless zero) again in its colour.
-fn doubled_alpha(c: [u8; 4]) -> [f32; 4] {
+pub(super) fn doubled_alpha(c: [u8; 4]) -> [f32; 4] {
     let c = colour(c);
     [c[0], c[1], c[2], c[3] * c[3]]
 }
@@ -198,20 +198,45 @@ pub fn column_light(canvas: &mut Canvas<'_>, l: &Layout, k: usize, column: &Lega
 
 /// `LegacyStageBackground`: the stage sides stretched to the stage height,
 /// each column's background and lines, and the hit target.
-pub fn stage_background(canvas: &mut Canvas<'_>, l: &Layout, stage: &LegacyStage, assets: &Assets, draw_fill: bool) {
+pub fn stage_background(
+    canvas: &mut Canvas<'_>,
+    l: &Layout,
+    stage: &LegacyStage,
+    assets: &Assets,
+    draw_fill: bool,
+    overrides: &[Option<[u8; 4]>],
+) {
     let to_screen = l.to_screen();
     if let Some(tex) = stage.left_stage.and_then(|i| assets.get(i)) {
-        canvas.sprite_uv(to_screen, [0.05 - tex.width, 0.0, tex.width, l.height], tex, uv(l.up), WHITE, SpriteBlend::Normal);
+        canvas.sprite_uv(
+            to_screen,
+            [0.05 - tex.width, 0.0, tex.width, l.height],
+            tex,
+            uv(l.up),
+            WHITE,
+            SpriteBlend::Normal,
+        );
     }
     if let Some(tex) = stage.right_stage.and_then(|i| assets.get(i)) {
-        canvas.sprite_uv(to_screen, [l.width - 0.05, 0.0, tex.width, l.height], tex, uv(l.up), WHITE, SpriteBlend::Normal);
+        canvas.sprite_uv(
+            to_screen,
+            [l.width - 0.05, 0.0, tex.width, l.height],
+            tex,
+            uv(l.up),
+            WHITE,
+            SpriteBlend::Normal,
+        );
     }
     let inset = l.scroll_length();
     let last = stage.columns.len().saturating_sub(1);
     for (k, c) in stage.columns.iter().enumerate() {
         let (x, w) = l.columns[k];
         if draw_fill {
-            canvas.rect(to_screen, [x, 0.0, w, l.height], doubled_alpha(c.background_colour), SpriteBlend::Normal);
+            let fill = match overrides.get(k) {
+                Some(Some(rgba)) => colour(*rgba),
+                _ => doubled_alpha(c.background_colour),
+            };
+            canvas.rect(to_screen, [x, 0.0, w, l.height], fill, SpriteBlend::Normal);
         }
         let line = doubled_alpha(c.line_colour);
         if c.left_line_width > 0.0 {
@@ -233,7 +258,12 @@ pub fn stage_background(canvas: &mut Canvas<'_>, l: &Layout, stage: &LegacyStage
         canvas.sprite(to_screen, [0.0, top, l.width, hint_h], tex, WHITE, SpriteBlend::Normal);
     }
     if stage.show_judgement_line {
-        canvas.rect(to_screen, [0.0, top + container / 2.0, l.width, 1.0], fade(opaque_if_clear(stage.judgement_line_colour), 0.9), SpriteBlend::Normal);
+        canvas.rect(
+            to_screen,
+            [0.0, top + container / 2.0, l.width, 1.0],
+            fade(opaque_if_clear(stage.judgement_line_colour), 0.9),
+            SpriteBlend::Normal,
+        );
     }
 }
 

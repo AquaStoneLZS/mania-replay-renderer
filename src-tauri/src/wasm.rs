@@ -317,6 +317,18 @@ impl WasmPreview {
         self.session.set_stage_layout(follow_skin, pan_x);
     }
 
+    #[wasm_bindgen(js_name = setLaneColours)]
+    pub fn set_lane_colours(&mut self, json: &str) -> Result<(), JsValue> {
+        let colours = serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        self.session.set_lane_colours(&colours);
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = skinLaneColours)]
+    pub fn skin_lane_colours(&self, lazer: bool) -> Vec<u8> {
+        self.session.skin_lane_colours(lazer)
+    }
+
     #[wasm_bindgen(js_name = setBgBrightness)]
     pub fn set_bg_brightness(&mut self, brightness: f64) {
         self.session.set_bg_brightness(brightness);

@@ -40,6 +40,8 @@ pub struct Config {
     /// 手动轨道平移量（osu units；仅手动模式生效，缺省 0 = 居中）。
     #[serde(default)]
     pub stage_pan_x: Option<f32>,
+    #[serde(default, deserialize_with = "deserialize_lane_colours")]
+    pub lane_colours: Option<crate::render::LaneColours>,
     #[serde(default, deserialize_with = "deserialize_bg_brightness")]
     pub bg_brightness: Option<f32>,
     /// None follows the current lazer scene's DimLevel.
@@ -122,6 +124,7 @@ impl Default for Config {
             global_offset_ms: None,
             stage_follow_skin: None,
             stage_pan_x: None,
+            lane_colours: None,
             bg_brightness: None,
             lazer_bg_brightness: None,
             score_meter: None,
@@ -145,6 +148,13 @@ impl Default for Config {
             guide_done: None,
         }
     }
+}
+
+// A malformed hand-edited palette must not reset the rest of the config.
+fn deserialize_lane_colours<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<crate::render::LaneColours>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
 }
 
 fn deserialize_bg_brightness<'de, D: serde::Deserializer<'de>>(
@@ -238,6 +248,25 @@ mod tests {
         save(json!({ "export_full_power": false }));
         assert!(!read(&path).unwrap().export_full_power);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lane_colours_restore_partial_overrides_and_tolerate_invalid_values() {
+        let config: Config = serde_json::from_str("{}").unwrap();
+        assert!(config.lane_colours.is_none());
+        let mut palette = json!({
+            "mode": "individual", "uniform": [40, 50, 60, 128],
+            "individual": {"4": [null, [0, 0, 0, 0], null, [1, 2, 3, 255]]}
+        });
+        let read_palette = |p: &Value| -> Config {
+            serde_json::from_value(json!({"lane_colours": p, "stage_pan_x": 32})).unwrap()
+        };
+        let parsed = read_palette(&palette);
+        assert_eq!(serde_json::to_value(parsed.lane_colours).unwrap(), palette);
+        palette["individual"]["4"][1][3] = json!(256);
+        let invalid = read_palette(&palette);
+        assert!(invalid.lane_colours.is_none());
+        assert_eq!(invalid.stage_pan_x, Some(32.0));
     }
 
     #[test]

@@ -62,6 +62,24 @@ pub fn chart_scroll_speed_px_per_ms(setting: f32, playback_rate: f32) -> f32 {
 /// feeds it into the slider range); keep the two in sync.
 pub const STAGE_PAN_LIMIT: f32 = 240.0;
 
+/// Manual alpha is linear opacity, independent of the skin's alpha rules.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct LaneColours {
+    pub mode: LaneColourMode,
+    pub uniform: [u8; 4],
+    pub individual: std::collections::BTreeMap<usize, Vec<Option<[u8; 4]>>>,
+}
+
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LaneColourMode {
+    Skin,
+    Uniform,
+    Individual,
+}
+
+type LaneOverrides = [Option<[u8; 4]>; crate::judge::MAX_KEYS];
+
 /// Start with a fully dimmed gameplay background.
 pub const DEFAULT_BG_BRIGHTNESS: f32 = 0.0;
 
@@ -188,11 +206,8 @@ struct Texture {
     paints_any: bool,
 }
 
-/// 静态层构建键（显式失效键 + 轨道平移）：影响
-/// [`StageRenderer::build_static_layer`] 输出的全部帧参数维度——canvas
-/// 尺寸、BG 亮度、stage 居中/皮肤布局、平移量。**新失效维度必须进这
-/// 里**（`static_layer_version` 是重建的派生物、只负责 GPU 重传判定）。
-/// The pan and brightness keys must be finite to avoid rebuilding every frame.
+/// All mutable inputs to the stable stage. The GPU upload version is
+/// derived from cache misses. Keep the pan and brightness finite.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct StaticLayerKey {
     w: u32,
@@ -200,11 +215,13 @@ struct StaticLayerKey {
     bg_brightness: f32,
     stage_centered: bool,
     stage_pan_x: f32,
+    lane_overrides: LaneOverrides,
 }
 
 pub struct StageRenderer {
     skin_dir: std::path::PathBuf,
     layout: crate::skin::ManiaLayout,
+    lane_overrides: LaneOverrides,
     keys: usize,
     textures: std::collections::HashMap<ElementKind, Texture>,
     /// Frame sequences (stable `-N` naming). An entry takes draw priority
@@ -220,8 +237,6 @@ pub struct StageRenderer {
     /// When set, the shared static layer holds a CPU-only lazer background.
     #[cfg(any(target_arch = "wasm32", test))]
     lazer_background: Option<lazer_cpu::BackgroundKey>,
-    /// 静态层构建键（显式失效键 + 轨道平移）：canvas 尺寸 + BG 亮度
-    /// + stage 居中/皮肤布局 + 平移量——判别逻辑见 [`StaticLayerKey`]。
     static_layer_key: StaticLayerKey,
     /// 静态层重建版本号：每次构建 +1。GPU 侧据此判定重传。**担保边界**：
     /// version 是重建的派生物不是独立失效源——新失效维度必须进
@@ -421,6 +436,7 @@ impl StageRenderer {
         StageRenderer {
             skin_dir: skin.skin_dir.clone(),
             layout: skin.layout.clone(),
+            lane_overrides: [None; crate::judge::MAX_KEYS],
             keys: skin.layout.keys,
             textures,
             anims,
@@ -436,11 +452,39 @@ impl StageRenderer {
                 bg_brightness: 0.0,
                 stage_centered: false,
                 stage_pan_x: 0.0,
+                lane_overrides: [None; crate::judge::MAX_KEYS],
             },
             static_layer_version: 0,
             render_scale: crate::gpu::render_scale(),
             scratch: None,
         }
+    }
+
+    pub(crate) fn lane_overrides(&self) -> &[Option<[u8; 4]>] {
+        &self.lane_overrides
+    }
+
+    pub fn set_lane_colours(&mut self, colours: &LaneColours) {
+        let lanes = &mut self.lane_overrides;
+        lanes.fill(None);
+        match colours.mode {
+            LaneColourMode::Skin => {}
+            LaneColourMode::Uniform => lanes.fill(Some(colours.uniform)),
+            LaneColourMode::Individual => {
+                let Some(values) = colours.individual.get(&self.keys) else { return };
+                let count = values.len().min(lanes.len());
+                lanes[..count].copy_from_slice(&values[..count]);
+            }
+        }
+    }
+
+    /// Lazer source: osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyStageBackground.cs
+    /// and osu.Game/Skinning/LegacyColourCompatibility.cs (ApplyWithDoubledAlpha).
+    /// Skin alpha affects both the drawable and its colour. Round once to RGBA8.
+    pub(crate) fn skin_lane_colour(&self, column: usize) -> [u8; 4] {
+        let [r, g, b, a] = self.layout.column_colours.get(column).copied().unwrap_or([0, 0, 0, 255]);
+        let a = u16::from(a);
+        [r, g, b, ((a * a + 127) / 255) as u8]
     }
 
     /// Hit position in skin units (window-math input for the frame's
@@ -462,9 +506,6 @@ impl StageRenderer {
             .unwrap_or(&[])
     }
 
-    /// 静态层统一失效判定 + 惰性重建：键 = canvas 尺寸 + BG 亮度
-    /// + stage 布局/平移（[`StaticLayerKey`]）；任何重建递增版本号供 GPU
-    /// 侧重传判定。
     fn ensure_static_layer(&mut self, p: &FrameParams, scale: f32) {
         // A CPU lazer background may have replaced a matching stable layer.
         // Rebuild it and bump the GPU upload version through the normal path.
@@ -481,6 +522,7 @@ impl StageRenderer {
             bg_brightness: brightness,
             stage_centered: p.stage_centered,
             stage_pan_x: p.stage_pan_x,
+            lane_overrides: self.lane_overrides,
         };
         let stale = self.static_layer.as_ref().map_or(true, |l| {
             l.width() != w
@@ -704,9 +746,53 @@ impl StageRenderer {
         }
     }
 
-    /// The never-varying stage furniture, rastered once into its own layer:
-    /// canvas background, per-column floor (opaque black base + `Colour{n}`)
-    /// and separator lines, stage side pieces, judgement hint.
+    fn draw_lanes(
+        &self,
+        pm: &mut Pixmap,
+        widths: &[f32],
+        spacings: &[f32],
+        origin_x: f32,
+        stage_x: f32,
+        render_scale: f32,
+    ) {
+        let height = pm.height() as f32;
+        let scale = height / PLAYFIELD_H;
+        let screen_x = |x: f32| origin_x + x * scale;
+        let line_width = self.layout.column_line_width.first().copied().unwrap_or(2.0);
+        let mut edges = Vec::with_capacity(self.keys + 1);
+        let mut x = stage_x;
+        for (i, width) in widths.iter().enumerate() {
+            edges.push(screen_x(x));
+            // A shared pixel boundary avoids antialiasing seams over a visible background.
+            let left = screen_x(x).round();
+            x += width;
+            let right = screen_x(x).round();
+            x += spacings.get(i).copied().unwrap_or(0.0);
+            let [r, g, b, a] =
+                self.lane_overrides.get(i).copied().flatten().unwrap_or_else(|| self.skin_lane_colour(i));
+            if a == 0 || right <= left {
+                continue;
+            }
+            let rect = tiny_skia::Rect::from_ltrb(left, 0.0, right, height).unwrap();
+            let mut paint = Paint::default();
+            paint.set_color_rgba8(r, g, b, a);
+            pm.fill_rect(rect, &paint, Transform::identity(), None);
+        }
+
+        if line_width <= 0.0 {
+            return;
+        }
+        edges.push(screen_x(x));
+        let [r, g, b, a] = self.layout.column_line_colour;
+        let mut line = Paint::default();
+        line.set_color_rgba8(r, g, b, a);
+        let width = (line_width * scale).max(render_scale);
+        for edge in edges {
+            let rect = tiny_skia::Rect::from_xywh(edge - width / 2.0, 0.0, width, height).unwrap();
+            pm.fill_rect(rect, &line, Transform::identity(), None);
+        }
+    }
+
     fn build_static_layer(
         &self,
         p: &FrameParams,
@@ -715,10 +801,6 @@ impl StageRenderer {
         brightness: f32,
     ) -> Pixmap {
         let mut pm = Pixmap::new(canvas_w, canvas_h).expect("static layer allocation");
-        // BG 底绘（hub 域 L0）：cover-fit 铺满 + 亮度 alpha（stable 玩家
-        // "背景暗化"滑条语义：黑底上 alpha 合成 ≈ 亮度乘法）；无 BG 走
-        // 纯色填充。轨道列底（不透明黑/Colour{n}）盖住台内——台外透出与
-        // stable 一致。
         match self.bg_image.as_deref() {
             Some(bg) => {
                 pm.fill(Color::from_rgba8(0, 0, 0, 255));
@@ -763,78 +845,7 @@ impl StageRenderer {
             total_w,
             self.layout.column_start as f32,
         );
-        // Column background (per-column `Colour{n}`, default black) + column
-        // lines (`ColourColumnLine`, default white). stable floors every
-        // column with OPAQUE black before `Colour{n}`: skins whose colour
-        // alpha is 0 (某皮肤 `Colour1: 0,0,0,0`) net out to the pure-black
-        // playfield that their opaque-black LN margins rely on to "hide
-        // black" (docs/dev/pitfalls §5) — painting the colour alone lets the
-        // canvas colour bleed through.
-        let mut col_x_px = Vec::with_capacity(self.keys);
-        {
-            let black_floor = Paint {
-                shader: tiny_skia::Shader::SolidColor(Color::from_rgba8(0, 0, 0, 255)),
-                ..Paint::default()
-            };
-            let mut x_units = stage_x;
-            for (i, w) in widths.iter().enumerate() {
-                col_x_px.push(origin_x + x_units * scale);
-                let rect = tiny_skia::Rect::from_xywh(
-                    origin_x + x_units * scale,
-                    0.0,
-                    *w as f32 * scale,
-                    canvas_h as f32,
-                )
-                .unwrap();
-                pm.fill_rect(rect, &black_floor, Transform::identity(), None);
-                let c = self.layout.column_colours.get(i).copied().unwrap_or([0, 0, 0, 255]);
-                let col_bg = Paint {
-                    shader: tiny_skia::Shader::SolidColor(Color::from_rgba8(c[0], c[1], c[2], c[3])),
-                    ..Paint::default()
-                };
-                pm.fill_rect(rect, &col_bg, Transform::identity(), None);
-                x_units += *w as f32;
-                if i < spacings.len() {
-                    x_units += spacings[i] as f32;
-                }
-            }
-            // Column separator lines (ColourColumnLine default white, 2 units).
-            let line_w = self
-                .layout
-                .column_line_width
-                .first()
-                .copied()
-                .unwrap_or(2.0)
-                .max(0.0);
-            if line_w > 0.0 {
-                let lc = self.layout.column_line_colour;
-                let line = Paint {
-                    shader: tiny_skia::Shader::SolidColor(Color::from_rgba8(lc[0], lc[1], lc[2], lc[3])),
-                    ..Paint::default()
-                };
-                let px_w = (line_w * scale).max(render_scale);
-                let mut edges: Vec<f32> = Vec::with_capacity(self.keys + 1);
-                let mut ex = stage_x;
-                for (i, w) in widths.iter().enumerate() {
-                    edges.push(ex);
-                    ex += *w as f32;
-                    if i < spacings.len() {
-                        ex += spacings[i] as f32;
-                    }
-                }
-                edges.push(ex);
-                for e in edges {
-                    let rect = tiny_skia::Rect::from_xywh(
-                        origin_x + e * scale - px_w / 2.0,
-                        0.0,
-                        px_w,
-                        canvas_h as f32,
-                    )
-                    .unwrap();
-                    pm.fill_rect(rect, &line, Transform::identity(), None);
-                }
-            }
-        }
+        self.draw_lanes(&mut pm, &widths, &spacings, origin_x, stage_x, render_scale);
 
         let hit_y = self.layout.hit_position as f32 * scale;
         let stage_px_x = origin_x + stage_x * scale;

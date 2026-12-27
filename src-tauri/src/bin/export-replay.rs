@@ -201,6 +201,7 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
         include_music_edges,
         video,
         bg_brightness,
+        lane_colours: None,
         stage,
         global_offset_ms: 0,
         local_offset_ms: 0,

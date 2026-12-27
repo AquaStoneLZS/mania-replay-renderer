@@ -445,6 +445,7 @@ async function startExport() {
       bgBrightness: effectiveBgBrightness(s),
       stageFollowSkin: s.stageFollowSkin,
       stagePanX: s.stagePanX,
+      laneColours: s.laneColours,
       ...playbackOffsets(s),
       scrollSetting: s.scrollOverride,
       skipMode: s.skipMode,

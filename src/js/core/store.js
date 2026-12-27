@@ -104,6 +104,9 @@ const initialState = {
   // 抽屉的开关/滑块写这里，loop.applyStageLayout 推给 wasm 会话。
   stageFollowSkin: true,
   stagePanX: 0,
+  // Null entries in a key count's palette follow the active skin.
+  laneColours: { mode: 'skin', uniform: [0, 0, 0, 255], individual: {} },
+  lazerSceneRevision: 0,
   bgBrightness: DEFAULT_BG_BRIGHTNESS,
   lazerBgBrightness: null, // Optional manual override for the lazer look.
   lazerDimLevel: null, // The current scene's unmodified DimLevel.

@@ -392,6 +392,40 @@
 
           <section class="drawer-panel" data-panel="skins" id="settings-skins" aria-labelledby="heading-skins">
             <h3 class="lz-section-title" id="heading-skins" data-i18n="drawer.tab.skins">皮肤</h3>
+            <div class="settings-block" id="lane-colours">
+              <div class="setting-row">
+                <label for="lane-mode" data-i18n="lane.title">轨道颜色 (RGBA)</label>
+                <select id="lane-mode" class="qs-select">
+                  <option value="skin" data-i18n="lane.skin">跟随皮肤</option>
+                  <option value="uniform" data-i18n="lane.uniform">统一设置</option>
+                  <option value="individual" data-i18n="lane.individual">逐轨设置</option>
+                </select>
+              </div>
+              <span id="lane-hint" class="profile-title" hidden></span>
+              <div id="lane-editor" class="settings-block" hidden>
+                <div id="lane-selection" class="settings-block" hidden>
+                  <div class="rate-head">
+                    <span id="lane-current"></span>
+                    <button id="lane-reset" class="link-btn" type="button" data-i18n="lane.reset">此轨跟随皮肤</button>
+                  </div>
+                  <div id="lane-buttons"></div>
+                </div>
+                <div class="lane-channels">
+                  <input type="color" id="lane-picker">
+                  <label>R<input id="lane-r" type="number" min="0" max="255" step="1" class="skin-search"></label>
+                  <label>G<input id="lane-g" type="number" min="0" max="255" step="1" class="skin-search"></label>
+                  <label>B<input id="lane-b" type="number" min="0" max="255" step="1" class="skin-search"></label>
+                  <label>A<input id="lane-a" type="number" min="0" max="255" step="1" class="skin-search"></label>
+                </div>
+                <div class="rate-block">
+                  <div class="rate-head">
+                    <label for="lane-opacity" data-i18n="lane.opacity">轨道不透明度</label>
+                    <output class="rate-value" id="lane-opacity-value" for="lane-opacity"></output>
+                  </div>
+                  <input id="lane-opacity" class="dock-slider rate-slider" type="range" min="0" max="255" step="1">
+                </div>
+              </div>
+            </div>
             <div id="skin-mode-note" class="skin-note" hidden></div>
             <div class="lz-subtitle" data-i18n="skins.enabled">已启用（上层优先）</div>
             <ul id="skin-stack" class="skin-list skin-stack"></ul>

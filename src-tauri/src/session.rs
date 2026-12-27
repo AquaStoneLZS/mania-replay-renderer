@@ -1757,6 +1757,20 @@ impl RenderSession {
         };
     }
 
+    pub fn set_lane_colours(&mut self, colours: &crate::render::LaneColours) {
+        self.lazer.cancel_tiles();
+        self.renderer.set_lane_colours(colours);
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn skin_lane_colours(&self, lazer: bool) -> Vec<u8> {
+        if !lazer {
+            return (0..self.notes.keys).flat_map(|k| self.renderer.skin_lane_colour(k)).collect();
+        }
+        let Some(scene) = &self.lazer.scene else { return Vec::new() };
+        (0..self.notes.keys).flat_map(|k| scene.skin_lane_colour(k).map(|v| (v * 255.0).round() as u8)).collect()
+    }
+
     pub fn set_bg_brightness(&mut self, brightness: f64) {
         self.lazer.cancel_tiles();
         let brightness = if brightness.is_finite() {
@@ -2031,7 +2045,10 @@ impl RenderSession {
                 );
             }
             let under = lazer.quads.len();
-            scene.draw(&mut lazer.quads, crate::gpu::SLOT_WHITE, notes, f64::from(now_ms), &judged);
+            scene.draw(
+                &mut lazer.quads, crate::gpu::SLOT_WHITE, notes, f64::from(now_ms), &judged,
+                self.renderer.lane_overrides(),
+            );
             #[cfg(any(target_arch = "wasm32", test))]
             {
                 lazer.stage = under..lazer.quads.len();
@@ -2909,6 +2926,73 @@ fn lazer_brightness_changes_only_the_background_at_fixed_time() {
 }
 
 #[test]
+fn lazer_lane_overrides_replace_only_the_fill_and_survive_skin_changes() {
+    use crate::lazer_play::{
+        SceneSpec,
+        spec::{Piece, StageSpec, TextureRef},
+    };
+    use crate::render::{LaneColourMode, LaneColours};
+
+    let mut s = replay_session();
+    let mut palette = LaneColours {
+        mode: LaneColourMode::Individual,
+        uniform: [33, 77, 99, 128],
+        individual: [(4, vec![Some([0; 4]), Some([33, 77, 99, 128]), None, None])].into(),
+    };
+    let now = 1_000.0;
+    s.set_render_mode(RenderMode::Lazer);
+    s.set_bg_brightness(1.0);
+    for piece in [Piece::Default, Piece::Argon] {
+        let mut stage = StageSpec::unskinned(4);
+        stage.pieces.stage_background = piece;
+        stage.pieces.column_background = piece;
+        for col in &mut stage.columns {
+            col.accent = [120, 72, 48, 255];
+        }
+        let mut spec = SceneSpec::new(stage, Default::default());
+        let mut bg = tiny_skia::Pixmap::new(4, 4).unwrap();
+        bg.fill(tiny_skia::Color::from_rgba8(150, 100, 50, 255));
+        spec.textures.push(TextureRef { file: "bg".into(), scale: 1.0 });
+        spec.files.insert("bg".into(), bg.encode_png().unwrap());
+        spec.background = Some(0);
+        s.set_lane_colours(&palette);
+        s.set_lazer_scene(spec).unwrap();
+        let skin = if piece == Piece::Argon { [30, 18, 12, 204] } else { [20, 12, 8, 255] };
+        assert_eq!(s.skin_lane_colours(true), skin.repeat(4));
+        s.frame_prepare(now);
+        let sample = |s: &RenderSession, x| s.cpu_frame().unwrap().pixel(x, 200).unwrap();
+        let clear = sample(&s, 787);
+        assert_eq!(clear, sample(&s, 600));
+        let half = sample(&s, 902);
+        let untouched = sample(&s, 1018);
+        let edited = s.lazer.quads.clone();
+        s.prepare_gpu(SceneFrame::Play(now));
+        assert_eq!(s.gpu_frame().unwrap().quads, edited);
+        assert!(edited.iter().any(|q| q.colours[0] == crate::lazer_play::stage::colour(palette.uniform)
+            && q.mask.is_some() == (piece == Piece::Argon)));
+        palette.mode = LaneColourMode::Skin;
+        s.set_lane_colours(&palette);
+        s.frame_prepare(now);
+        assert_ne!(sample(&s, 787), clear);
+        assert_ne!(sample(&s, 902), half);
+        assert_eq!(sample(&s, 1018), untouched);
+        let foreground = |s: &RenderSession| {
+            s.lazer.quads.iter().copied().filter(|q| q.xform.d.abs() < 1080.0).collect::<Vec<_>>()
+        };
+        s.frame_prepare(15_000.0);
+        let control = foreground(&s);
+        palette.mode = LaneColourMode::Uniform;
+        s.set_lane_colours(&palette);
+        s.frame_prepare(now);
+        assert_eq!(sample(&s, 787), half);
+        assert_eq!(sample(&s, 1018), half);
+        s.frame_prepare(15_000.0);
+        assert_eq!(foreground(&s), control);
+        palette.mode = LaneColourMode::Individual;
+    }
+}
+
+#[test]
 fn lazer_tiles_preserve_gameplay_hud_and_discard_abandoned_frames() {
     use crate::lazer_play::{SceneSpec, spec::{Piece, StageSpec}};
 
@@ -2955,6 +3039,13 @@ fn lazer_tiles_preserve_gameplay_hud_and_discard_abandoned_frames() {
     assert!(!s.frame_prepare_lazer(now, 4).is_empty());
     s.prepare_gpu(SceneFrame::Play(now));
     assert!(s.lazer_tile(0).is_empty());
+    assert!(!s.finish_lazer_frame());
+    assert!(!s.frame_prepare_lazer(now, 4).is_empty());
+    s.set_lane_colours(&crate::render::LaneColours {
+        mode: crate::render::LaneColourMode::Uniform,
+        uniform: [40, 60, 100, 128],
+        individual: Default::default(),
+    });
     assert!(!s.finish_lazer_frame());
     assert!(!s.frame_prepare_lazer(now, 4).is_empty());
     s.set_lazer_scene(scene).unwrap();

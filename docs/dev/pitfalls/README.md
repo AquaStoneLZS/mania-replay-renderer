@@ -8,7 +8,7 @@
 | §2 | [02-dt-window-boundary.md](02-dt-window-boundary.md) | DT / HT 下 300g 与 300 的判定边界（已解决）；`PASS*` 保留为防御性的结论 |
 | §3 | [03-early-press-assignment.md](03-early-press-assignment.md) | 密集杰克谱里极早按压的指派，与 stable 存疑 |
 | §4 | [04-troll-skin-ln-body.md](04-troll-skin-ln-body.md) | 投皮的长条身：`NoteBodyStyle` 默认平铺不是拉伸，尾巴的视觉画在超高身图的顶部 |
-| §5 | [05-tail-flip-and-black-margin.md](05-tail-flip-and-black-margin.md) | stable 的长条尾默认竖直翻转；黑边距的皮肤靠纯黑的游玩区藏黑 |
+| §5 | [05-tail-flip-and-black-margin.md](05-tail-flip-and-black-margin.md) | stable 长条尾的竖直翻转与贴图黑边 |
 | §6 | [06-pooled-scratch-overblit.md](06-pooled-scratch-overblit.md) | 池化的暂存缓冲加上巨大的贴图格，越界的内容会跟着上屏；渲染层的性能改造要附真实谱面的逐像素对比 |
 | §7 | [07-frontend-embedded-at-build.md](07-frontend-embedded-at-build.md) | 前端资产在编译期嵌进 EXE：只改 `src/` 不重建，拿旧 EXE 复验必然"修复没生效" |
 | §8 | [08-wgpu-silent-black.md](08-wgpu-silent-black.md) | wgpu 的 WebGPU 静默黑屏：四层问题叠加，全部不报错；排查先挂 error handler、开 devtools |

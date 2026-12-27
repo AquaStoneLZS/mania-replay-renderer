@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use osr_reply_loader::judge::note_data;
 use osr_reply_loader::osr::Replay;
 use osr_reply_loader::osu::Beatmap;
-use osr_reply_loader::render::{scroll, FrameParams, LightFx, StageRenderer};
+use osr_reply_loader::render::{scroll, FrameParams, LaneColourMode, LaneColours, LightFx, StageRenderer};
 use osr_reply_loader::skin;
 
 const HEHEHE_OSR: &str =
@@ -1075,41 +1075,89 @@ fn released_head_stays_gone_but_a_missed_head_still_falls() {
     assert_eq!(px_at(&missed, 500, 540), g(GREEN), "plain miss head 灰化可见");
 }
 
-/// `Colour{n}` with alpha 0 (投皮 dialect) must net out to stable's
-/// pure-black column floor — the opaque black base under it — not the
-/// canvas colour bleeding through. An explicit opaque colour still shows.
 #[test]
-fn column_floor_is_opaque_black_under_alpha0_colour() {
-    let probe = ln_fixture(&[("Colour1", "0,0,0,0"), ("Colour2", "255,140,0,255")]);
-    let loaded = skin::load_with(&probe, 4);
-    let mut renderer = StageRenderer::with_probe(&loaded, &probe);
-    // One tap in the far past: note_data rejects empty charts, and the row
-    // falls outside the visible-row window at now=200000, so nothing draws.
-    let chart = Beatmap::parse(
-        "osu file format v14\n\n[General]\nMode: 3\n\n[Difficulty]\nCircleSize: 4\nOverallDifficulty: 8\n\n[HitObjects]\n64,192,1,1,0,0:0:0:0:\n",
-    )
-    .unwrap();
-    let notes = osr_reply_loader::judge::note_data(&chart).unwrap();
-    let params = FrameParams {
-        now_ms: 200000.0,
-        scroll_px_per_ms: 0.56,
-        canvas_w: 1280,
-        canvas_h: 720,
-        stage_centered: true,
-        stage_pan_x: 0.0,
-        pressed: 0,
-        hit_elapsed_ms: Vec::new(),
-        light_fx: Default::default(),
-    hub: None,
-    bg_brightness: 1.0,
+fn column_rgba_blends_over_the_dimmed_background() {
+    let skin = ln_fixture(&[("Colour1", "0,0,0,0"), ("Colour2", "255,140,0"), ("Colour3", "200,100,60,128")]);
+    let bg = png_bytes(2, 2, |_, _| [80, 60, 40, 255]);
+    let probe = |name: &str| if name == "__bg__.png" { Some(bg.clone()) } else { skin(name) };
+    let mut renderer = StageRenderer::with_probe(&skin::load_with(&probe, 4), &probe);
+    let mut params = stage_params(true, 0.0);
+    for brightness in [1.0, 0.5, 0.0] {
+        params.bg_brightness = brightness;
+        let pixels = renderer.static_layer_rgba(&params);
+        let pixel = |x: usize| &pixels[(100 * 1280 + x) * 4..][..4];
+        let background = pixel(300);
+        assert_eq!(background[0], (80.0 * brightness) as u8);
+        assert_eq!(pixel(500), background, "transparent lane");
+        assert_eq!(pixel(600), [255, 140, 0, 255], "RGB is opaque");
+        // LegacyColourCompatibility.ApplyWithDoubledAlpha: 128 becomes 64.
+        for (channel, value) in [200, 100, 60].into_iter().enumerate() {
+            let expected = (value * 64 + u32::from(background[channel]) * 191) / 255;
+            assert!(u32::from(pixel(680)[channel]).abs_diff(expected) <= 1);
+        }
+        assert_eq!(pixel(770), [0, 0, 0, 255], "missing Colour4");
+    }
+}
+
+#[test]
+fn uniform_lane_fill_has_no_seams_at_fractional_boundaries() {
+    let ini = b"[Mania]\nKeys: 4\nColumnWidth: 59\nColumnSpacing: 0\nColumnLineWidth: 0\n";
+    let probe = |name: &str| (name == "skin.ini").then(|| ini.to_vec());
+    let mut renderer = StageRenderer::with_probe(&skin::load_with(&probe, 4), &probe);
+    let params = stage_params(true, 0.0);
+    // At 720p the inner boundaries are 551.5, 640 and 728.5.
+    for alpha in [128, 255] {
+        renderer.set_lane_colours(&LaneColours {
+            mode: LaneColourMode::Uniform,
+            uniform: [220, 90, 30, alpha],
+            individual: Default::default(),
+        });
+        let pixels = renderer.static_layer_rgba(&params);
+        let row = &pixels[(1280 * 100 + 480) * 4..(1280 * 100 + 800) * 4];
+        for (x, pixel) in row.chunks_exact(4).enumerate() {
+            assert_eq!(pixel, &row[..4], "x = {}, alpha = {alpha}", 480 + x);
+        }
+    }
+}
+
+#[test]
+fn manual_lane_colours_are_linear_scoped_and_cached() {
+    let mut renderer = ln_renderer(&[("Colour1", "0,0,0,0"), ("Colour2", "12,34,56")]);
+    let params = stage_params(true, 0.0);
+    let mut colours = LaneColours {
+        mode: LaneColourMode::Uniform,
+        uniform: [210, 110, 62, 128],
+        individual: [
+            (4, vec![Some([80, 90, 100, 255]), None, Some([0; 4]), None]),
+            (7, vec![Some([255; 4]); 7]),
+        ]
+        .into(),
     };
-    let frame = renderer.render(&notes, &HashSet::new(), &HashSet::new(), &HashSet::new(), &HashSet::new(), &HashSet::new(), &params);
-    // Column 0 spans x [460, 550): alpha-0 colour over the black base = black.
-    assert_eq!(px_at(&frame, 500, 100), (0, 0, 0), "alpha-0 colour nets to black, not canvas");
-    // Column 1 [550, 640): an opaque colour still paints through.
-    assert_eq!(px_at(&frame, 600, 100), (255, 140, 0));
-    // Canvas outside the stage keeps its own colour.
-    assert_eq!(px_at(&frame, 300, 100), (10, 10, 12));
+    let mut sample = |palette: &LaneColours| {
+        renderer.set_lane_colours(palette);
+        let pixels = renderer.static_layer_rgba(&params);
+        let samples = [500, 600, 680, 770].map(|x| {
+            let i = (100 * 1280 + x) * 4;
+            [pixels[i], pixels[i + 1], pixels[i + 2]]
+        });
+        (samples, renderer.cached_static_layer().unwrap().3)
+    };
+    let (all, version) = sample(&colours);
+    assert_eq!(all, [[110, 60, 37]; 4]);
+    assert_eq!(sample(&colours).1, version);
+    colours.mode = LaneColourMode::Individual;
+    let (lanes, per_lane) = sample(&colours);
+    assert_eq!(lanes, [[80, 90, 100], [12, 34, 56], [10, 10, 12], [0; 3]]);
+    assert_eq!(per_lane, version + 1);
+    colours.individual.remove(&7);
+    assert_eq!(sample(&colours).1, per_lane);
+    colours.mode = LaneColourMode::Skin;
+    let (skin, restored) = sample(&colours);
+    assert_eq!(skin, [[10, 10, 12], [12, 34, 56], [0; 3], [0; 3]]);
+    assert_eq!(restored, per_lane + 1);
+    colours.mode = LaneColourMode::Individual;
+    colours.individual.remove(&4);
+    assert_eq!(sample(&colours), (skin, restored));
 }
 
 /// ReleaseAccepted (release within the tail window): the LN keeps its

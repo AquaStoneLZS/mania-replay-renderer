@@ -171,18 +171,33 @@ pub fn hold_tail(canvas: &mut Canvas<'_>, to_screen: Affine, r: [f32; 3], accent
     );
 }
 
-/// `ArgonColumnBackground`: the accent darkened at 0.8 and an additive
-/// gradient over the lower half (`flash` as in the default piece).
-pub fn column_background(canvas: &mut Canvas<'_>, to_screen: Affine, r: [f32; 4], accent: [u8; 4], flash: f32, draw_fill: bool) {
+pub fn column_fill(accent: [u8; 4]) -> [f32; 4] {
+    opacity(darken(colour(accent), 3.0), 0.8)
+}
+
+pub fn column_background(
+    canvas: &mut Canvas<'_>,
+    to_screen: Affine,
+    r: [f32; 4],
+    accent: [u8; 4],
+    flash: f32,
+    fill: Option<[f32; 4]>,
+) {
     let accent = colour(accent);
     let c = container(to_screen, r, CORNER_RADIUS);
-    if draw_fill {
-        let bg = opacity(darken(accent, 3.0), 0.8);
+    if let Some(bg) = fill {
         masked(canvas, &c, [0.0, 0.0, r[2], r[3]], bg, bg, SpriteBlend::Normal);
     }
     if flash > 0.0 {
         let half = [0.0, r[3] / 2.0, r[2], r[3] / 2.0];
-        masked(canvas, &c, half, fade(opacity(accent, 0.0), flash), fade(opacity(accent, 0.6), flash), SpriteBlend::Additive);
+        masked(
+            canvas,
+            &c,
+            half,
+            fade(opacity(accent, 0.0), flash),
+            fade(opacity(accent, 0.6), flash),
+            SpriteBlend::Additive,
+        );
     }
 }
 

@@ -96,6 +96,8 @@ export function setSession(next, scrollOverride = null) {
     // Replay auto-detection can change the render mode after construction.
     if (store.get().lazerDimLevel !== null) store.set({ lazerDimLevel: null });
     next.setBgBrightness(effectiveBgBrightness(store.get()));
+    const { laneColours } = store.get();
+    if (laneColours.mode !== 'skin') next.setLaneColours(JSON.stringify(laneColours));
     resetSceneAudio();
     if (store.get().scrubbing) {
       eng.scrubWasPlaying = false;
@@ -167,6 +169,7 @@ async function loadLazerScene() {
     if (session.hasLazerSelect()) session.restoreIntro(JSON.stringify(store.get().lazerIntroActions));
     const settings = spec.settings || {};
     applyOffsets({
+      lazerSceneRevision: generation,
       lazerDimLevel: settings.dim_level ?? null,
       lazerOffsets: {
         globalMs: Math.min(300, Math.max(-300, Math.round((settings.audio_offset ?? 0) + (settings.platform_offset ?? 0)))),
@@ -230,6 +233,12 @@ export const STAGE_PAN_LIMIT = 240;
 export function applyStageLayout() {
   const s = store.get();
   if (preview) preview.setStageLayout(s.stageFollowSkin, s.stagePanX);
+  scheduleSettingsRender();
+}
+
+export function applyLaneColours() {
+  cancelLazerFrame();
+  preview?.setLaneColours(JSON.stringify(store.get().laneColours));
   scheduleSettingsRender();
 }
 

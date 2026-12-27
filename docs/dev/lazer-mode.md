@@ -51,6 +51,7 @@
 
 ## 5. 游玩画面
 
+- **轨道颜色**与 stable 共用「设置 → 皮肤」里的手动配色。[游玩场景](../../src-tauri/src/lazer_play/scene.rs)只替换选中列的底色，手动 A 直接表示不透明度。跟随皮肤的列继续用原有底色。Argon 和 Argon Pro 保留圆角，Triangles 在手动半透明或全透明的列下方留出背景，保留列间黑色。Legacy 仅对皮肤定义的底色应用两次 Alpha。按键光效、物件和长条颜色独立于手动配色。皮肤默认画法依据为 lazer 源码 `osu.Game.Rulesets.Mania/UI/Components/{DefaultStageBackground,DefaultColumnBackground}.cs` 和 `osu.Game.Rulesets.Mania/Skinning/{Argon/ArgonColumnBackground,Legacy/LegacyStageBackground}.cs`。
 - **回放视角 = 玩家游玩**：不画回放覆盖层（顶部滚动消息、回放设置齿轮）；HUD 显隐、mod 图标显示、游玩内排行榜的收起，都按「没加载回放的 Player」处理。旧版结算页在回放按钮旁多画一个重试按钮，stable 模式的结算页右上角同样画。新版结算页按回放布局保留观看回放按钮，隐藏重试。
 - **卷速**：可见时长 = 11485 ÷ 卷速 × 倍率 × (768 − 判定线位置) ÷ (768 − 124.8)，钳在 1–11485（lazer `DrawableManiaRuleset.updateTimeRange`，移植在 `lazer_play/timing.rs`）。卷速设置范围 1–40、精度 0.1，前端的流速滑块同精度。
 - **SV 滚动**用 lazer 的 Sequential 算法，以最常见的拍长为基准。

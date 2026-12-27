@@ -10,6 +10,14 @@
 - **CPU 渲染器**（`render/`）：tiny-skia 的单帧渲染器，输入是加载好的皮肤、谱面数据和这一帧的状态（时间、卷速、按下的键、判定器给出的命中与按住集合）。它是预览的兜底，也是 GPU 管线的对照参照。
 - 选曲和结算两个场景只有 GPU 绘制。CPU 管线分别停在当前画面模式的游玩起点和终点，并提示一次（[frontend.md](frontend.md) §12）。
 
+### 轨道颜色与透明度
+
+[静态底图](../../src-tauri/src/render/mod.rs)先画经过暗化的谱面背景，再按列叠加底色。全透明的列直接保留背景。相邻列的边界按屏幕坐标取整，避免半像素交界处两次抗锯齿留下亮线。分隔线、舞台和长条贴图各自绘制，贴图自带的不透明黑色像素保持原样。
+
+- 按 osu 官方 wiki，`[Mania]` 的 `Colour1` 至 `ColourN` 从 1 开始编号，缺省为 `0,0,0,255`，三通道写法补 A = 255。
+- 跟随皮肤时，按 lazer 源码 `osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyStageBackground.cs` 和 `osu.Game/Skinning/LegacyColourCompatibility.cs` 的 `ApplyWithDoubledAlpha` 处理。颜色和绘制对象各应用一次 Alpha，转成 8 位有效不透明度时取 `round(A² / 255)`。
+- 手动输入的 A 直接表示不透明度，128 约为 50%。[设置面板](frontend.md#7-设置面板左侧滑出)与导出共用同一份覆盖值。静态层缓存键只加入当前键数对应的覆盖，切换回跟随皮肤会清除当前覆盖。
+
 ### CPU 预览如何读帧
 
 stable 画面由 [StageRenderer::render_cpu](../../src-tauri/src/render/mod.rs) 先把缓存的静态底图复制到复用的画布，再叠画动态内容。lazer 画面由 [RenderSession::collect_lazer_play_frame](../../src-tauri/src/session.rs) 按当前皮肤、HUD 布局和判定历史生成与 GPU 共用的绘制指令和模糊图层，再由 [lazer_cpu](../../src-tauri/src/render/lazer_cpu.rs) 软件绘制。场景未就绪时显示黑底。两种画面复用同一张不透明画布，[WASM 接口](../../src-tauri/src/wasm.rs) 直接提供 RGBA8 像素，无帧头，也无需把画面另存到输出缓冲。
