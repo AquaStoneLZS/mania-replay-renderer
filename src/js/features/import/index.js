@@ -1,6 +1,6 @@
 // Package import: .osz/.osk/.zip → backend import_package. Chart packs land in the app's own library (MD5-indexed;
 // the song-select library merges them), skin packs into the osu! Skins
-// folder (the next scan lists them). Shared by the drawer's 高级 button
+// folder (the next scan lists them). Shared by the drawer's import button
 // (features/settings) and drag-drop (features/drop) via ctx.import.
 
 import { invoke, errorMessage, unwrap } from '../../core/ipc.js';

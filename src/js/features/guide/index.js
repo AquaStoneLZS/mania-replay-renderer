@@ -1,7 +1,7 @@
 // First-run guide (docs/dev/frontend.md §20): starts once the first session
 // has loaded and walks through the dock, the replay panel, the skins page and
 // the export button. Each step dims the window except the controls it is
-// about; the card next to them says what each one does. Settings → 高级 has a
+// about; the card next to them says what each one does. Settings → General has a
 // button that starts it again.
 //
 // The lit controls work while the guide is up (steps marked `locked` only
@@ -106,7 +106,7 @@ const STEPS = [
     title: 'guide.skins.title',
     hold: ['dock'],
     drawer: 'skins',
-    holes: ['.drawer-panel[data-panel="skins"]'],
+    holes: ['.drawer-body, #skin-apply-bar:not([hidden])'],
     pad: 0,
     side: 'right',
     rows: [

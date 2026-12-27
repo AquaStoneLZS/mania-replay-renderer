@@ -244,40 +244,77 @@
       </div>
     </div>
 
-    <!-- Settings panel: slides in from the left; icon rail of four
-         sections + search. Visibility is transform-driven (slide animation),
-         not [hidden]. -->
-    <aside id="drawer" class="drawer" aria-hidden="true">
-      <nav id="drawer-tabs" class="drawer-tabs" role="tablist" aria-orientation="vertical">
-        <button type="button" class="drawer-tab" data-tab="chart" role="tab">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+    <!-- Fixed navigation and search surround one continuous list. -->
+    <aside id="drawer" class="drawer" aria-hidden="true" aria-labelledby="drawer-title" inert>
+      <nav id="drawer-tabs" class="drawer-tabs" aria-labelledby="drawer-title">
+        <button type="button" class="drawer-tab" data-tab="general" aria-controls="settings-general">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2h4l.7 2.6 2 .9 2.4-1.3 2.1 3.6-2 1.9.2 2.3-.2 2.3 2 1.9-2.1 3.6-2.4-1.3-2 .9L14 22h-4l-.7-2.6-2-.9-2.4 1.3-2.1-3.6 2-1.9-.2-2.3.2-2.3-2-1.9 2.1-3.6 2.4 1.3 2-.9Z"/><circle cx="12" cy="12" r="3.5"/></svg>
+          <span data-i18n="drawer.tab.general">常规</span>
         </button>
-        <button type="button" class="drawer-tab is-current" data-tab="play" role="tab">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+        <button type="button" class="drawer-tab" data-tab="play" aria-controls="settings-play">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="m10 8 6 4-6 4Z"/></svg>
+          <span data-i18n="drawer.nav.play">播放</span>
         </button>
-        <button type="button" class="drawer-tab" data-tab="skins" role="tab">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 3l3 3-9 9-3-3z"/><path d="M9 12c-3 0-5 2-5 5 0 1-1 2-2 2 2 2 6 2 8 0 1-1 2-3 2-4"/></svg>
+        <button type="button" class="drawer-tab" data-tab="display" aria-controls="settings-display">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4M7 21h10"/></svg>
+          <span data-i18n="drawer.nav.display">画面</span>
         </button>
-        <button type="button" class="drawer-tab" data-tab="advanced" role="tab">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="14" y2="6"/><line x1="18" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="8" y2="12"/><line x1="12" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="16" y2="18"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+        <button type="button" class="drawer-tab" data-tab="skins" aria-controls="settings-skins">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 14 9-11a2 2 0 0 1 2 2l-11 10M10 15c1 6-5 6-8 5 3-1 1-6 6-6z"/></svg>
+          <span data-i18n="drawer.tab.skins">皮肤</span>
+        </button>
+        <button type="button" class="drawer-tab" data-tab="audio" aria-controls="settings-audio">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4"/></svg>
+          <span data-i18n="drawer.tab.audio">音频</span>
+        </button>
+        <button type="button" class="drawer-tab" data-tab="profile" aria-controls="settings-profile">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a8 6 0 0 1 16 0v1"/></svg>
+          <span data-i18n="drawer.nav.profile">资料</span>
+        </button>
+        <button type="button" class="drawer-tab" data-tab="advanced" aria-controls="settings-advanced">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>
+          <span data-i18n="drawer.nav.advanced">诊断</span>
+        </button>
+        <button type="button" class="drawer-tab" data-tab="about" aria-controls="settings-about">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M11 11h1v6m-1 0h2M12 7v.4"/></svg>
+          <span data-i18n="drawer.tab.about">关于</span>
         </button>
       </nav>
-
       <div class="drawer-main">
         <div class="drawer-head">
           <div class="drawer-title-row">
-            <span class="drawer-title" data-i18n="settings.title">设置</span>
-            <span class="drawer-hint" data-i18n="settings.escHint">Esc 关闭</span>
+            <h2 id="drawer-title" class="drawer-title" data-i18n="settings.title">设置</h2>
+            <button id="settings-close" type="button" class="drawer-hint" data-i18n="settings.escHint">Esc 关闭</button>
           </div>
-          <input id="settings-search" class="settings-search" type="search" autocomplete="off" spellcheck="false">
+          <div class="drawer-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+            <input id="settings-search" class="settings-search" type="search" autocomplete="off" spellcheck="false">
+            <button type="button" id="settings-clear" hidden>×</button>
+          </div>
         </div>
-
         <div class="drawer-body">
-          <!-- 谱面: object counts + per-chart offset. Title/artist/difficulty/
-               keys/BPM live in the info panel, scroll speed in the replay
-               panel (each setting in one place). -->
-          <section class="drawer-panel" data-panel="chart" hidden>
-            <h3 class="lz-section-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><span data-i18n="drawer.tab.chart">谱面</span></h3>
+          <section class="drawer-panel" data-panel="general" id="settings-general" aria-labelledby="heading-general">
+            <h3 class="lz-section-title" id="heading-general" data-i18n="drawer.tab.general">常规</h3>
+            <div class="setting-row">
+              <label for="lang-select" data-i18n="lang.label">语言</label>
+              <select id="lang-select" class="qs-select"></select>
+            </div>
+            <div class="setting-row">
+              <label for="osu-dir-btn" data-i18n="osuDir.button">osu! 目录</label>
+              <button id="osu-dir-btn" type="button" class="qs-btn" data-i18n="settings.chooseDir">选择文件夹</button>
+            </div>
+            <div class="setting-row">
+              <label for="import-btn" data-i18n="settings.packages">谱面与皮肤</label>
+              <button id="import-btn" title=".osz / .osk / .zip" type="button" class="qs-btn" data-i18n="import.button">导入包</button>
+            </div>
+            <div class="setting-row">
+              <label for="guide-btn" data-i18n="settings.guide">新手引导</label>
+              <button id="guide-btn" type="button" class="qs-btn" data-i18n="guide.again">重新查看</button>
+            </div>
+          </section>
+
+          <section class="drawer-panel" data-panel="play" id="settings-play" aria-labelledby="heading-play">
+            <h3 class="lz-section-title" id="heading-play" data-i18n="drawer.tab.play">谱面与播放</h3>
             <dl class="info-card">
               <dt data-i18n="info.objects">物件</dt><dd id="drawer-info-objects"></dd>
             </dl>
@@ -285,53 +322,59 @@
               <div class="rate-head">
                 <label for="local-offset" data-i18n="offset.local">单曲偏移</label>
                 <output id="local-offset-value" class="rate-value" for="local-offset">0 ms</output>
+                <button id="local-offset-reset" type="button" class="qs-btn" data-i18n="offset.resetLocal" disabled>恢复自动值</button>
               </div>
               <input type="range" id="local-offset" class="dock-slider rate-slider" min="-1000" max="1000" step="1" value="0" disabled>
-              <button id="local-offset-reset" type="button" class="qs-btn" data-i18n="offset.resetLocal" disabled>恢复自动值</button>
             </div>
-          </section>
-
-          <!-- 播放: the set-once playback settings. No rate control;
-               the tweak-while-watching ones are in #replay-panel. -->
-          <section class="drawer-panel" data-panel="play" hidden>
-            <h3 class="lz-section-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg><span data-i18n="drawer.tab.play">播放</span></h3>
             <label class="auto-switch-row" for="auto-switch">
               <span data-i18n="auto.toggle">Auto 演奏</span>
               <input type="checkbox" id="auto-switch" class="switch-input" disabled>
               <span class="switch-ui" aria-hidden="true"></span>
             </label>
+            <div class="settings-block">
+              <div class="setting-row">
+                <label for="skip-mode" data-i18n="skip.title">跳过前奏</label>
+                <select id="skip-mode" class="qs-select">
+                  <option value="follow" data-i18n="skip.follow">跟随回放</option>
+                  <option value="at" data-i18n="skip.at">自定义时刻</option>
+                  <option value="off" data-i18n="skip.off">不跳过</option>
+                </select>
+              </div>
+              <div class="rate-block" id="skip-time" hidden>
+                <div class="rate-head">
+                  <label for="skip-at" data-i18n="skip.atLabel">游玩开始后第几秒点击</label>
+                  <output id="skip-at-value" class="rate-value" for="skip-at">0.0 s</output>
+                </div>
+                <input type="range" id="skip-at" class="dock-slider rate-slider" min="0" max="10" step="0.1" value="0">
+              </div>
+              <span id="skip-hint" class="profile-title"></span>
+            </div>
+          </section>
+
+          <section class="drawer-panel" data-panel="display" id="settings-display" aria-labelledby="heading-display">
+            <h3 class="lz-section-title" id="heading-display" data-i18n="drawer.tab.display">画面与渲染</h3>
+            <div class="setting-row">
+              <label for="render-mode-select" data-i18n="renderMode.label">渲染模式</label>
+              <select id="render-mode-select" class="qs-select"></select>
+            </div>
+            <div class="setting-row">
+              <label id="pipeline-label" for="pipeline-btn" data-i18n="settings.pipeline">渲染管线</label>
+              <button id="pipeline-btn" type="button" class="qs-btn" aria-labelledby="pipeline-label pipeline-btn">CPU</button>
+            </div>
             <div class="lz-subtitle" data-i18n="settings.group.lane">轨道</div>
-            <!-- 轨道位置：开关=跟随皮肤 ColumnStart（默认）；关掉
-                 后出滑块——整体水平平移 stage 全家（osu 单位，0=居中），
-                 min/max 由 drawer init 从 loop 的 STAGE_PAN_LIMIT 灌入。 -->
-            <label class="auto-switch-row" for="stage-follow-switch">
+            <label class="auto-switch-row" id="stage-follow-row" for="stage-follow-switch">
               <span data-i18n="stage.follow">跟随皮肤轨道位置</span>
               <input type="checkbox" id="stage-follow-switch" class="switch-input" checked>
               <span class="switch-ui" aria-hidden="true"></span>
             </label>
-            <div class="rate-block" id="stage-pan-block" hidden>
+            <div class="rate-block" id="stage-pan-block" data-reveal="stage-follow-row" hidden>
               <div class="rate-head">
-                <span data-i18n="stage.pan">轨道平移</span>
+                <label for="stage-pan-slider" data-i18n="stage.pan">轨道平移</label>
                 <span id="stage-pan-value" class="rate-value">0</span>
               </div>
               <input type="range" id="stage-pan-slider" class="dock-slider rate-slider" step="1" value="0" title="轨道平移">
             </div>
-            <div class="lz-subtitle" data-i18n="settings.group.display">前奏与画面</div>
-            <!-- 前奏跳过（features/drawer）：跟随回放里玩家的点击 / 游玩开始后第 N 秒点击 / 不跳。 -->
-            <div class="score-mode-block">
-              <label class="rate-head" for="skip-mode" data-i18n="skip.title">跳过前奏</label>
-              <select id="skip-mode" class="qs-select">
-                <option value="follow" data-i18n="skip.follow">跟随回放</option>
-                <option value="at" data-i18n="skip.at">自定义时刻</option>
-                <option value="off" data-i18n="skip.off">不跳过</option>
-              </select>
-              <div class="rate-head">
-                <label for="skip-at" data-i18n="skip.atLabel">游玩开始后第几秒点击</label>
-                <output id="skip-at-value" class="rate-value" for="skip-at">0.0 s</output>
-              </div>
-              <input type="range" id="skip-at" class="dock-slider rate-slider" min="0" max="10" step="0.1" value="0">
-              <span id="skip-hint" class="profile-title"></span>
-            </div>
+            <div class="lz-subtitle" data-i18n="settings.group.display">游玩界面</div>
             <label class="auto-switch-row" for="scoreboard-switch">
               <span data-i18n="scoreboard.show">显示排行榜</span>
               <input type="checkbox" id="scoreboard-switch" class="switch-input" checked>
@@ -347,46 +390,37 @@
             </div>
           </section>
 
-          <!-- 皮肤: the skin stack (enabled skins, top wins, built-in default
-               fixed at the bottom) above the searchable list of available
-               skins — features/skins owns both. -->
-          <section class="drawer-panel" data-panel="skins" hidden>
-            <h3 class="lz-section-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 3l3 3-9 9-3-3z"/><path d="M9 12c-3 0-5 2-5 5 0 1-1 2-2 2 2 2 6 2 8 0 1-1 2-3 2-4"/></svg><span data-i18n="drawer.tab.skins">皮肤</span></h3>
+          <section class="drawer-panel" data-panel="skins" id="settings-skins" aria-labelledby="heading-skins">
+            <h3 class="lz-section-title" id="heading-skins" data-i18n="drawer.tab.skins">皮肤</h3>
             <div id="skin-mode-note" class="skin-note" hidden></div>
             <div class="lz-subtitle" data-i18n="skins.enabled">已启用（上层优先）</div>
             <ul id="skin-stack" class="skin-list skin-stack"></ul>
-            <!-- Draft bar (features/skins): stack edits are a draft until
-                 applied here (or on closing the settings panel). -->
-            <div id="skin-apply-bar" class="skin-apply-bar" hidden>
-              <span class="skin-apply-note" data-i18n="skins.pending">有未应用的更改</span>
-              <button id="skin-revert" type="button" class="qs-btn" data-i18n="skins.revert">还原</button>
-              <button id="skin-apply" type="button" class="qs-btn qs-btn--primary" data-i18n="skins.apply">应用</button>
-            </div>
             <div class="lz-subtitle" data-i18n="skins.available">可用皮肤</div>
-            <input id="skin-search" class="skin-search" type="text" autocomplete="off" spellcheck="false">
-            <ul id="skin-list" class="skin-list skin-list--drawer" role="listbox"></ul>
+            <div class="settings-block">
+              <input id="skin-search" class="skin-search" type="text" autocomplete="off" spellcheck="false">
+              <ul id="skin-list" class="skin-list skin-list--drawer" role="listbox"></ul>
+            </div>
+            <div class="lz-subtitle" data-i18n="settings.fonts">字体</div>
+            <div class="settings-block">
+              <div class="setting-row">
+                <label for="scene-font-select" data-i18n="sceneFont.label">场景字体</label>
+                <select id="scene-font-select" class="qs-select"></select>
+              </div>
+              <span id="scene-font-hint" class="profile-title" hidden></span>
+              <button id="scene-font-import" class="qs-btn" data-i18n="sceneFont.import">导入字体文件</button>
+            </div>
           </section>
 
-          <!-- 高级: debug stats (always visible here) + the general settings
-               block (pipeline / osu! folder / language). Ids kept for
-               core/loop.js (pipeline) and features/settings. -->
-          <section class="drawer-panel" data-panel="advanced" hidden>
-            <h3 class="lz-section-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="14" y2="6"/><line x1="18" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="8" y2="12"/><line x1="12" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="16" y2="18"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg><span data-i18n="drawer.tab.advanced">高级</span></h3>
-            <pre id="debug-stats" class="debug-stats"></pre>
-            <div class="settings-block">
-              <button id="pipeline-btn" class="qs-btn"></button>
-              <button id="osu-dir-btn" class="qs-btn" data-i18n="osuDir.button">目录</button>
-              <button id="import-btn" class="qs-btn" data-i18n="import.button" title=".osz / .osk / .zip">导入包</button>
-              <select id="lang-select" class="qs-select" title="语言"></select>
-              <button id="guide-btn" class="qs-btn" data-i18n="guide.again">重新看新手引导</button>
+          <section class="drawer-panel" data-panel="audio" id="settings-audio" aria-labelledby="heading-audio">
+            <h3 class="lz-section-title" id="heading-audio" data-i18n="drawer.tab.audio">音频</h3>
+            <div class="rate-block offset-block">
+              <div class="rate-head">
+                <label for="global-offset" data-i18n="offset.global">全局偏移</label>
+                <output id="global-offset-value" class="rate-value" for="global-offset">0 ms</output>
+                <button id="global-offset-reset" type="button" class="qs-btn" data-i18n="offset.followOsu" aria-pressed="true">跟随 osu!</button>
+              </div>
+              <input type="range" id="global-offset" class="dock-slider rate-slider" min="-300" max="300" step="1" value="0">
             </div>
-            <!-- 渲染模式（features/settings）：画面按哪个游戏的界面来画。 -->
-            <div class="settings-block">
-              <label class="profile-title" for="render-mode-select" data-i18n="renderMode.label">渲染模式</label>
-              <select id="render-mode-select" class="qs-select"></select>
-            </div>
-            <!-- 界面音效（features/settings → core/sfx）：读本机 lazer 的 UI 音效，
-                 没装 lazer 时静音并提示。 -->
             <label class="auto-switch-row" for="ui-sounds-switch">
               <span data-i18n="uiSounds.toggle">界面音效</span>
               <input type="checkbox" id="ui-sounds-switch" class="switch-input" checked>
@@ -400,37 +434,46 @@
               <input type="range" id="ui-volume" class="dock-slider rate-slider" min="0" max="100" step="1" value="25">
               <span id="ui-sounds-hint" class="profile-title" data-i18n="uiSounds.noLazer" hidden>未找到 lazer，界面音效不可用</span>
             </div>
-            <!-- 场景字体（features/settings）：本机字体或导入的字体文件；stable 的
-                 Aller 不随软件分发，用户自行下载后导入。 -->
-            <div class="settings-block">
-              <label class="profile-title" for="scene-font-select" data-i18n="sceneFont.label">场景字体</label>
-              <select id="scene-font-select" class="qs-select"></select>
-              <span id="scene-font-hint" class="profile-title" hidden></span>
-              <button id="scene-font-import" class="qs-btn" data-i18n="sceneFont.import">导入字体文件</button>
-            </div>
-            <div class="rate-block offset-block">
-              <div class="rate-head">
-                <label for="global-offset" data-i18n="offset.global">全局偏移</label>
-                <output id="global-offset-value" class="rate-value" for="global-offset">0 ms</output>
-              </div>
-              <input type="range" id="global-offset" class="dock-slider rate-slider" min="-300" max="300" step="1" value="0">
-              <button id="global-offset-reset" type="button" class="qs-btn" data-i18n="offset.followOsu" aria-pressed="true">跟随 osu!</button>
-            </div>
-            <!-- 选曲片头用户面板（features/settings）：名字留空 = 回放玩家名，
-                 其余留空 = 不显示；重新打开回放后生效。 -->
-            <div class="settings-block">
-              <span class="profile-title" data-i18n="profile.title">片头玩家资料</span>
+          </section>
+
+          <section class="drawer-panel" data-panel="profile" id="settings-profile" aria-labelledby="heading-profile">
+            <h3 class="lz-section-title" id="heading-profile" data-i18n="drawer.tab.profile">玩家资料</h3>
+            <div class="setting-row">
+              <label for="profile-name" data-i18n="settings.name">玩家名</label>
               <input id="profile-name" class="skin-search" type="text" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="setting-row">
+              <label for="profile-pp" data-i18n="settings.pp">PP</label>
               <input id="profile-pp" class="skin-search" type="number" min="0" step="1">
+            </div>
+            <div class="setting-row">
+              <label for="profile-acc" data-i18n="settings.acc">准确率</label>
               <input id="profile-acc" class="skin-search" type="number" min="0" max="100" step="0.01">
+            </div>
+            <div class="setting-row">
+              <label for="profile-level" data-i18n="settings.level">等级</label>
               <input id="profile-level" class="skin-search" type="number" min="0" step="0.01">
-              <button id="profile-avatar-btn" class="qs-btn" data-i18n="profile.avatar">选择头像</button>
-              <button id="profile-avatar-clear" class="qs-btn" data-i18n="profile.avatarClear">清除头像</button>
             </div>
-            <!-- 诊断信息（features/settings）：版本、环境和日志末尾，复制到剪贴板。 -->
-            <div class="settings-block">
-              <button id="diagnostics-copy" class="qs-btn" data-i18n="diagnostics.copy">复制诊断信息</button>
+            <div class="setting-row avatar-row">
+              <span data-i18n="settings.avatar">头像</span>
+              <div class="avatar-actions">
+                <button id="profile-avatar-btn" class="qs-btn" data-i18n="profile.avatar">选择头像</button>
+                <button id="profile-avatar-clear" class="qs-btn" data-i18n="profile.avatarClear">清除头像</button>
+              </div>
             </div>
+          </section>
+
+          <section class="drawer-panel" data-panel="advanced" id="settings-advanced" aria-labelledby="heading-advanced">
+            <h3 class="lz-section-title" id="heading-advanced" data-i18n="drawer.tab.advanced">高级与诊断</h3>
+            <details id="performance">
+              <summary data-i18n="settings.performance">性能统计</summary>
+              <pre id="debug-stats" class="debug-stats"></pre>
+            </details>
+            <button id="diagnostics-copy" class="qs-btn" data-i18n="diagnostics.copy">复制诊断信息</button>
+          </section>
+
+          <section class="drawer-panel" data-panel="about" id="settings-about" aria-labelledby="heading-about">
+            <h3 class="lz-section-title" id="heading-about" data-i18n="drawer.tab.about">关于</h3>
             <section class="settings-block update-settings" aria-labelledby="update-title">
               <div class="update-heading">
                 <h4 id="update-title" data-i18n="update.title">版本与更新</h4>
@@ -451,6 +494,12 @@
               <button id="update-check" type="button" class="qs-btn" data-i18n="update.check">检查更新</button>
             </section>
           </section>
+          <p id="settings-empty" role="status" hidden data-i18n="settings.empty">没有找到相关设置</p>
+        </div>
+        <div id="skin-apply-bar" class="skin-apply-bar" hidden>
+          <span class="skin-apply-note" data-i18n="skins.pending">有未应用的更改</span>
+          <button id="skin-revert" type="button" class="qs-btn" data-i18n="skins.revert">还原</button>
+          <button id="skin-apply" type="button" class="qs-btn qs-btn--primary" data-i18n="skins.apply">应用</button>
         </div>
       </div>
     </aside>

@@ -709,11 +709,10 @@ async function openEntry(entry) {
   });
 }
 
-// "Set the osu! folder": Settings → Advanced, where #osu-dir-btn lives.
+// "Set the osu! folder": Settings → General, where #osu-dir-btn lives.
 function openOsuSettings() {
   hideOverlay(); // the settings panel sits below the overlay
-  ctx.drawer?.openTab?.('advanced');
-  $('osu-dir-btn')?.scrollIntoView({ block: 'nearest' });
+  ctx.drawer?.openTab?.('general');
 }
 
 // --- overlay over an open session ----------------------------------------------

@@ -1,11 +1,4 @@
-// General settings: the osu!-folder and language controls
-// live in the drawer's 高级 tab (general settings block), plus the package
-// import button. The pipeline toggle keeps its id and its wiring in
-// core/loop.js (the G key and the button are the same toggle; needReplay
-// semantics untouched). Open/close belongs to features/drawer.
-//
-// NO background dimming: the backend static-layer cache does not support it
-// yet (deferred).
+// Settings and configuration. The pipeline toggle lives in core/loop.js.
 
 import { el, $ } from '../../core/dom.js';
 import { pickDirectory, pickFile, pickFiles, errorMessage, saveConfig, invoke, unwrap } from '../../core/ipc.js';

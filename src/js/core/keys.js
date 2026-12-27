@@ -74,7 +74,7 @@ export default {
         case 'Escape': {
           // One Esc closes one layer: only the settings drawer is handled
           // here (the results scene lives on the canvas).
-          if (ctx.drawer?.close?.()) break;
+          if (ctx.store.get().drawerOpen) ctx.drawer.escape();
           break;
         }
         case 'd':

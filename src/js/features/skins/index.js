@@ -558,6 +558,8 @@ export default {
 
     search.addEventListener('input', () => renderRows());
     search.addEventListener('keydown', (e) => {
+      // Candidate selection belongs to the IME, including arrows and Enter.
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         moveActive(1);
@@ -567,11 +569,6 @@ export default {
       } else if (e.key === 'Enter') {
         e.preventDefault();
         if (activeIndex >= 0 && rows[activeIndex]) add(rows[activeIndex]);
-      } else if (e.key === 'Escape') {
-        // The drawer owns Esc (closes it, selection untouched); keys.js
-        // yields to focused inputs, so close it from here.
-        e.stopPropagation();
-        ctx.drawer?.close();
       }
     });
   },

@@ -1,6 +1,6 @@
 # 皮肤
 
-> 给开发者和 AI 编码助手看：stable 渲染模式下皮肤怎么加载、怎么取图、缺元素时怎么回退。皮肤页的界面行为见 [frontend.md](frontend.md) §8；lazer 渲染模式的皮肤链是另一套规则，见 [lazer-mode.md](lazer-mode.md) §3。
+> 给开发者和 AI 编码助手看：stable 渲染模式下皮肤怎么加载、怎么取图、缺元素时怎么回退。「设置 → 皮肤」的界面行为见 [frontend.md](frontend.md) §8。lazer 渲染模式的皮肤链是另一套规则，见 [lazer-mode.md](lazer-mode.md) §3。
 
 ## 1. 加载
 

@@ -1,22 +1,5 @@
-// Settings panel (docs/dev/frontend.md §7): slides in from the
-// left with an icon rail of four sections — 谱面 (object counts + local
-// offset) / 播放 (the set-once playback settings) / 皮肤 (the skin stack and
-// list, owned by features/skins) / 高级 (debug stats + general settings) —
-// and a search box that filters setting rows across all sections.
-//
-// ⚙ in the dock and Ctrl+O (core/keys) toggle it; clicking outside or Esc
-// closes it. Open state lives in the store (drawerOpen); features/chrome
-// slides it and keeps the dock up while it is open. The tweak-while-watching
-// controls (Auto, score mode, score meter, background dim) live in the
-// replay panel but are still wired here by id.
-//
-// There is no rate control (docs/dev/frontend.md §1): a replay
-// plays at the rate its mods imply, an Auto session at 1.0x or at the rate of
-// the replay it was switched from.
-//
-// Closing the panel (any path) commits the skins page's pending draft
-// (`ctx.skins.applyDraft()`); `ctx.drawer.openTab(name)` opens it on a tab.
-
+// A single settings scroller with anchored navigation (docs/dev/frontend.md §7).
+// The replay panel shares these bindings. Closing the drawer commits skin drafts.
 import { $ } from '../../core/dom.js';
 import { errorMessage, saveConfig } from '../../core/ipc.js';
 import { applyBgBrightness, applyProgressBar, applyScoreboard, applyScoreMeter, applySkip, applyStageLayout, STAGE_PAN_LIMIT } from '../../core/loop.js';
@@ -30,14 +13,17 @@ let toggleBtn = null;
 let tabs = null;
 let panels = null;
 let currentTab = null;
+let bottomTarget = null;
+let beforeSearch = null;
+let performanceDetails;
 let body = null;
 let searchInput = null;
 
-// 播放页
+// Playback
 let autoSwitch = null;
 let scoreboardSwitch;
 
-// 播放页 · 轨道位置
+// Lane position
 let stageFollowSwitch = null;
 let stagePanBlock = null;
 let stagePanSlider = null;
@@ -52,7 +38,7 @@ let lastMeterMode;
 let lastMeterSize;
 let lastProgressBar;
 let lastScoreMode = null;
-// 前奏跳过控件（播放页）。
+// Intro skip.
 let skipMode;
 let skipAt;
 let skipAtValue;
@@ -66,11 +52,11 @@ let bgDimReset;
 let bgDimTimer = null;
 let lastBgBrightness = null;
 
-// 谱面页
+// Beatmap
 let objectsNode = null;
 let objectsSeen = null;
 
-// 高级页
+// Diagnostics
 let debugStats = null;
 let lastDebugText = null;
 
@@ -85,6 +71,7 @@ function store_open() {
 
 function toggle() {
   applyOpen(!store_open());
+  if (store_open()) searchInput.focus({ preventScroll: true });
 }
 
 // Keys.js Esc chain + outside-click land here. Returns whether it was open.
@@ -94,79 +81,98 @@ function close() {
   return was;
 }
 
-function switchTab(name) {
-  if (searchInput.value) clearSearch();
+function setCurrent(name) {
+  if (currentTab === name) return;
   currentTab = name;
   for (const tab of tabs.children) {
     const active = tab.dataset.tab === name;
     tab.classList.toggle('is-current', active);
-    tab.setAttribute('aria-selected', String(active));
+    if (active) tab.setAttribute('aria-current', 'location');
+    else tab.removeAttribute('aria-current');
   }
-  for (const panel of panels) {
-    panel.hidden = panel.dataset.panel !== name;
-  }
-  renderDebug();
 }
 
-// --- 搜索 -----------------------------------------------------------------------
+// Several short sections can share the last possible scroll position.
+// Honour the chosen shortcut there, and highlight About on a manual scroll.
+function syncLocation() {
+  if (!store_open()) return;
+  const visible = panels.filter(p => !p.hidden);
+  const bottom = body.scrollHeight - body.clientHeight;
+  const atEnd = bottom > 1 && body.scrollTop >= bottom - 1;
+  const top = body.scrollTop + 24;
+  const section = atEnd ? visible.at(-1) : visible.reverse().find(p => p.offsetTop <= top);
+  setCurrent((atEnd && bottomTarget) || section?.dataset.panel || null);
+}
 
-// Rows = the direct children of each section after its heading, grouped by
-// the .lz-subtitle above them. A row matches on its visible text (labels,
-// values, option names). A matching section heading shows the whole
-// section, a matching subtitle its whole group; a subtitle stays while any
-// row of its group matches. Sections with no match hide. Filtering uses a
-// class, never [hidden], which rows such as #stage-pan-block already use for
-// their own logic. A hit on such a [hidden] row shows the row above it
-// instead — the control that unhides it (#stage-follow-switch).
+function jumpTo(name, smooth = false) {
+  if (searchInput.value) clearSearch();
+  const panel = panels.find(p => p.dataset.panel === name);
+  if (!panel) return;
+  const y = panel.offsetTop;
+  bottomTarget = y >= body.scrollHeight - body.clientHeight - 1 ? name : null;
+  const animate = smooth && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  body.scrollTo({ top: y, behavior: animate ? 'smooth' : 'auto' });
+  setCurrent(name);
+}
+
+// A section or subtitle match includes its whole group. A hidden
+// slider can point to the switch that reveals it.
 function applySearch() {
   const q = searchInput.value.trim().toLowerCase();
+  $('settings-clear').hidden = !searchInput.value;
+  $('settings-close').textContent = window.I18N.t(searchInput.value ? 'settings.escClear' : 'settings.escHint');
   if (!q) {
-    clearSearch();
-    switchTab(currentTab);
+    if (beforeSearch !== null) {
+      for (const panel of panels) panel.hidden = false;
+      for (const row of drawer.querySelectorAll('.is-filtered-out')) row.classList.remove('is-filtered-out');
+      $('settings-empty').hidden = true;
+      body.scrollTop = beforeSearch;
+      beforeSearch = null;
+      syncLocation();
+    }
     return;
   }
-  body.classList.add('is-searching');
+  if (beforeSearch === null) beforeSearch = body.scrollTop;
+  bottomTarget = null;
   const matches = (node) => node.textContent.toLowerCase().includes(q);
   for (const panel of panels) {
-    const rows = Array.from(panel.children).filter((n) => !n.classList.contains('lz-section-title'));
-    const heading = panel.querySelector(':scope > .lz-section-title');
-    const whole = !!heading && matches(heading);
-    let any = whole;
-    let group = { title: null, rows: [] };
-    const groups = [group];
+    const [heading, ...rows] = panel.children;
+    const whole = matches(heading);
+    let subtitle = null;
+    let any = false;
     for (const row of rows) {
-      if (row.classList.contains('lz-subtitle')) groups.push(group = { title: row, rows: [] });
-      else group.rows.push(row);
-    }
-    for (const { title, rows: members } of groups) {
-      const all = whole || (!!title && matches(title));
-      // The skin apply bar is never filtered out: it may unhide after the
-      // search ran (a skin picked from the results) and must stay usable.
-      const isApplyBar = (row) => row.id === 'skin-apply-bar';
-      const hit = members.map((row) => all || isApplyBar(row) || matches(row));
-      members.forEach((row, i) => {
-        if (hit[i] && row.hidden && i > 0 && !isApplyBar(row)) hit[i - 1] = true;
-      });
-      let hits = 0;
-      members.forEach((row, i) => {
-        const shown = hit[i] && !row.hidden;
-        row.classList.toggle('is-filtered-out', !hit[i]);
-        if (shown) hits += 1;
-      });
-      if (title) title.classList.toggle('is-filtered-out', !all && hits === 0);
-      any ||= hits > 0 || all;
+      if (row.classList.contains('lz-subtitle')) {
+        subtitle = row;
+        row.classList.add('is-filtered-out');
+        continue;
+      }
+      const hit = whole || (subtitle && matches(subtitle)) || matches(row);
+      row.classList.toggle('is-filtered-out', !hit);
+      if (!hit) continue;
+      if (row.hidden && !row.dataset.reveal) continue;
+      if (row.dataset.reveal) $(row.dataset.reveal).classList.remove('is-filtered-out');
+      subtitle?.classList.remove('is-filtered-out');
+      any = true;
     }
     panel.hidden = !any;
   }
+  $('settings-empty').hidden = panels.some(p => !p.hidden);
+  body.scrollTop = 0;
+  syncLocation();
 }
 
 function clearSearch() {
   searchInput.value = '';
-  body.classList.remove('is-searching');
-  for (const row of drawer.querySelectorAll('.is-filtered-out')) row.classList.remove('is-filtered-out');
+  applySearch();
 }
 
-// --- 谱面页 -------------------------------------------------------------------
+function escape() {
+  if (!searchInput.value) return close();
+  clearSearch();
+  searchInput.focus({ preventScroll: true });
+}
+
+// --- Beatmap -------------------------------------------------------------------
 
 function renderInfoCard(s) {
   const objects = s.taps != null
@@ -177,12 +183,14 @@ function renderInfoCard(s) {
   objectsNode.textContent = objects;
 }
 
-// --- 高级页 --------------------------------------------------------------------
+// --- Diagnostics --------------------------------------------------------------------
 
-// Same data as the on-canvas perf HUD (core/loop perfSample), pulled at 2 Hz
-// while the drawer sits on the 高级 tab.
+// Do not sample or sort timing data for a collapsed or off-screen disclosure.
 function renderDebug() {
-  if (!store_open() || currentTab !== 'advanced') return;
+  if (!store_open() || !performanceDetails.open) return;
+  const box = performanceDetails.getBoundingClientRect();
+  const viewport = body.getBoundingClientRect();
+  if (box.bottom <= viewport.top || box.top >= viewport.bottom) return;
   const s = ctx.store.get();
   const p = ctx.perf.stats();
   const t = (key) => window.I18N.t(key);
@@ -320,6 +328,7 @@ function refreshTooltips() {
     tab.title = name;
     tab.setAttribute('aria-label', name);
   }
+  $('settings-clear').setAttribute('aria-label', t('settings.clear'));
   searchInput.placeholder = t('settings.search');
   searchInput.setAttribute('aria-label', t('settings.search'));
   // title 挂 label：.switch-input 是视觉隐藏元素（opacity 0 / 1px），
@@ -341,6 +350,7 @@ function renderSkip(s) {
   skipAt.max = String(Math.floor(maxSec * 10) / 10);
   skipAt.value = String(s.skipAtSec);
   skipAt.disabled = !plan || s.skipMode !== 'at';
+  $('skip-time').hidden = skipAt.disabled;
   skipAtValue.value = `${s.skipAtSec.toFixed(1)} s`;
   skipHint.textContent = !plan ? t('skip.none')
     : (s.skipMode === 'follow' && plan.clickMs == null ? t('skip.notSkipped') : '');
@@ -357,7 +367,15 @@ export default {
     body = drawer.querySelector('.drawer-body');
     searchInput = $('settings-search');
     debugStats = $('debug-stats');
-    switchTab(tabs.querySelector('.drawer-tab.is-current').dataset.tab);
+    performanceDetails = $('performance');
+    performanceDetails.addEventListener('toggle', renderDebug);
+    body.addEventListener('scroll', syncLocation, { passive: true });
+    for (const name of ['wheel', 'touchstart', 'pointerdown']) {
+      body.addEventListener(name, () => { bottomTarget = null; }, { passive: true });
+    }
+    const layout = new ResizeObserver(syncLocation);
+    layout.observe(body);
+    for (const panel of panels) layout.observe(panel);
     autoSwitch = $('auto-switch');
     scoreboardSwitch = $('scoreboard-switch');
     stageFollowSwitch = $('stage-follow-switch');
@@ -383,12 +401,17 @@ export default {
     objectsNode = $('drawer-info-objects');
     searchInput.addEventListener('input', applySearch);
 
+    $('settings-close').addEventListener('click', escape);
+    $('settings-clear').addEventListener('click', () => {
+      clearSearch();
+      searchInput.focus({ preventScroll: true });
+    });
+
     ctx.drawer = {
-      toggle,
-      close,
-      openTab: (name) => {
-        switchTab(name);
+      toggle, close, escape,
+      openTab(name) {
         applyOpen(true);
+        jumpTo(name);
       },
     };
 
@@ -398,7 +421,7 @@ export default {
     });
     tabs.addEventListener('click', (e) => {
       const tab = e.target.closest('.drawer-tab');
-      if (tab) switchTab(tab.dataset.tab);
+      if (tab) jumpTo(tab.dataset.tab, true);
     });
     // 点空白丝滑收回（docs/dev/frontend.md §7）：panel 与 ⚙ 之外的任何按下。
     document.addEventListener('mousedown', (e) => {
@@ -412,12 +435,19 @@ export default {
         close();
       }
     });
-    // Esc in the 高级 select never reaches keys.js (input focus yields) —
-    // close the drawer from here.
+    // Keep editing and native keyboard activation local to the drawer.
     drawer.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
-        close();
+        if (!e.repeat) escape();
+      } else if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) toggle();
+      } else if (e.target.matches('input, select, button, summary, a')) {
+        e.stopPropagation();
       }
     });
 
@@ -484,13 +514,24 @@ export default {
     // Hooked on the store transition so every close path (Esc, outside click,
     // ⚙, close(), export) is covered; runs synchronously so callers that read
     // the applied stack right after close() already see it.
-    if (wasOpen && !open) ctx.skins?.applyDraft();
-    if (wasOpen !== open) playSound(open ? 'UI/overlay-pop-in' : 'UI/overlay-pop-out');
-    if (open && (!wasOpen || s.locale !== lastLocale)) renderDebug();
-    wasOpen = open;
-    drawer.setAttribute('aria-hidden', String(!open));
-    toggleBtn.setAttribute('aria-expanded', String(open));
-    toggleBtn.classList.toggle('is-open', open);
+    if (wasOpen !== open) {
+      wasOpen = open;
+      if (!open) {
+        // Release keyboard focus synchronously before the WebView makes
+        // the drawer inert. A fast second Ctrl+O must reach the window.
+        if (document.activeElement && drawer.contains(document.activeElement)) document.activeElement.blur();
+        ctx.skins?.applyDraft();
+      }
+      drawer.inert = !open;
+      drawer.setAttribute('aria-hidden', String(!open));
+      toggleBtn.setAttribute('aria-expanded', String(open));
+      toggleBtn.classList.toggle('is-open', open);
+      if (open) {
+        syncLocation();
+        renderDebug();
+      } else if (searchInput.value) clearSearch();
+      playSound(open ? 'UI/overlay-pop-in' : 'UI/overlay-pop-out');
+    } else if (open && s.locale !== lastLocale) renderDebug();
 
     renderInfoCard(s);
 

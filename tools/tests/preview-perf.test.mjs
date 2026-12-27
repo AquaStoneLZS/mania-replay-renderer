@@ -236,6 +236,8 @@ async function setupDrawer(t, stats = perf.stats) {
   const { default: drawer } = await import(`../../src/js/features/drawer/index.js?${encodeURIComponent(t.name)}`);
   let poll;
   const nodes = new Map();
+  globalThis.ResizeObserver = class { observe() {} };
+  t.after(() => { delete globalThis.ResizeObserver; });
   t.mock.method(globalThis, 'setInterval', (fn, ms) => {
     assert.equal(ms, 500);
     poll = fn;
@@ -243,28 +245,95 @@ async function setupDrawer(t, stats = perf.stats) {
   t.mock.method(document, 'getElementById', id => {
     if (!nodes.has(id)) {
       const attributes = new Map();
+      const classes = new Set();
       nodes.set(id, Object.assign(new EventTarget(), {
-        id, value: '', children: [], classList: { toggle() {} }, blur() {},
+        id, value: '', textContent: '', children: [], dataset: {}, blur() {}, focus() {},
+        scrollTop: 0, clientHeight: 400, scrollHeight: 1200,
+        scrollTo({ top }) { this.scrollTop = Math.min(top, this.scrollHeight - this.clientHeight); },
+        getBoundingClientRect: () => ({ top: 0, bottom: 400 }),
+        classList: {
+          add: name => classes.add(name), remove: name => classes.delete(name),
+          contains: name => classes.has(name),
+          toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
+        },
         setAttribute: (key, value) => attributes.set(key, String(value)),
         getAttribute: key => attributes.get(key) ?? null,
         removeAttribute: key => attributes.delete(key),
-        querySelectorAll: () => [], querySelector: () => ({ dataset: { tab: 'play' } }), closest: () => ({}),
+        querySelectorAll: selector => selector === '.drawer-panel' ? panels
+          : [...nodes.values()].filter(n => n.classList.contains('is-filtered-out')),
+        querySelector: selector => document.getElementById(selector), closest: () => ({}),
       }));
     }
     return nodes.get(id);
   });
+  const el = document.getElementById;
+  const panels = ['general', 'play', 'display', 'audio', 'advanced', 'about'].map((name, index) => {
+    const tab = el('tab-' + name);
+    tab.dataset.tab = name;
+    el('drawer-tabs').children.push(tab);
+    const p = el(name);
+    p.dataset.panel = name;
+    p.offsetTop = index * 200;
+    p.children = [el(name + '-title'), el(name + '-row')];
+    return p;
+  });
+  el('play-row').textContent = '单曲偏移';
+  el('audio-row').textContent = '全局偏移';
+  el('display-row').textContent = '跟随皮肤轨道位置';
+  const pan = el('stage-pan-block');
+  pan.textContent = '轨道平移';
+  pan.dataset.reveal = 'display-row';
+  el('display').children.push(pan);
   const ui = { store, perf: { stats } };
   drawer.init(ui);
   t.after(store.subscribe(s => drawer.onState(s)));
   return { ui, poll };
 }
 
-test('advanced stats refresh on entry, language changes and 2 Hz polls only', async t => {
+test('settings navigation follows scrolling and search restores the previous location', async t => {
+  const { ui } = await setupDrawer(t);
+  const el = document.getElementById;
+  const body = el('.drawer-body');
+  const search = el('settings-search');
+  ui.drawer.openTab('advanced');
+  assert.equal(body.scrollTop, 800);
+  assert.equal(el('tab-advanced').getAttribute('aria-current'), 'location');
+  body.scrollTop = 226;
+  body.dispatchEvent(new Event('scroll'));
+  assert.equal(el('tab-play').getAttribute('aria-current'), 'location');
+  search.value = '偏移';
+  search.dispatchEvent(new Event('input'));
+  assert.equal(body.scrollTop, 0);
+  assert.equal(el('play').hidden, false);
+  assert.equal(el('audio').hidden, false);
+  assert.equal(el('advanced').hidden, true);
+  search.value = '轨道平移';
+  search.dispatchEvent(new Event('input'));
+  assert.equal(el('display-row').classList.contains('is-filtered-out'), false);
+  assert.equal(el('display').hidden, false);
+  search.value = 'no matching setting';
+  search.dispatchEvent(new Event('input'));
+  assert.equal(el('settings-empty').hidden, false);
+  ui.drawer.escape();
+  assert.equal(store.get().drawerOpen, true);
+  assert.equal(body.scrollTop, 226);
+  assert.equal(search.value, '');
+  assert.equal(el('audio-row').classList.contains('is-filtered-out'), false);
+  ui.drawer.escape();
+  assert.equal(store.get().drawerOpen, false);
+});
+
+test('only expanded, visible diagnostics read timing data on entry, language changes and 2 Hz polls', async t => {
   let reads = 0;
   const { ui, poll } = await setupDrawer(t, () => { reads++; return perf.stats(); });
   const debug = document.getElementById('debug-stats');
+  const details = document.getElementById('performance');
   ui.drawer.toggle();
   ui.drawer.openTab('advanced');
+  poll();
+  assert.equal(reads, 0);
+  details.open = true;
+  details.dispatchEvent(new Event('toggle'));
   assert.equal(reads, 1);
   for (let i = 0; i < 50; i++) frame(10);
   assert.equal(reads, 1);
@@ -278,6 +347,9 @@ test('advanced stats refresh on entry, language changes and 2 Hz polls only', as
   poll();
   assert.equal(reads, 3);
   ui.drawer.toggle();
+  assert.equal(reads, 4);
+  details.getBoundingClientRect = () => ({ top: 420, bottom: 600 });
+  poll();
   assert.equal(reads, 4);
   ui.drawer.close();
 });

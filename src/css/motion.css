@@ -153,21 +153,6 @@
   animation: recent-rows-close var(--dur-out) var(--ease-out) forwards;
 }
 
-/* --- settings panel pages: the new page fades up ---------------------------- */
-
-.drawer-panel {
-  transition:
-    opacity var(--dur-in) var(--ease-out),
-    translate var(--dur-in) var(--ease-out);
-}
-
-@starting-style {
-  .drawer-panel {
-    opacity: 0;
-    translate: 0 10px;
-  }
-}
-
 /* --- export dialog: scrim fades, the card pops up ----------------------------- */
 
 .export-overlay {
@@ -310,6 +295,7 @@
 
 .drawer-tab {
   transition:
+    background var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out),
     scale var(--dur-in) var(--ease-out);
 }

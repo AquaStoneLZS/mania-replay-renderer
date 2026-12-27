@@ -15,7 +15,7 @@
 mania-replay-renderer/
 ├── src/                      前端（vanilla JS/CSS）：画布、悬浮窗、设置面板
 │   ├── js/core/              宿主代码：状态、渲染循环、快捷键、时间轴、音效
-│   ├── js/features/          功能模块：拖放、时间轴、皮肤页、导出、最近回放……
+│   ├── js/features/          功能模块：拖放、时间轴、设置面板、皮肤栈、导出、最近回放……
 │   ├── css/                  tokens → 布局 → 部件 → 最近回放 → 动效
 │   └── index.html
 ├── src-tauri/                Rust 后端

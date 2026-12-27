@@ -223,8 +223,20 @@
   cursor: pointer;
 }
 
+.offset-block .rate-head {
+  align-items: center;
+  gap: 10px;
+}
+
+.offset-block .rate-value {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
 .offset-block .qs-btn {
-  margin-top: 6px;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
 }
 
 .offset-block .qs-btn[aria-pressed="true"] {
@@ -573,11 +585,11 @@ input[type="range"].dock-slider:disabled {
 
 /* --- settings drawer internals (docs/dev/frontend.md §7) ----------------------------- */
 
-/* Chart info card (谱面 tab): label column + value column. */
+/* Beatmap metadata shares the same alignment as the controls. */
 .info-card {
   margin: 0;
   display: grid;
-  grid-template-columns: 64px 1fr;
+  grid-template-columns: auto 1fr;
   gap: 10px 12px;
   align-content: start;
   font-size: 13px;
@@ -588,6 +600,7 @@ input[type="range"].dock-slider:disabled {
 }
 
 .info-card dd {
+  text-align: right;
   margin: 0;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -758,17 +771,90 @@ input[type="range"].dock-slider:disabled {
   overflow-wrap: anywhere;
 }
 
-/* General settings block (高级 tab lower half): pipeline / folder / language. */
-.settings-block {
-  display: flex;
-  flex-direction: column;
+/* Settings use a common right edge; the range controls keep their full width. */
+.setting-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 55%);
+  align-items: center;
+  gap: 10px;
+}
+
+.setting-row > .qs-btn {
+  justify-self: end;
+  min-width: 112px;
+  height: auto;
+  min-height: 32px;
+  padding: 5px 12px;
+}
+
+.setting-row .qs-select,
+.setting-row .skin-search {
+  width: 100%;
+  height: 34px;
+  text-overflow: ellipsis;
+}
+
+.drawer-panel .auto-switch-row {
+  min-height: 28px;
+  font-size: inherit;
+}
+
+.drawer-panel .rate-head {
+  font-size: inherit;
   gap: 8px;
 }
 
-.settings-block > * {
-  width: 100%;
-  box-sizing: border-box; /* padding + border must not push past the panel */
+.drawer-panel .rate-head label {
+  color: var(--osu-text);
+}
+
+.drawer-panel :is(.rate-block, .settings-block) {
   min-width: 0;
+}
+
+.settings-block,
+.avatar-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.settings-block {
+  flex-direction: column;
+}
+
+.avatar-row {
+  grid-template-columns: 1fr auto;
+}
+
+.avatar-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.avatar-actions .qs-btn {
+  height: 32px;
+  padding: 0 9px;
+}
+
+#scene-font-import {
+  align-self: flex-end;
+}
+
+#performance summary {
+  cursor: pointer;
+  padding: 6px 0;
+}
+
+#performance summary::marker {
+  color: var(--osu-accent);
+}
+
+#skip-hint:empty {
+  display: none;
+}
+
+#skip-hint {
+  margin-top: -3px;
 }
 
 .profile-title {
@@ -777,8 +863,6 @@ input[type="range"].dock-slider:disabled {
 }
 
 .update-settings {
-  border-top: 1px solid var(--osu-border);
-  padding-top: 14px;
   font-size: 13px;
 }
 
@@ -865,8 +949,7 @@ input[type="range"].dock-slider:disabled {
 }
 
 .skin-list--drawer {
-  flex: 1;
-  min-height: 0;
+  max-height: clamp(126px, 25vh, 254px);
 }
 
 .skin-item {
@@ -937,7 +1020,7 @@ input[type="range"].dock-slider:disabled {
 /* Skin stack: enabled skins (top wins), the built-in default fixed last. */
 .skin-stack {
   flex-shrink: 0;
-  max-height: 40%;
+  max-height: clamp(94px, 18vh, 190px);
 }
 
 .skin-stack .skin-item {
@@ -977,8 +1060,11 @@ input[type="range"].dock-slider:disabled {
   box-shadow: inset 2px 0 0 var(--osu-accent), inset 0 -2px 0 var(--osu-accent);
 }
 
-/* Apply bar: shown while the skins page holds an unapplied draft. */
+/* A pending draft stays actionable outside the scroll and search area. */
 .skin-apply-bar {
+  padding: 10px 22px;
+  border-top: 1px solid var(--osu-border);
+  background: var(--osu-bg);
   display: flex;
   align-items: center;
   gap: 8px;

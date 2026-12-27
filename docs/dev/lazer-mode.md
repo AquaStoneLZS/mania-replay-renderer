@@ -1,6 +1,6 @@
 # lazer 渲染模式
 
-> 给开发者和 AI 编码助手看：lazer 渲染模式（设置「高级 → 渲染模式」可切换）的设计约定——资源从哪来、皮肤怎么解析、场景与时间轴、音频规则。行为出处只有两种：**lazer 源码**（注明文件路径，基准 tag `2026.1117.0-lazer`）和 **lazer 实机录像对照**（基准版本下录制）。界面侧见 [frontend.md](frontend.md)，stable 模式的画面见 [rendering.md](rendering.md)。
+> 给开发者和 AI 编码助手看：lazer 渲染模式（可在「设置 → 画面与渲染 → 渲染模式」切换）的设计约定——资源从哪来、皮肤怎么解析、场景与时间轴、音频规则。行为出处只有两种：**lazer 源码**（注明文件路径，基准 tag `2026.1117.0-lazer`）和 **lazer 实机录像对照**（基准版本下录制）。界面侧见 [frontend.md](frontend.md)，stable 模式的画面见 [rendering.md](rendering.md)。
 
 ## 1. 总则
 
@@ -77,7 +77,7 @@
 - **倍率**：lazer 回放读成绩 JSON 里 DT / HT / NC / DC 的 `speed_change` 与 `adjust_pitch`。开「调整音高」= 变速同时变调（重采样），关 = 保调变速。
 - **混音增益**按 lazer 混音器：音乐恒为 1，打击音增益 = 音效音量 × 打击音音量 ÷ 音乐音量（`lazer_play/settings.rs`）；界面与其它效果音同理。
 - 打击音不随倍率变调（只有 storyboard 音效吃频率调整）；NC 节拍音（kick / clap / hat / finish）照 lazer。
-- **偏移**：跟随 lazer 的 AudioOffset 与平台偏移，再加谱面单独偏移；播放页改过的以前端设置为准。
+- **偏移**默认跟随 lazer 的 AudioOffset 与平台偏移，再加谱面单独偏移。手动调整时，全局偏移取自「设置 → 音频」，单曲偏移取自「设置 → 谱面与播放」。
 - **界面音效**读本机 lazer（[frontend.md](frontend.md) §16）。结算页音效由会话生成时刻表（`lazer_play/select/sounds.rs`），预览与导出共用同一份。
 
 变速与重采样的实现在 [audio.md](audio.md)。
