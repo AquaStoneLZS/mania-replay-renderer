@@ -37,6 +37,7 @@ let fullPowerSwitch = null;
 let textureSel = null;
 let qualitySel = null;
 let resetAdvancedBtn = null;
+let submitting = false;
 let dialogOpen = false; // the settings dialog (modal)
 // The cards, oldest first. phase: 'waiting' | 'running' | 'done' | 'failed';
 // text(): the detail line in the current language; renderStart = {at, done}:
@@ -82,7 +83,7 @@ const BITRATES = {
 };
 
 function exportable(s) {
-  return s.open && !!(s.sessionKind === 'auto' ? s.chartPath : s.osrPath);
+  return s.open && !s.audioMissing && !!(s.sessionKind === 'auto' ? s.chartPath : s.osrPath);
 }
 
 function fmtDuration(seconds) {
@@ -172,7 +173,11 @@ async function defaultSavePath(s) {
 }
 
 function syncButton() {
-  exportBtn.disabled = !exportable(ctx.store.get());
+  const s = ctx.store.get();
+  exportBtn.disabled = !exportable(s);
+  const label = t(s.audioMissing ? 'match.audioMissing' : 'export.button');
+  exportBtn.title = label;
+  exportBtn.setAttribute('aria-label', label);
 }
 
 function addCard(path) {
@@ -253,6 +258,7 @@ function reveal(job) {
 }
 
 function closeDialog() {
+  if (submitting) return;
   // Esc closes the native dialog before this runs: go by our own flag.
   if (dialogOpen) playSound('UI/dialog-pop-out');
   dialogOpen = false;
@@ -404,7 +410,7 @@ function onEvent(job, msg) {
 async function openSettings() {
   const s = ctx.store.get();
   if (s.exporting || !exportable(s)) return;
-  const { osrPath, chartPath } = s;
+  const { osrPath, chartPath, replayChartPath, tempId } = s;
   // Closing the drawer on mousedown can start a skin rebuild before click.
   // Check the session gate only after that rebuild and any queued edits.
   ctx.skins?.applyDraft?.();
@@ -426,7 +432,8 @@ async function openSettings() {
   await ctx.skins?.settled?.();
   const now = ctx.store.get();
   if (now.exporting || !exportable(now)) return;
-  if (now.osrPath !== osrPath || now.chartPath !== chartPath || sessionRebuildActive()) return;
+  if (now.osrPath !== osrPath || now.chartPath !== chartPath
+    || now.replayChartPath !== replayChartPath || now.tempId !== tempId || sessionRebuildActive()) return;
   ctx.transport.stop();
   ctx.store.set({ exporting: true });
   let config = {};
@@ -444,7 +451,7 @@ async function openSettings() {
 }
 
 async function startExport() {
-  if (!dialogOpen) return;
+  if (!dialogOpen || startBtn.disabled) return;
   const settings = readSettings();
   if (!settings) {
     settingsErrorEl.textContent = t('export.badBitrate');
@@ -474,7 +481,8 @@ async function startExport() {
   if (!path || !dialogOpen) return; // dialog dismissed: stay on the settings
   if (!/\.mp4$/i.test(path)) path += '.mp4';
   const job = addCard(path);
-  closeDialog(); // the window is free from here on; the card shows progress
+  // Only unfreeze the session after the queue has retained the pack.
+  submitting = startBtn.disabled = dialogCancelBtn.disabled = true;
   try {
     unwrap(await invoke('export_start', {
       jobId: job.id,
@@ -484,6 +492,9 @@ async function startExport() {
   } catch (e) {
     onEvent(job, { kind: 'error', message: e?.message ?? String(e), cancelled: false });
     return;
+  } finally {
+    submitting = startBtn.disabled = dialogCancelBtn.disabled = false;
+    closeDialog();
   }
   const dir = path.replace(/[\\/][^\\/]*$/, '');
   if (dir && dir !== path) {
@@ -504,8 +515,6 @@ function onXClick(job) {
 
 function refreshLabels() {
   syncButton();
-  exportBtn.title = t('export.button');
-  exportBtn.setAttribute('aria-label', t('export.button'));
   cardsEl.setAttribute('aria-label', t('export.title'));
   jobs.forEach(setLabels);
 }
@@ -553,6 +562,9 @@ export default {
     dialogCancelBtn.addEventListener('click', closeDialog);
     // Esc closes the modal natively. Ignore a delayed close event from
     // the previous export if the user has already opened a new dialog.
+    overlay.addEventListener('cancel', event => {
+      if (submitting) event.preventDefault();
+    });
     overlay.addEventListener('close', () => {
       if (dialogOpen && !overlay.open) closeDialog();
     });
@@ -560,7 +572,7 @@ export default {
     ctx.exporter = { isRunning: () => jobs.some((job) => job.phase === 'waiting' || job.phase === 'running') };
   },
   onState(s) {
-    const key = `${s.open}|${s.sessionKind}|${!!s.osrPath}|${!!s.chartPath}|${s.locale}|${s.textureMode}`;
+    const key = `${s.open}|${s.sessionKind}|${!!s.osrPath}|${!!s.chartPath}|${s.audioMissing}|${s.locale}|${s.textureMode}`;
     if (key === lastKey) return;
     lastKey = key;
     refreshLabels();

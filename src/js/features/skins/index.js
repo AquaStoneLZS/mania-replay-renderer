@@ -516,7 +516,9 @@ async function changeSkin(reason) {
   try {
     startLoading('load.skin');
     stepLoading(0.1, 'load.stage.read');
-    const source = s.chartPath ? { chartPath: s.chartPath, rate: s.rate } : { osrPath: s.osrPath };
+    const source = s.chartPath
+      ? { chartPath: s.chartPath, rate: s.rate, tempId: s.tempId }
+      : { osrPath: s.osrPath, replayChartPath: s.replayChartPath, tempId: s.tempId };
     const { data, loadedSkin } = await loadPreviewData(ctx, source, skinStack);
     stepLoading(0.6, 'load.stage.session');
     const next = source.chartPath

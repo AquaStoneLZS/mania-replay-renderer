@@ -63,7 +63,7 @@ GPU 在场景变化后的首次绘制时，对照上次实际上传的内容和�
 
 ## 4. 一次播放的路径
 
-1. **打开**：拖入 `.osr` 或从最近回放列表选一条。后端解析回放（`osr`），按谱面 MD5 先查 stable 的 `osu!.db`（`osu_db`），再查渲染器自有库、本机 lazer 和外部只读目录。
+1. **打开**：`prepare_replay` 解析回放并校验按键帧。只给回放时按 stable、自有库、lazer、外部只读目录查找，索引命中后复核原始字节的 MD5，过期或不可用时继续查。显式提供素材时只在这些素材中查找，依次尝试单张谱面、文件夹中的谱面、曲包。原始字节包含 BOM 和换行符。
 2. **装配**：会话（`session`）把谱面、皮肤栈、倍率和按键流装成一次播放，两个宿主共用这份状态。
 3. **判定**：按键流过判定器（`judge`），得到逐物件的判定事件；HUD 上的分数、连击、血量由 `hub` 从事件流算出。
 4. **绘制**：预览走 WASM 模块，导出走原生离屏渲染，画出来的是同一帧。
@@ -74,6 +74,10 @@ GPU 在场景变化后的首次绘制时，对照上次实际上传的内容和�
 [谱面库位置](../../src-tauri/src/commands/storage.rs)由配置中的 `library_path` 和 `library_external` 决定。写入曲包和更改库位置共用一把锁。迁移只复制索引中的曲包目录，校验谱面 MD5 和每个文件的 SHA-256 后保存配置。保存配置失败会回滚本次创建的文件。成功后只清理已登记、且两端内容仍与校验时相同的原文件。旧库没有资源清单时保留未登记文件并提醒。外部目录只读，移除来源只改配置。
 
 [统一索引](../../src-tauri/src/commands/library/)在首次浏览时构建。stable 读取 `osu!.db`，lazer 只读 `client.realm` 和哈希资源，自有库读取 `index.json`，外部目录按修改时间和大小复用元数据。各来源内部按曲包分组，相同 MD5 合并难度和来源，共有难度连接不同来源的曲包。同名曲包可以独立存在。搜索、过滤、排序和分页都在后端完成。展开难度时检查文件是否存在，播放和导出沿用同一谱面路径。
+
+[临时曲包](../../src-tauri/src/commands/temporary.rs)在应用数据目录的 `cache/beatmaps` 下各有独立工作目录和文件锁。外包和内嵌一层的曲包共用解包额度。匹配后只保留命中的曲包，返回路径和 `tempId`。预览重建和导出共用 `play_input`，从选定文件所在目录或 lazer 文件存储取配套资源与同包难度。保存时按完整文件清单和内容去重，冲突则另建目录，索引写入失败回滚本次复制。保存不会重定向正在使用的路径。
+
+预览、场景加载、保存和导出各自持有曲包引用。最后一个引用释放时清理工作目录。异常退出的残留由下次启动后台回收，只处理目录名和归属标记均符合约定且能独占加锁的目录。
 
 ## 5. 模块地图
 
@@ -117,7 +121,7 @@ GPU 在场景变化后的首次绘制时，对照上次实际上传的内容和�
 |---|---|
 | 环境 | `osu_detect_path` `osu_resolve_path` `lazer_installed` `osu_global_offset` `game_aspect_ratio` |
 | 库与资源 | `skins_list` `skin_ini_read` `skin_sound_read` `library_info` `library_change` `songs_list` `song_thumb` `song_diffs` `scores_list` `fonts_list` `fonts_import` `lazer_skins_list` `lazer_skin_import_folder` `lazer_sample_read` `lazer_ui_samples` `import_package` |
-| 预览会话 | `preview_load_bytes` `preview_load_chart` `scene_fonts` `lazer_play_scene` |
+| 预览会话 | `prepare_replay` `release_beatmap` `save_beatmap` `preview_load_bytes` `preview_load_chart` `scene_fonts` `lazer_play_scene` |
 | 导出 | `export_start` `export_cancel`（进度经 Tauri channel 流式推送） |
 | 最近回放 | `recent_replays_list` `recent_replays_poll` `recent_replay_thumb` |
 | 配置 | `config_load` `config_save` |

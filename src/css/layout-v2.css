@@ -245,6 +245,42 @@ body {
   font-weight: 600;
 }
 
+.info-pack:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--osu-border);
+  color: var(--osu-text-muted);
+  font-size: 13px;
+}
+
+#info-save:disabled::before,
+#info-saved::before {
+  content: "";
+  display: inline-block;
+  margin-right: 7px;
+  vertical-align: middle;
+}
+
+#info-save:disabled::before {
+  width: 10px;
+  height: 10px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+
+#info-saved::before {
+  width: 10px;
+  height: 5px;
+  border: solid var(--osu-success);
+  border-width: 0 0 2px 2px;
+  transform: translateY(-2px) rotate(-45deg);
+}
+
 .info-wedge .mod-tags {
   margin: 10px 0 0 34px;
 }

@@ -6,12 +6,36 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{json, Value};
 use tauri::AppHandle;
 
-use super::{library, run_blocking, settings::font_choice, skins::{lazer_skin_store, skin_stack}};
+use super::{library, run_blocking, settings::font_choice, skins::{lazer_skin_store, skin_stack}, temporary};
 use crate::{
-    beatmap_resources::{self, BeatmapResources, SetFiles},
+    beatmap_resources::{self, BeatmapResources},
     content_cache, fonts, intro, judge, lazer, lazer_play, osr, osu,
     osu_db, play_input, shell, skin, songselect_data, wrap_err, wrap_ok,
 };
+
+mod matching;
+
+/// Resolve once, before texture preferences can trigger a preview retry.
+#[tauri::command]
+pub(crate) async fn prepare_replay(app: AppHandle, osr_path: String, paths: Vec<String>) -> Value {
+    run_blocking(move || {
+        let md5 = match matching::read_replay(&osr_path) {
+            Ok((_, replay)) => replay.beatmap_md5,
+            Err(e) => return wrap_err(&e),
+        };
+        let result = if paths.is_empty() {
+            matching::in_libraries(&app, &md5).map(|path| (path, None))
+        } else {
+            matching::in_supplied(paths.into_iter().map(PathBuf::from).collect(), &md5, |path| {
+                temporary::prepare_pack(&app, path, &md5)
+            })
+        };
+        match result {
+            Ok((path, id)) => wrap_ok(json!({ "chartPath": path.to_string_lossy(), "tempId": id })),
+            Err(error) => error,
+        }
+    }).await
+}
 
 /// One-shot byte handover for the WASM preview: the webview calls this ONCE
 /// per open, receiving the replay/chart/skin files; every subsequent frame
@@ -24,6 +48,8 @@ use crate::{
 pub(crate) async fn preview_load_bytes(
     app: AppHandle,
     osr_path: String,
+    replay_chart_path: Option<String>,
+    temp_id: Option<String>,
     skin_names: Vec<String>,
     texture_mode: Option<skin::TextureMode>,
     stable_skin_source: Option<skin::StableSkinSource>,
@@ -31,7 +57,8 @@ pub(crate) async fn preview_load_bytes(
 ) -> Value {
     let held = held_keys(cached);
     run_blocking(move || preview_load_bytes_blocking(
-        app, osr_path, skin_names, texture_mode.unwrap_or_default(), stable_skin_source.unwrap_or_default(), &held,
+        app, osr_path, replay_chart_path, temp_id, skin_names, texture_mode.unwrap_or_default(),
+        stable_skin_source.unwrap_or_default(), &held,
     )).await
 }
 
@@ -43,6 +70,8 @@ fn held_keys(cached: Option<Vec<String>>) -> HashSet<String> {
 fn preview_load_bytes_blocking(
     app: AppHandle,
     osr_path: String,
+    replay_chart_path: Option<String>,
+    temp_id: Option<String>,
     skin_names: Vec<String>,
     texture_mode: skin::TextureMode,
     stable_skin_source: skin::StableSkinSource,
@@ -54,50 +83,61 @@ fn preview_load_bytes_blocking(
     // library.
     let osu_path = config.osu_path.clone().or_else(shell::osu_path::auto_detect);
 
-    let Ok(osr_bytes) = std::fs::read(&osr_path) else {
-        return wrap_err("cannot read .osr file");
-    };
-    let replay = match osr::Replay::parse(&osr_bytes) {
-        Ok(r) => r,
-        Err(e) => return wrap_err(&format!("replay parse failed: {e}")),
-    };
-    let osu_root = osu_path.as_deref().map(Path::new);
-    let entries = match osu_root.map(|root| library::replay_charts(&app, root)).transpose() {
-        Ok(entries) => entries.unwrap_or_default(),
+    let (osr_bytes, replay) = match matching::read_replay(&osr_path) {
+        Ok(data) => data,
         Err(e) => return wrap_err(&e),
     };
-    let entry = osu_db::find(&entries, &replay.beatmap_md5);
-    let (chart_path, files) = match replay_chart(&app, entry, osu_root, &replay.beatmap_md5) {
-        Ok(found) => found,
+    let chart_md5 = &replay.beatmap_md5;
+    let chart_path = match replay_chart_path {
+        Some(path) => PathBuf::from(path),
+        None => match matching::in_libraries(&app, chart_md5) {
+            Ok(path) => path,
+            Err(error) => return error,
+        },
+    };
+    let _pack = match temporary::hold(&app, temp_id.as_deref(), &chart_path) {
+        Ok(pack) => pack,
         Err(e) => return wrap_err(&e),
     };
     let chart_text = match std::fs::read_to_string(&chart_path) {
         Ok(t) => t,
         Err(e) => return wrap_err(&format!("cannot read chart: {e}")),
     };
+    // Check the exact bytes handed over, including the BOM and line endings.
+    if shell::import::md5_hex(chart_text.as_bytes()) != *chart_md5 {
+        return wrap_err("beatmap contents do not match the replay");
+    }
+    let files = match play_input::chart_files(&chart_path, chart_md5) {
+        Ok(files) => files,
+        Err(e) => return wrap_err(&e),
+    };
     let chart_text = chart_text.strip_prefix('\u{feff}').unwrap_or(&chart_text);
     let chart = match osu::Beatmap::parse(chart_text) {
         Ok(c) => c,
         Err(e) => return wrap_err(&format!("chart parse failed: {e}")),
     };
+    if chart.mode != 3 {
+        return wrap_err("the beatmap is not an osu!mania chart");
+    }
     if let Err(e) = replay.column_order(chart.circle_size.round() as usize) {
         return wrap_err(&e);
     }
     let resources = beatmap_resources::collect(chart_text, &files);
 
-    // Prefer the database key for scores even if the file on disk has changed.
-    let chart_md5 = entry.map(|e| e.md5.clone()).unwrap_or_else(|| chart_checksum(&chart_path));
-    let (ss_entries, ss_folder) = play_input::replay_set(&entries, &chart_md5, &files);
+    let osu_root = osu_path.as_deref().map(Path::new);
+    let entries = osu_root.and_then(|root| library::charts(&app, root).ok()).unwrap_or_default();
+    let entry = osu_db::find(&entries, chart_md5);
+    let (ss_entries, ss_folder) = play_input::chart_set(&entries, chart_md5, &chart_path, &files, osu_root);
     let songselect = songselect_data::build(
         &ss_entries,
         ss_folder.as_deref(),
-        &chart_md5,
+        chart_md5,
         &chart,
         &files,
         osu_root.unwrap_or(Path::new(".")),
         &replay.player_name,
         &config.profile(),
-        &osu_root.map(|root| library::local_scores(&app, root, &chart_md5)).unwrap_or_default(),
+        &osu_root.map(|root| library::local_scores(&app, root, chart_md5)).unwrap_or_default(),
         Some(&replay),
         replay.rate(),
     );
@@ -120,42 +160,6 @@ fn preview_load_bytes_blocking(
     wrap_ok(data)
 }
 
-/// Check indexed libraries before walking user-supplied WIP folders.
-fn replay_chart(
-    app: &AppHandle,
-    entry: Option<&osu_db::BeatmapEntry>,
-    root: Option<&Path>,
-    md5: &str,
-) -> Result<(PathBuf, SetFiles), String> {
-    let folder = |path: PathBuf| {
-        let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
-        (path, SetFiles::Folder(dir))
-    };
-    if let (Some(entry), Some(root)) = (entry, root) {
-        if entry.mode != 3 {
-            return Err("the beatmap is not an osu!mania chart".into());
-        }
-        let songs = root.join("Songs");
-        let set = if entry.folder_name.is_empty() { songs } else { songs.join(&entry.folder_name) };
-        let path = set.join(&entry.filename);
-        if path.is_file() {
-            return Ok(folder(path));
-        }
-    }
-    if let Some(path) = super::imported_chart(app, md5) {
-        return Ok(folder(path));
-    }
-    const NOT_FOUND: &str =
-        "beatmap MD5 not found (is the map in your Songs or lazer library, or imported as .osz?)";
-    match lazer::library::lookup(md5) {
-        Ok(Some(found)) => Ok((found.chart, found.files)),
-        missing => library::find_external(app, md5).map(folder).ok_or_else(|| match missing {
-            Err(e) => format!("{NOT_FOUND}; lazer library: {e}"),
-            _ => NOT_FOUND.into(),
-        }),
-    }
-}
-
 /// Chart-only handover for the AUTO preview: same payload shape as
 /// [`preview_load_bytes`] minus the `.osr` — the webview replaces the
 /// replay with the synthetic autoplay stream; `rate` comes from the UI
@@ -164,6 +168,7 @@ fn replay_chart(
 pub(crate) async fn preview_load_chart(
     app: AppHandle,
     chart_path: String,
+    temp_id: Option<String>,
     skin_names: Vec<String>,
     rate: f32,
     texture_mode: Option<skin::TextureMode>,
@@ -172,13 +177,15 @@ pub(crate) async fn preview_load_chart(
 ) -> Value {
     let held = held_keys(cached);
     run_blocking(move || preview_load_chart_blocking(
-        app, chart_path, skin_names, rate, texture_mode.unwrap_or_default(), stable_skin_source.unwrap_or_default(), &held,
+        app, chart_path, temp_id, skin_names, rate, texture_mode.unwrap_or_default(),
+        stable_skin_source.unwrap_or_default(), &held,
     )).await
 }
 
 fn preview_load_chart_blocking(
     app: AppHandle,
     chart_path: String,
+    temp_id: Option<String>,
     skin_names: Vec<String>,
     rate: f32,
     texture_mode: skin::TextureMode,
@@ -189,10 +196,16 @@ fn preview_load_chart_blocking(
     // Optional, as for a replay: lazer-only users have no stable library.
     let osu_path = config.osu_path.clone().or_else(shell::osu_path::auto_detect);
 
-    let chart_text = match std::fs::read_to_string(&chart_path) {
+    let chart_path = Path::new(&chart_path);
+    let _pack = match temporary::hold(&app, temp_id.as_deref(), chart_path) {
+        Ok(pack) => pack,
+        Err(e) => return wrap_err(&e),
+    };
+    let chart_text = match std::fs::read_to_string(chart_path) {
         Ok(t) => t,
         Err(_) => return wrap_err("cannot read chart file"),
     };
+    let chart_md5 = shell::import::md5_hex(chart_text.as_bytes());
     let chart_text = chart_text.strip_prefix('\u{feff}').unwrap_or(&chart_text);
     let chart = match osu::Beatmap::parse(chart_text) {
         Ok(c) => c,
@@ -204,8 +217,6 @@ fn preview_load_chart_blocking(
     if let Err(e) = judge::check_keys(chart.circle_size.round() as usize) {
         return wrap_err(&e);
     }
-    let chart_path = Path::new(&chart_path);
-    let chart_md5 = chart_checksum(chart_path);
     let files = match play_input::chart_files(chart_path, &chart_md5) {
         Ok(files) => files,
         Err(e) => return wrap_err(&e),
@@ -213,7 +224,7 @@ fn preview_load_chart_blocking(
     let resources = beatmap_resources::collect(chart_text, &files);
     let osu_root = osu_path.as_deref().map(Path::new);
     let db = osu_root.and_then(|root| library::charts(&app, root).ok()).unwrap_or_default();
-    let (entries, folder) = play_input::auto_set(&db, &chart_md5, chart_path, &files);
+    let (entries, folder) = play_input::chart_set(&db, &chart_md5, chart_path, &files, osu_root);
     let songselect = songselect_data::build(
         &entries,
         folder.as_deref(),
@@ -236,11 +247,6 @@ fn preview_load_chart_blocking(
         Err(e) => return wrap_err(&e),
     };
     wrap_ok(assets.into_payload(chart_text, &resources, songselect, play_input::auto_date_text()))
-}
-
-fn chart_checksum(path: &Path) -> String {
-    use md5::{Digest, Md5};
-    Md5::digest(std::fs::read(path).unwrap_or_default()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 struct PreviewAssets {
@@ -266,6 +272,7 @@ impl PreviewAssets {
             "chart": chart_text,
             "stable_defaults": self.stable_defaults,
             "audio_path": audio_path,
+            "audio_missing": !resources.audio_path.as_deref().is_some_and(Path::is_file),
             "preview_time_ms": resources.preview_time_ms,
             "date_text": date_text,
             "deferred_names": self.deferred_names,
@@ -392,6 +399,7 @@ fn load_skin_payload(
 pub(crate) async fn lazer_play_scene(
     app: AppHandle,
     chart_path: String,
+    temp_id: Option<String>,
     stack: Option<Vec<String>>,
     osr_path: Option<String>,
     auto_rate: f64,
@@ -400,6 +408,10 @@ pub(crate) async fn lazer_play_scene(
 ) -> Value {
     let held = held_keys(cached);
     run_blocking(move || {
+        let _pack = match temporary::hold(&app, temp_id.as_deref(), Path::new(&chart_path)) {
+            Ok(pack) => pack,
+            Err(e) => return wrap_err(&e),
+        };
         let store = lazer_skin_store(&app).ok();
         let profile = shell::config_store::load(&app).profile();
         match lazer::play::scene_spec_with_profile(
@@ -462,12 +474,14 @@ pub(crate) async fn scene_fonts(app: AppHandle, cached: Option<Vec<String>>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::beatmap_resources::SetFiles;
 
     #[test]
     fn preview_handover_preserves_shared_fields_and_deferred_images() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let resources = beatmap_resources::collect(
-            "[General]\nAudioFilename: song.mp3\nPreviewTime: 1200\n",
-            &SetFiles::Folder(PathBuf::new()),
+            "[General]\nAudioFilename: missing-audio.mp3\nPreviewTime: 1200\n",
+            &SetFiles::Folder(root.clone()),
         );
         let assets = PreviewAssets {
             stable_defaults: true,
@@ -483,7 +497,8 @@ mod tests {
         assert_eq!(data, json!({
             "chart": "text",
             "stable_defaults": true,
-            "audio_path": "song.mp3",
+            "audio_path": root.join("missing-audio.mp3"),
+            "audio_missing": true,
             "preview_time_ms": 1200,
             "date_text": "date",
             "images": { "skin0/skin.ini": "ini", "cover": "AAEC" },

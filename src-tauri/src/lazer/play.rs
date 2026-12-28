@@ -227,11 +227,7 @@ pub fn scene_spec_with_profile(
     };
     let settings = settings();
     let resources = resources();
-    let files = super::library::lookup(&md5)
-        .ok()
-        .flatten()
-        .map(|found| found.files)
-        .unwrap_or_else(|| SetFiles::Folder(chart_path.parent().unwrap_or(Path::new(".")).to_path_buf()));
+    let files = crate::play_input::chart_files(chart_path, &md5)?;
     let chart_text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let background_file = crate::lazer_play::beatmap::ChartInfo::parse(chart_text).background;
     let storyboard = storyboard_times(&files, chart_text, &chart, &background_file);

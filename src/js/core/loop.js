@@ -95,7 +95,7 @@ async function loadLazerScene() {
     // The replay player's overlays (message, mods) need the replay.
     const osrPath = s.sessionKind === 'replay' ? s.osrPath : null;
     const spec = unwrap(await invoke('lazer_play_scene', {
-      chartPath, stack: s.lazerSkinStack, osrPath, autoRate: s.rate, cached: cachedContentKeys(),
+      chartPath, tempId: s.tempId, stack: s.lazerSkinStack, osrPath, autoRate: s.rate, cached: cachedContentKeys(),
       textureMode: s.textureMode,
     }));
     if (generation !== lazerSceneGeneration || preview !== session || s.renderMode !== 'lazer') return;

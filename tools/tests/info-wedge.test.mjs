@@ -23,7 +23,8 @@ test('beatmap details follow the open chart and fold when changing sessions or o
   await import('../../src/js/i18n.js');
   const { default: info } = await import('../../src/js/features/info/index.js');
   t.mock.method(globalThis, 'setInterval', () => {});
-  chrome.init({ store });
+  let saves = 0;
+  chrome.init({ store, import: { saveBeatmap() { saves++; } } });
   info.init({ store });
   function update(patch) {
     store.set(patch);
@@ -44,6 +45,17 @@ test('beatmap details follow the open chart and fold when changing sessions or o
   toggle.dispatchEvent(new Event('click'));
   expanded(true);
   assert.deepEqual(counts(), ['81', '19', '100']);
+  assert.equal(nodes['info-pack'].hidden, true);
+  update({ tempId: 'pack' });
+  expanded(false);
+  toggle.dispatchEvent(new Event('click'));
+  assert.equal(nodes['info-pack'].hidden, false);
+  assert.equal(nodes['info-save'].hidden, false);
+  nodes['info-save'].dispatchEvent(new Event('click'));
+  assert.equal(saves, 1);
+  update({ tempSaved: true });
+  assert.equal(nodes['info-save'].hidden, true);
+  assert.equal(nodes['info-saved'].hidden, false);
   update({ nowMs: 300 });
   expanded(true);
   update({ sessionKind: 'auto', taps: 0, holds: 7 });

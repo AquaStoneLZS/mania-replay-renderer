@@ -85,7 +85,8 @@ impl Locations {
             // A previous active library may already be a read-only source.
             self.external.retain(|p| !same(p, &path));
         }
-        if std::iter::once(&self.root).chain(&self.external).any(|p| overlaps(&path, p)) {
+        let cache = self.default.with_file_name("cache").join("beatmaps");
+        if overlaps(&path, &cache) || std::iter::once(&self.root).chain(&self.external).any(|p| overlaps(&path, p)) {
             return Err(OVERLAP.into());
         }
         if action == "add" {
@@ -165,7 +166,7 @@ fn same(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn overlaps(a: &Path, b: &Path) -> bool {
+pub(super) fn overlaps(a: &Path, b: &Path) -> bool {
     let check = |a: &Path, b: &Path| a.ancestors().any(|p| same(p, b)) || b.ancestors().any(|p| same(p, a));
     check(a, b)
         || match (a.canonicalize(), b.canonicalize()) {
@@ -176,7 +177,7 @@ fn overlaps(a: &Path, b: &Path) -> bool {
 
 // Reject redirected parents as well as the chosen directory itself. A
 // writable library must never end up inside a client's data directory.
-fn check_directory(path: &Path, allow_missing: bool, read_only: bool) -> Result<(), String> {
+pub(super) fn check_directory(path: &Path, allow_missing: bool, read_only: bool) -> Result<(), String> {
     if !path.is_absolute() || path.parent().is_none() || path.components().any(|c| c == Component::ParentDir)
     {
         return Err(PATH.into());
@@ -324,15 +325,110 @@ fn digest(path: &Path) -> io::Result<[u8; 32]> {
     Ok(hash.finalize().into())
 }
 
+/// Compare every file, including sidecars. Two equal .osu files can use
+/// different recordings or backgrounds. Old libraries may lack a manifest.
+fn identical_pack(
+    root: &Path,
+    old: &IndexEntry,
+    source: &Path,
+    files: &[PathBuf],
+) -> bool {
+    let Ok(plan) = inventory(root, std::slice::from_ref(old), true) else { return false };
+    let Ok(folder) = relative(&old.folder) else { return false };
+    let existing = plan.files.iter().filter_map(|p| p.strip_prefix(&folder).ok()).collect::<HashSet<_>>();
+    existing.len() == files.len() && files.iter().all(|rel| {
+        existing.contains(rel.as_path())
+            && digest(&source.join(rel)).is_ok_and(|hash| digest(&root.join(&folder).join(rel)).ok() == Some(hash))
+    })
+}
+
+/// Called under WRITE_LOCK. Only the files recorded during extraction may
+/// enter the permanent library. The temporary copy remains in use by jobs.
+pub(super) fn save_snapshot(
+    root: &Path,
+    source: &Path,
+    name: &str,
+    charts: &[IndexEntry],
+    files: &[PathBuf],
+) -> Result<bool, String> {
+    use crate::shell::import::{sanitize_rel, write_index};
+    let mut index = read_index(root, true)?;
+    check_directory(source, false, false)?;
+    if files.is_empty() || charts.is_empty() || overlaps(root, source) {
+        return Err(PATH.into());
+    }
+    let mut dirs = HashSet::new();
+    for file in files {
+        dirs.extend(file.ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()).map(Path::to_owned));
+    }
+    let mut plan = Inventory { dirs: dirs.into_iter().collect(), files: files.to_vec(), ..Default::default() };
+    plan.dirs.sort();
+    for rel in plan.dirs.iter().chain(files) {
+        if is_link(&fs::symlink_metadata(source.join(rel)).map_err(io_err)?) {
+            return Err(PATH.into());
+        }
+    }
+    for old in index.iter().filter(|e| e.md5.eq_ignore_ascii_case(&charts[0].md5)) {
+        let all_indexed = charts.iter().all(|chart| index.iter().any(|entry| {
+            entry.folder == old.folder && entry.md5.eq_ignore_ascii_case(&chart.md5)
+        }));
+        if all_indexed && identical_pack(root, old, source, files) {
+            return Ok(true);
+        }
+    }
+    let name = sanitize_rel(name).filter(|p| p.components().count() == 1).ok_or(PATH)?;
+    fs::create_dir_all(root).map_err(io_err)?;
+    // A missing indexed folder still belongs to its original package.
+    let reserved = index.iter()
+        .filter_map(|e| e.folder.split(['/', '\\']).next())
+        .map(str::to_lowercase)
+        .collect::<HashSet<_>>();
+    for suffix in 0..10_000 {
+        let folder = if suffix == 0 {
+            name.to_string_lossy().into_owned()
+        } else {
+            format!("{} ({suffix})", name.display())
+        };
+        if folder.eq_ignore_ascii_case(INDEX_FILE) || reserved.contains(&folder.to_lowercase()) {
+            continue;
+        }
+        let dest = root.join(&folder);
+        match fs::create_dir(&dest) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(io_err(e)),
+            Ok(()) => {}
+        }
+        let result = copy_new(&plan, source, &dest, || {
+            let mut incoming = charts.to_vec();
+            for chart in &mut incoming {
+                chart.folder = folder.clone();
+                chart.path = format!("{folder}/{}", chart.path);
+            }
+            incoming[0].files = files.iter()
+                .map(|rel| format!("{folder}/{}", rel.to_string_lossy().replace('\\', "/")))
+                .collect();
+            inventory(root, &incoming, true)?;
+            // Keep the old copies indexed for migration and recovery.
+            incoming.append(&mut index);
+            write_index(root, &incoming).map_err(io_err)
+        });
+        if result.is_err() {
+            let _ = fs::remove_dir(dest);
+        }
+        return result.map(|_| false);
+    }
+    Err(NOT_EMPTY.into())
+}
+
 /// Never overwrite the destination or recursively delete a user directory.
 /// Track exactly which paths we created so even a failed config write can
 /// be rolled back without touching pre-existing or concurrently added files.
-fn transfer(
+fn copy_new(
     plan: &Inventory,
     old: &Path,
     new: &Path,
     commit: impl FnOnce() -> Result<(), String>,
-) -> Result<bool, String> {
+) -> Result<Vec<[u8; 32]>, String> {
     let mut dirs = Vec::new();
     let mut files = Vec::new();
     let mut verified = Vec::new();
@@ -374,6 +470,16 @@ fn transfer(
         return Err(e);
     }
 
+    Ok(verified)
+}
+
+fn transfer(
+    plan: &Inventory,
+    old: &Path,
+    new: &Path,
+    commit: impl FnOnce() -> Result<(), String>,
+) -> Result<bool, String> {
+    let verified = copy_new(plan, old, new, commit)?;
     // Once committed the new library is authoritative. A changed file or
     // cleanup failure must not roll back the config or damage the new copy.
     let mut pending = false;

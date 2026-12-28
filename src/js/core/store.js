@@ -61,6 +61,9 @@ const initialState = {
   sessionKind: null, // 'replay' | 'auto' | null
   osrPath: null,
   chartPath: null,       // non-null iff the current session is an auto one
+  tempId: null,
+  tempSaved: false,
+  audioMissing: false,
   replayChartPath: null, // replay-matched chart (preview_load_bytes handover)
   // recent-list entry the current replay was opened from (features/recent),
   // { replayPath, playedAtMs, player, beatmap }; null for any other open.

@@ -56,7 +56,7 @@
           <span class="drop-hint-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
           </span>
-          <span class="drop-hint-title" data-i18n="drop.title">选择回放文件，或拖到这里</span>
+          <span class="drop-hint-title" data-i18n="drop.title">选择或拖入回放，可同时带上谱面</span>
           <span class="drop-hint-formats"><span class="drop-hint-rule"></span><span data-i18n="drop.formats">.osr / .osu / .osz / .osk / .zip</span><span class="drop-hint-rule"></span></span>
         </button>
         <!-- The start screen and session overlay share both list modes. -->
@@ -153,11 +153,11 @@
     </section>
 
     <!-- Beatmap info (docs/dev/frontend.md §4): top-left sheared
-         panel, read-only; revealed by its hot zone (features/chrome). -->
+         panel; revealed by its hot zone (features/chrome). -->
     <section id="info-wedge" class="info-wedge" aria-labelledby="info-title" inert>
       <div class="info-wedge-card">
         <div class="info-wedge-body">
-          <button id="info-toggle" class="info-wedge-toggle" type="button" aria-expanded="false" aria-controls="info-objects">
+          <button id="info-toggle" class="info-wedge-toggle" type="button" aria-expanded="false" aria-controls="info-objects info-pack">
             <span class="info-wedge-head">
               <span id="info-source" class="info-wedge-source"></span>
               <span class="info-wedge-details" data-i18n="info.details">详情</span>
@@ -175,6 +175,11 @@
             <div><dt data-i18n="info.ln">LN</dt><dd id="info-holds"></dd></div>
             <div><dt data-i18n="info.objects">总物件</dt><dd id="info-total"></dd></div>
           </dl>
+          <div id="info-pack" class="info-pack" aria-live="polite" hidden>
+            <span id="info-temporary" data-i18n="info.temporary">临时曲包</span>
+            <button type="button" id="info-save" class="link-btn" data-i18n="info.save">保存到谱面库</button>
+            <span id="info-saved" data-i18n="info.saved" hidden>已保存到谱面库</span>
+          </div>
         </div>
       </div>
       <div id="mod-tags" class="mod-tags"></div>
@@ -722,6 +727,23 @@
     <!-- Message toast (features/info): store.status shown briefly at the
          top; progress messages go to #load-card instead. -->
     <div id="status" class="status" role="status" aria-atomic="true" hidden></div>
+
+    <dialog id="match-dialog" aria-labelledby="match-title" aria-describedby="match-replay match-reason match-help">
+      <h3 id="match-title" data-i18n="match.title">为回放补充谱面</h3>
+      <p id="match-replay" dir="auto"></p>
+      <p id="match-reason" role="status"></p>
+      <div class="match-target">
+        <p id="match-help" data-i18n="match.help">拖入 .osu、.osz、.zip 或谱面文件夹。匹配后自动打开，谱面包仅临时使用。</p>
+        <div class="match-actions">
+          <button type="button" class="qs-btn qs-btn--primary" id="match-files" data-sfx="dialog-ok" autofocus data-i18n="match.files">选择文件</button>
+          <button type="button" class="qs-btn" id="match-folder" data-sfx="dialog-ok" data-i18n="match.folder">选择文件夹</button>
+        </div>
+      </div>
+      <div class="match-actions">
+        <button type="button" class="link-btn" id="match-local" data-i18n="match.local">重新查找本地谱面</button>
+        <button type="button" class="qs-btn" id="match-cancel" data-sfx="silent" data-i18n="match.cancel">取消</button>
+      </div>
+    </dialog>
 
     <dialog id="library-dialog" aria-labelledby="library-title">
       <h3 id="library-title" data-i18n="library.title">更改谱面库位置</h3>

@@ -10,6 +10,7 @@ pub(crate) mod recent;
 pub(crate) mod settings;
 pub(crate) mod skins;
 pub(crate) mod storage;
+pub(crate) mod temporary;
 
 fn imported_chart(app: &tauri::AppHandle, md5: &str) -> Option<std::path::PathBuf> {
     let (root, _) = storage::roots(app).ok()?;

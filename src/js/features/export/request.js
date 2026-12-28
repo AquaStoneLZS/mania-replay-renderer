@@ -10,6 +10,7 @@ export function exportRequest(s, skinNames, outPath, aspectRatio, settings) {
     : { kind: 'replay', osr: s.osrPath, chart: s.replayChartPath };
   return {
     source, skinNames, outPath,
+    ...(s.tempId ? { tempId: s.tempId } : {}),
     // Follow the loaded skin, even when the output resolution changes.
     textureMode: textureMode === 'follow' ? s.textureMode ?? 'hd' : textureMode,
     stableSkinSource: s.stableDefaults === false ? 'builtin' : s.activeStableSkinSource,

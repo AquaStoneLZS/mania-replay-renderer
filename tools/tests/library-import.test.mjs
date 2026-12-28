@@ -63,3 +63,35 @@ test('a failed Auto load keeps the error, and a skin import only refreshes skins
   await skin.ui.import.runFile('skin.osk');
   assert.deepEqual(skin.calls, ['skins', 'lazer']);
 });
+
+test('saving a pack stays in the preview, allows retry and ignores stale completion', async () => {
+  const { ui, calls } = setup({});
+  const session = { tempId: 'p1', tempSaved: false, replayChartPath: 'cache/map.osu', nowMs: 7500 };
+  store.set(session);
+  window.__TAURI__.core.invoke = async () => ({ success: false, error: 'library: io' });
+  await ui.import.saveBeatmap();
+  assert.equal(store.get().tempSaved, false);
+  assert.equal(ui.import.isRunning(), false);
+  let finish;
+  window.__TAURI__.core.invoke = (cmd, args) => {
+    assert.equal(cmd, 'save_beatmap');
+    assert.equal(args.tempId, 'p1');
+    return new Promise(resolve => { finish = () => resolve({ data: { charts: 2 } }); });
+  };
+  const saving = ui.import.saveBeatmap();
+  assert.equal(ui.import.isRunning(), true);
+  await ui.import.saveBeatmap();
+  store.set({ tempId: 'p2' });
+  finish();
+  await saving;
+  assert.equal(store.get().tempSaved, false);
+  store.set(session);
+  const retry = ui.import.saveBeatmap();
+  finish();
+  await retry;
+  assert.equal(store.get().tempSaved, true);
+  assert.equal(store.get().replayChartPath, session.replayChartPath);
+  assert.equal(store.get().nowMs, session.nowMs);
+  await ui.import.saveBeatmap();
+  assert.deepEqual(calls, ['counts', 'invalidate', 'counts', 'invalidate']);
+});

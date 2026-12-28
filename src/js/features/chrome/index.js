@@ -30,6 +30,9 @@ let widgets = null; // { dock, wedge, panel }: elements
 let pinBtn = null;
 let infoToggle;
 let infoObjects;
+let infoPack;
+let saveButton;
+let lastSaved = null;
 let lastMoveAt = Date.now();
 let inWindow = true;
 let cursor = { x: -1, y: -1 };
@@ -54,6 +57,7 @@ function inWedgeZone() {
 function expandObjects(expanded) {
   infoToggle.setAttribute('aria-expanded', String(expanded));
   infoObjects.hidden = !expanded;
+  infoPack.hidden = !expanded || !store.get().tempId;
 }
 
 function evaluate() {
@@ -102,6 +106,16 @@ export default {
     widgets = { dock: $('dock'), wedge: $('info-wedge'), panel: $('replay-panel') };
     infoToggle = $('info-toggle');
     infoObjects = $('info-objects');
+    infoPack = $('info-pack');
+    saveButton = $('info-save');
+    saveButton.addEventListener('click', async () => {
+      saveButton.disabled = true;
+      try {
+        await ctx.import.saveBeatmap();
+      } finally {
+        saveButton.disabled = false;
+      }
+    });
     infoToggle.addEventListener('click', (event) => {
       expandObjects(infoObjects.hidden);
       if (event.detail) infoToggle.blur(); // Pointer clicks leave Space for playback.
@@ -154,7 +168,12 @@ export default {
     // A newly opened session shows its info for a moment
     // (docs/dev/frontend.md §4) — timed from the end of the
     // load (the session gate), not from `open` flipping.
-    const sessionKey = s.open ? `${s.sessionKind}|${s.osrPath}|${s.chartPath}|${s.title}|${s.version}` : null;
+    const sessionKey = s.open ? `${s.sessionKind}|${s.osrPath}|${s.chartPath}|${s.replayChartPath}|${s.tempId}|${s.title}|${s.version}` : null;
+    if (lastSaved !== s.tempSaved) {
+      lastSaved = s.tempSaved;
+      $('info-temporary').hidden = saveButton.hidden = s.tempSaved;
+      $('info-saved').hidden = !s.tempSaved;
+    }
     if (sessionKey !== lastSessionKey) {
       lastSessionKey = sessionKey;
       expandObjects(false);

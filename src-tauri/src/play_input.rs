@@ -161,32 +161,22 @@ fn lazer_set_entries(files: &beatmap_resources::SetFiles) -> Vec<osu_db::Beatmap
     chart_entries(LAZER_SET_FOLDER, charts)
 }
 
-/// The song-select entries of a chart and the folder of its set: a lazer
-/// chart lists its own set (it is not in osu!.db), any other the library.
-pub(crate) fn replay_set<'a>(
-    library: &'a [osu_db::BeatmapEntry],
-    chart_md5: &str,
-    files: &beatmap_resources::SetFiles,
-) -> (std::borrow::Cow<'a, [osu_db::BeatmapEntry]>, Option<String>) {
-    let lazer = lazer_set_entries(files);
-    if !lazer.is_empty() {
-        return (lazer.into(), Some(LAZER_SET_FOLDER.to_string()));
-    }
-    let folder = osu_db::find(library, chart_md5).map(|e| e.folder_name.clone()).filter(|f| !f.is_empty());
-    (library.into(), folder)
-}
-
-/// [`replay_set`] for Auto play, whose chart may be in no library: its set
-/// is then the charts next to it.
-pub(crate) fn auto_set<'a>(
+/// Only use the stable listing for the indexed file. Copies with the same
+/// hash can have different siblings, backgrounds and song audio.
+pub(crate) fn chart_set<'a>(
     library: &'a [osu_db::BeatmapEntry],
     chart_md5: &str,
     chart_path: &Path,
-    files: &beatmap_resources::SetFiles,
+    files: &SetFiles,
+    osu_root: Option<&Path>,
 ) -> (std::borrow::Cow<'a, [osu_db::BeatmapEntry]>, Option<String>) {
-    let (entries, folder) = replay_set(library, chart_md5, files);
-    if folder.is_some() {
-        return (entries, folder);
+    if matches!(files, SetFiles::Stored(_)) {
+        return (lazer_set_entries(files).into(), Some(LAZER_SET_FOLDER.to_string()));
+    }
+    if let (Some(root), Some(entry)) = (osu_root, osu_db::find(library, chart_md5)) {
+        if root.join("Songs").join(&entry.folder_name).join(&entry.filename) == chart_path {
+            return (library.into(), Some(entry.folder_name.clone()));
+        }
     }
     let scanned = scan_sibling_entries(chart_path);
     let folder = scanned.first().map(|e| e.folder_name.clone());
@@ -269,7 +259,7 @@ fn chart_entries(
 }
 
 #[cfg(test)]
-mod auto_set_tests {
+mod chart_set_tests {
     use super::*;
     use crate::songselect_data;
 
@@ -296,7 +286,16 @@ mod auto_set_tests {
             Md5::digest(text("Hard")).iter().map(|b| format!("{b:02x}")).collect::<String>()
         };
         let files = chart_files(&chart_path, &md5).unwrap();
-        let (entries, folder) = auto_set(&[], &md5, &chart_path, &files);
+        let mut library = scan_sibling_entries(&chart_path);
+        for entry in &mut library {
+            entry.folder_name = "stable copy".into();
+            entry.filename = Path::new(&entry.filename).file_name().unwrap().to_string_lossy().into();
+        }
+        let stable = dir.join("Songs/stable copy/Hard.osu");
+        let (indexed, _) = chart_set(&library, &md5, &stable, &files, Some(&dir));
+        assert!(matches!(indexed, std::borrow::Cow::Borrowed(_)));
+        let (entries, folder) = chart_set(&library, &md5, &chart_path, &files, Some(&dir));
+        assert_ne!(folder.as_deref(), Some("stable copy"));
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().all(|e| Path::new(&e.filename).is_file()), "absolute paths");
         let select = songselect_data::build(

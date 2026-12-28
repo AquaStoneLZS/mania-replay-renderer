@@ -5,22 +5,48 @@
 
 import { invoke, errorMessage, unwrap } from '../../core/ipc.js';
 import store from '../../core/store.js';
+import { play as playSound } from '../../core/sfx.js';
 
 let ctx = null;
 let importing = false;
 
-async function runFile(path) {
+function beginImport() {
   if (importing || ctx.library.isChanging()) {
     store.setStatus(window.I18N.t(importing ? 'status.importing' : 'library.busy'));
-    return;
+    return false;
   }
   if (store.get().exporting) {
     store.setStatus(window.I18N.t('export.busy'));
-    return;
+    return false;
   }
   importing = true;
+  store.setStatus(window.I18N.t('status.importing'));
+  return true;
+}
+
+async function saveBeatmap() {
+  const { tempId, tempSaved } = store.get();
+  if (!tempId || tempSaved || !beginImport()) return;
+  try {
+    unwrap(await invoke('save_beatmap', { tempId }));
+    void ctx.library.refresh();
+    ctx.recent.libraryChanged();
+    if (store.get().tempId === tempId) {
+      store.set({ tempSaved: true });
+      store.setStatus(window.I18N.t('import.saved'));
+      playSound('UI/notification-done');
+    }
+  } catch (e) {
+    playSound('UI/notification-error');
+    store.setStatus(errorMessage(e));
+  } finally {
+    importing = false;
+  }
+}
+
+async function runFile(path) {
+  if (!beginImport()) return;
   const t = window.I18N.t;
-  store.setStatus(t('status.importing'));
   try {
     const s = store.get();
     const report = unwrap(await invoke('import_package', {
@@ -61,6 +87,6 @@ export default {
   id: 'import',
   init(ctxRef) {
     ctx = ctxRef;
-    ctx.import = { runFile, isRunning: () => importing };
+    ctx.import = { runFile, saveBeatmap, isRunning: () => importing };
   },
 };

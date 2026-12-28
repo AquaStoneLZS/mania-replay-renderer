@@ -34,6 +34,57 @@
   text-wrap: balance;
 }
 
+/* The pending replay stays separate from the active preview. */
+#match-dialog {
+  margin: auto;
+  width: min(460px, 90vw);
+  max-height: 90vh;
+  padding: 24px;
+  border: 1px solid var(--osu-border);
+  border-radius: 14px;
+  color: var(--osu-text);
+  background: var(--osu-surface);
+  box-shadow: var(--shadow-pop);
+}
+
+#match-dialog::backdrop { background: #100b0ecc; }
+#match-title { margin: 0; font-size: 19px; font-weight: 500; }
+#match-dialog p { margin: 0; font-size: 14px; line-height: 1.55; }
+#match-reason.is-error { color: #ff99a9; }
+#match-dialog #match-replay {
+  margin: 6px 0 18px;
+  max-height: 4.65em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--osu-text-muted);
+  font-size: 13px;
+}
+
+.match-target {
+  margin: 14px 0 18px;
+  padding: 16px;
+  border: 1px dashed var(--lz-bg2);
+  border-radius: 8px;
+  background: var(--osu-bg);
+  text-align: center;
+}
+
+#match-dialog.is-over .match-target {
+  border-color: var(--osu-accent);
+  background: var(--osu-surface-hover);
+}
+
+.match-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.match-target .match-actions { margin-top: 12px; justify-content: center; }
+.match-actions .link-btn { align-self: center; min-height: 32px; }
+
 .start-screen .drop-hint-rule {
   width: 40px;
 }

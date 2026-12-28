@@ -324,27 +324,27 @@ pub(in crate::commands) fn cached_external(app: &AppHandle, md5: &str) -> Option
 
 /// A newly saved WIP may have a new MD5, even without a change to the
 /// directory's modification time. Check the changed files on a cache miss.
-pub(in crate::commands) fn find_external(app: &AppHandle, md5: &str) -> Option<PathBuf> {
-    let (_, roots) = storage::roots(app).ok()?;
+pub(in crate::commands) fn find_external(app: &AppHandle, md5: &str) -> Result<Vec<PathBuf>, String> {
+    let (_, roots) = storage::roots(app)?;
     if roots.is_empty() {
-        return None;
+        return Ok(Vec::new());
     }
-    let cache = Arc::clone(&database(app).ok()?.external);
-    let mut cache = cache.lock().ok()?;
-    if cache.roots == roots {
-        if let Some(path) = cache.find(md5) {
-            return Some(path);
-        }
-    }
-    let changed = cache.scan(&roots);
-    let path = cache.find(md5);
+    let cache = Arc::clone(&database(app)?.external);
+    let mut cache = cache.lock().map_err(|_| "external library lock poisoned")?;
+    let changed = (cache.roots != roots || cache.find(md5).is_none()) && cache.scan(&roots);
+    // Replay lookup verifies the current contents after releasing the lock.
+    let paths = cache.by_md5.get(&md5.to_ascii_lowercase()).cloned().unwrap_or_default();
+    let incomplete = cache.incomplete;
     drop(cache);
     if changed {
         // Never hold the external lock while taking the catalog lock.
-        let catalog = Arc::clone(&database(app).ok()?.catalog);
-        catalog.lock().ok()?.inputs = None;
+        let catalog = Arc::clone(&database(app)?.catalog);
+        catalog.lock().map_err(|_| "library lock poisoned")?.inputs = None;
     }
-    path
+    if incomplete && paths.is_empty() {
+        return Err("external library unavailable".into());
+    }
+    Ok(paths)
 }
 
 #[cfg(test)]

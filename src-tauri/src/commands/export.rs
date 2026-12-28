@@ -11,6 +11,8 @@ use crate::{export, session::settings::RenderSettings, shell, wrap_err, wrap_ok}
 
 pub(crate) struct QueuedExport {
     job: export::job::ExportJob,
+    // Keep the extracted snapshot alive even after the preview changes.
+    _pack: Option<std::sync::Arc<super::temporary::Pack>>,
     on_event: tauri::ipc::Channel<Value>,
 }
 
@@ -33,6 +35,7 @@ struct VideoOptions {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ExportRequest {
     source: export::Source,
+    temp_id: Option<String>,
     skin_names: Vec<String>,
     #[serde(default)]
     texture_mode: crate::skin::TextureMode,
@@ -104,11 +107,21 @@ pub(crate) fn export_start(
     request: ExportRequest,
     on_event: tauri::ipc::Channel<Value>,
 ) -> Value {
+    let pack = match &request.source {
+        export::Source::Replay { chart: Some(path), .. } | export::Source::Auto { chart: path, .. } => {
+            match super::temporary::hold(&app, request.temp_id.as_deref(), path) {
+                Ok(pack) => pack,
+                Err(e) => return wrap_err(&e),
+            }
+        }
+        _ if request.temp_id.is_some() => return wrap_err("temporary chart path missing"),
+        _ => None,
+    };
     let export = match request.into_job(&app) {
         Ok(job) => job,
         Err(e) => return wrap_err(&e),
     };
-    let item = export::queue::Item { id: job_id, output: export.output.clone(), job: QueuedExport { job: export, on_event } };
+    let item = export::queue::Item { id: job_id, output: export.output.clone(), job: QueuedExport { job: export, on_event, _pack: pack } };
     match queue.push(item) {
         Ok(true) => {
             let handle = app.clone();
@@ -154,7 +167,7 @@ fn close_main_window(app: &AppHandle) {
 fn run_export(export: &QueuedExport, cancel: &std::sync::atomic::AtomicBool) {
     use export::Progress;
 
-    let QueuedExport { job, on_event } = export;
+    let QueuedExport { job, on_event, .. } = export;
     shell::log::export_started(job);
     let clock = std::time::Instant::now();
     let mut last_sent: Option<std::time::Instant> = None;
