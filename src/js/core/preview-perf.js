@@ -86,10 +86,10 @@ export function resourceLines(s, report) {
   for (const [group, bytes] of Object.entries(gpu.groups).sort((a, b) => b[1] - a[1])) {
     if (bytes) lines.push(`${t(group)}  ${mib(bytes)}`);
   }
-  lines.push('', `${t('top')} (${gpu.top.length}/${gpu.count}) · RGBA8`);
-  for (const [size, slot, group, w, h, levels, drawn] of gpu.top) {
+  lines.push('', `${t('top')} (${gpu.top.length}/${gpu.count})`);
+  for (const [size, slot, group, w, h, levels, drawn, format] of gpu.top) {
     lines.push(`#${slot} ${t(group)} · ${mib(size)}`,
-      `  ${w}×${h} · mip ×${levels}${drawn ? '' : ' · ' + t('pending')}`);
+      `  ${w}×${h} · ${format} · mip ×${levels}${drawn ? '' : ' · ' + t('pending')}`);
   }
   return lines;
 }

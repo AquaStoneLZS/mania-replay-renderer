@@ -591,8 +591,9 @@ fn vs_quad(
     out.mask_b = mask_b;
     out.border = border;
     out.shape = shape;
-    // x: masking, y: per-vertex blend range, z: hollow.
-    out.flags = vec4f(mask_xb.z, mask_xb.w, xform_b.z, 0.0);
+    // x: masking, y: per-vertex blend range, z: hollow, w: R8 coverage.
+    let single_channel = floor(xform_b.z * 0.5);
+    out.flags = vec4f(mask_xb.z, mask_xb.w, xform_b.z - 2.0 * single_channel, single_channel);
     return out;
 }
 
@@ -788,7 +789,8 @@ fn flashlight_alpha(local: vec2f, params: vec4f, smoothness: f32) -> f32 {
 @fragment
 fn fs_quad(in: QuadOut) -> @location(0) vec4f {
     // osu-framework samples with a -0.9 LOD bias.
-    let texel = textureSampleBias(tex, samp, in.uv, -0.9);
+    let sampled = textureSampleBias(tex, samp, in.uv, -0.9);
+    let texel = select(sampled, sampled.rrrr, in.flags.w > 0.0);
     if in.shape.x == 3.0 {
         return texel * premultiply(in.colour) * (1.0 - rounded(vec4f(1.0), in).a);
     }

@@ -27,13 +27,13 @@ use std::{borrow::Cow, collections::HashMap, sync::{Arc, Weak}};
 mod usage;
 
 use crate::gpu::{
-    pad_rgba_rows, padded_bytes_per_row,
+    pad_rgba_rows, padded_bytes_per_row, COPY_BYTES_PER_ROW_ALIGNMENT,
     quad::{pack, pack_blur, BlurLayer, Quad, BLUR_FLOATS, BLUR_SHADER, QUAD_FLOATS, QUAD_SHADER},
     GpuSkin, Sprite, SpriteBlend, SLOT_STATIC, SLOT_WHITE,
 };
 
-/// Destination, UV, tint, texture size / sampling / rotation, and viewport width.
-const INSTANCE_FLOATS: usize = 17;
+/// Destination, UV, tint, texture size / sampling / rotation, viewport width and mask format.
+const INSTANCE_FLOATS: usize = 18;
 const INSTANCE_BYTES: usize = INSTANCE_FLOATS * 4;
 const QUAD_BYTES: usize = QUAD_FLOATS * 4;
 // A common ceiling keeps the mip base consistent on desktop and WebView.
@@ -182,6 +182,7 @@ pub struct GpuFrame<'a> {
 }
 
 struct UploadedTexture {
+    single_channel: bool,
     #[cfg(target_arch = "wasm32")]
     drawn: std::cell::Cell<bool>,
     bind_group: wgpu::BindGroup,
@@ -332,7 +333,7 @@ impl GpuRenderer {
                     shader_location: 3,
                 },
                 wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
+                    format: wgpu::VertexFormat::Float32x2,
                     offset: 64,
                     shader_location: 4,
                 },
@@ -707,6 +708,7 @@ impl GpuRenderer {
             }
             let bind_group = target.bind_groups[current].clone();
             let layer_tex = UploadedTexture {
+                single_channel: false,
                 bind_group, size: [size.0 as f32, size.1 as f32], texture: None,
                 #[cfg(target_arch = "wasm32")]
                 drawn: Default::default(),
@@ -761,20 +763,21 @@ impl GpuRenderer {
         Ok(())
     }
 
-    /// Create + upload one rgba8unorm texture and cache its bind group.
+    /// Upload a premultiplied image, storing just coverage when lossless.
     fn upload_texture(&mut self, slot: u32, w: u32, h: u32, rgba: &[u8]) -> Result<(), String> {
         let (mut w, mut h) = (w.max(1), h.max(1));
         let size = [w as f32, h as f32];
         // The static stage is canvas-sized and drawn 1:1. A brightness or
         // layout change replaces it, so it needs no extra levels.
         let mip_level_count = if slot == SLOT_STATIC { 1 } else { w.max(h).ilog2() + 1 };
+        let single_channel = !matches!(slot, SLOT_STATIC | SLOT_WHITE) && is_white_mask(rgba);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(&format!("tex{slot}")),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             mip_level_count,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format: if single_channel { wgpu::TextureFormat::R8Unorm } else { wgpu::TextureFormat::Rgba8Unorm },
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -805,6 +808,7 @@ impl GpuRenderer {
         #[cfg(target_arch = "wasm32")]
         self.usage.upload(usage::bytes(&texture));
         let uploaded = UploadedTexture {
+            single_channel,
             bind_group: bind, size, texture: Some(texture),
             #[cfg(target_arch = "wasm32")]
             drawn: Default::default(),
@@ -821,10 +825,13 @@ impl GpuRenderer {
         // this way and the canvas stays black. Aligned widths
         // upload as-is; anything else goes through a row-padded staging
         // buffer (fit_to_max's downsampled widths are arbitrary too).
-        let raw_bpr = 4 * w;
-        let bytes_per_row = padded_bytes_per_row(w);
+        let mask = texture.format() == wgpu::TextureFormat::R8Unorm;
+        let bytes_per_row = if mask { mask_stride(w) } else { padded_bytes_per_row(w) };
         let staging;
-        let data = if bytes_per_row == raw_bpr {
+        let data = if mask {
+            staging = mask_rows(rgba, w, h);
+            &staging
+        } else if bytes_per_row == 4 * w {
             rgba
         } else {
             staging = pad_rgba_rows(rgba, w, h);
@@ -909,11 +916,13 @@ impl GpuRenderer {
             let [u, v] = skin.content_uv(sp.tex);
             f[4..8].copy_from_slice(&[sp.uv[0] * u, sp.uv[1] * v, sp.uv[2] * u, sp.uv[3] * v]);
             f[8..12].copy_from_slice(&sp.tint);
-            let size = self.textures.get(&sp.tex).map_or([1.0; 2], |tex| tex.size);
+            let texture = self.textures.get(&sp.tex);
+            let size = texture.map_or([1.0; 2], |tex| tex.size);
             f[12..14].copy_from_slice(&size);
             f[14] = self.anisotropy;
             f[15] = sp.angle;
             f[16] = canvas_width;
+            f[17] = if texture.is_some_and(|tex| tex.single_channel) { 1.0 } else { 0.0 };
             for v in f {
                 data.extend_from_slice(&v.to_le_bytes());
             }
@@ -941,6 +950,10 @@ impl GpuRenderer {
         if !all_quads.is_empty() {
             let bytes: Vec<u8> = all_quads.iter().enumerate().flat_map(|(i, quad)| {
                 let mut data = pack(quad);
+                // xform_b.z packs the hollow flag (1) and R8 flag (2).
+                if self.textures.get(&quad.tex).is_some_and(|tex| tex.single_channel) {
+                    data[6] += 2.0;
+                }
                 // Offscreen layer children already use BlurLayer::projection.
                 data[7] = if i < quads.len() { canvas_width } else { 1920.0 };
                 data
@@ -1124,6 +1137,28 @@ impl SurfaceRenderer {
     }
 }
 
+// A premultiplied white glyph has R = G = B = A. Reject even one coloured
+// or grey texel, and check the decoded pixels rather than the file name.
+fn is_white_mask(rgba: &[u8]) -> bool {
+    rgba.chunks_exact(4).all(|px| px == [px[3]; 4])
+}
+
+fn mask_stride(w: u32) -> u32 {
+    w.div_ceil(COPY_BYTES_PER_ROW_ALIGNMENT) * COPY_BYTES_PER_ROW_ALIGNMENT
+}
+
+// Extract directly into staging so narrow mip levels need no second copy.
+fn mask_rows(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let stride = mask_stride(w) as usize;
+    let mut out = vec![0; stride * (h as usize - 1) + w as usize];
+    for (src, dst) in rgba.chunks_exact(4 * w as usize).zip(out.chunks_mut(stride)) {
+        for (pixel, alpha) in src.chunks_exact(4).zip(dst) {
+            *alpha = pixel[3];
+        }
+    }
+    out
+}
+
 /// Reduce both axes using the area covered by each output texel. Work in
 /// premultiplied RGBA so invisible colors cannot bleed into visible edges.
 fn half_size_rgba(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
@@ -1209,6 +1244,31 @@ fn fit_to_max(w: u32, h: u32, bytes: Vec<u8>, max: u32) -> (u32, u32, Vec<u8>) {
 mod tests {
     use super::half_size_rgba;
 
+    #[test]
+    fn white_glyph_coverage_is_lossless_in_aligned_and_odd_mip_rows() {
+        use super::{is_white_mask, mask_rows, mask_stride};
+        for (mut w, mut h) in [(256u32, 2u32), (257, 5), (1, 3)] {
+            let mut rgba: Vec<_> = (0..w * h).flat_map(|a| [a as u8; 4]).collect();
+            loop {
+                assert!(is_white_mask(&rgba));
+                let rows = mask_rows(&rgba, w, h);
+                let stride = mask_stride(w) as usize;
+                assert_eq!(stride % 256, 0);
+                assert_eq!(rows.len(), (h as usize - 1) * stride + w as usize);
+                for (row, src) in rows.chunks(stride).zip(rgba.chunks_exact(4 * w as usize)) {
+                    let decoded: Vec<_> = row[..w as usize].iter().flat_map(|&r| [r; 4]).collect();
+                    assert_eq!(decoded, src);
+                }
+                if (w, h) == (1, 1) { break; }
+                rgba = half_size_rgba(&rgba, w as usize, h as usize);
+                w = (w / 2).max(1);
+                h = (h / 2).max(1);
+            }
+        }
+        assert!(!is_white_mask(&[0, 0, 0, 0, 254, 255, 255, 255]));
+        assert!(!is_white_mask(&[91, 91, 91, 92]));
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn shared_upload_survives_independent_slot_replacement() {
@@ -1218,7 +1278,9 @@ mod tests {
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
         let mut gpu = super::GpuRenderer::new(device, queue, wgpu::TextureFormat::Rgba8Unorm, 8192, 1, 1.0).unwrap();
         let a = Arc::new(tiny_skia::Pixmap::new(4, 4).unwrap());
-        let b = Arc::new(tiny_skia::Pixmap::new(2, 2).unwrap());
+        let mut coloured = tiny_skia::Pixmap::new(2, 2).unwrap();
+        coloured.data_mut()[..4].copy_from_slice(&[0, 1, 0, 1]);
+        let b = Arc::new(coloured);
         gpu.upload_pixmap(2, &a).unwrap();
         gpu.upload_pixmap(3, &a).unwrap();
         assert!(Arc::ptr_eq(&gpu.textures[&2], &gpu.textures[&3]));
@@ -1226,6 +1288,12 @@ mod tests {
         gpu.upload_pixmap(2, &b).unwrap();
         assert_eq!(gpu.textures[&2].size, [2.0; 2]);
         assert_eq!(gpu.textures[&3].size, [4.0; 2]);
+        let colour = gpu.textures[&2].texture.as_ref().unwrap();
+        let mask = gpu.textures[&3].texture.as_ref().unwrap();
+        assert_eq!(colour.format(), wgpu::TextureFormat::Rgba8Unorm);
+        assert_eq!(mask.format(), wgpu::TextureFormat::R8Unorm);
+        assert_eq!(super::usage::bytes(colour), (4 + 1) * 4);
+        assert_eq!(super::usage::bytes(mask), 16 + 4 + 1);
         assert_eq!(original.strong_count(), 1);
         gpu.upload_pixmap(3, &b).unwrap();
         assert!(original.upgrade().is_none());

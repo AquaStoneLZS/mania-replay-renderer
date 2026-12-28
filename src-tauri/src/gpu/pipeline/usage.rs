@@ -1,9 +1,10 @@
 //! Preview allocation sizes, independent of driver residency and row staging.
 
-fn mip_bytes(mut w: u32, mut h: u32, levels: u32) -> u64 {
+fn mip_bytes(mut w: u32, mut h: u32, levels: u32, format: wgpu::TextureFormat) -> u64 {
+    let bpp = u64::from(format.block_copy_size(None).expect("uploaded textures use uncompressed colour formats"));
     let mut bytes = 0;
     for _ in 0..levels {
-        bytes += u64::from(w) * u64::from(h) * 4;
+        bytes += u64::from(w) * u64::from(h) * bpp;
         w = (w / 2).max(1);
         h = (h / 2).max(1);
     }
@@ -35,9 +36,8 @@ impl Totals {
 #[cfg(target_arch = "wasm32")]
 use super::{GpuRenderer, SurfaceRenderer, UploadedTexture};
 
-#[cfg(target_arch = "wasm32")]
 pub(super) fn bytes(texture: &wgpu::Texture) -> u64 {
-    mip_bytes(texture.width(), texture.height(), texture.mip_level_count())
+    mip_bytes(texture.width(), texture.height(), texture.mip_level_count(), texture.format())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -88,7 +88,8 @@ impl SurfaceRenderer {
             if !upload.drawn.get() {
                 unused += size;
             }
-            textures.push((size, slot, category, tex.width(), tex.height(), tex.mip_level_count(), upload.drawn.get()));
+            let format = if upload.single_channel { "R8" } else { "RGBA8" };
+            textures.push((size, slot, category, tex.width(), tex.height(), tex.mip_level_count(), upload.drawn.get(), format));
         }
         textures.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         categories.insert("blur", gpu.target_bytes());
@@ -106,9 +107,11 @@ impl SurfaceRenderer {
 
 #[test]
 fn texture_totals_use_actual_mip_extents_and_live_slots_only() {
-    assert_eq!(mip_bytes(1920, 1080, 1), 8_294_400);
-    assert_eq!(mip_bytes(5, 3, 3), (15 + 2 + 1) * 4);
-    assert_eq!(mip_bytes(1, 8, 4), 60);
+    use wgpu::TextureFormat::{R8Unorm, Rgba8Unorm};
+    assert_eq!(mip_bytes(1920, 1080, 1, Rgba8Unorm), 8_294_400);
+    assert_eq!(mip_bytes(5, 3, 3, Rgba8Unorm), (15 + 2 + 1) * 4);
+    assert_eq!(mip_bytes(5, 3, 3, R8Unorm), 15 + 2 + 1);
+    assert_eq!(mip_bytes(1, 8, 4, Rgba8Unorm), 60);
     let mut stats = Totals::default();
     stats.upload(80);
     stats.frame(12);

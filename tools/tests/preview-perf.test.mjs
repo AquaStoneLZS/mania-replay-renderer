@@ -397,7 +397,7 @@ test('resource estimates poll only while visible and include retained GPU alloca
     wasm: 10485760, pixels: 1048576, cached: 0,
     gpu: { backend: 'WebGL2', width: 1280, height: 720, limit: 8192, total: 2097152,
       peak: 3145728, released: 1048576, unused: 2097152, count: 1, groups: { fonts: 2097152 },
-      top: [[2097152, 9, 'fonts', 512, 1024, 1, false]] },
+      top: [[2097152, 9, 'fonts', 2048, 1024, 1, false, 'R8']] },
   };
   ui.perf.resources = () => { reads++; return report; };
   const details = document.getElementById('resources');
@@ -409,7 +409,8 @@ test('resource estimates poll only while visible and include retained GPU alloca
   details.open = true;
   details.dispatchEvent(new Event('toggle'));
   assert.match(stats.textContent, /lazer 字体 +2\.00 MiB/);
-  assert.match(stats.textContent, /512×1024 .*未绘制/);
+  assert.match(stats.textContent, /2048×1024 · R8 .*未绘制/);
+  assert.doesNotMatch(stats.textContent, /RGBA8/);
   assert.equal(reads, 1);
   window.I18N.locale = 'en';
   store.set({ locale: 'en', pipeline: 'cpu' });

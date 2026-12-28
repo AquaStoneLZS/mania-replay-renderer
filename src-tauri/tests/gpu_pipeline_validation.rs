@@ -54,7 +54,7 @@ fn create_preview_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) {
             entry_point: Some("vs"),
             compilation_options: Default::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: 68,
+                array_stride: 72,
                 step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &[
                     wgpu::VertexAttribute {
@@ -78,7 +78,7 @@ fn create_preview_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) {
                         shader_location: 3,
                     },
                     wgpu::VertexAttribute {
-                        format: wgpu::VertexFormat::Float32,
+                        format: wgpu::VertexFormat::Float32x2,
                         offset: 64,
                         shader_location: 4,
                     },
