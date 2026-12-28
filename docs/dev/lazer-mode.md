@@ -82,7 +82,7 @@
 
 ## 6. 音频
 
-- **倍率**：lazer 回放读成绩 JSON 里 DT / HT / NC / DC 的 `speed_change` 与 `adjust_pitch`。开「调整音高」= 变速同时变调（重采样），关 = 保调变速。
+- **倍率**：从 lazer 回放成绩 JSON 读取 `speed_change`。DT / HT 的 `adjust_pitch` 开启时用重采样变速并改变音高，关闭时用保调拉伸。NC / DC 分别固定 `1.5×` 和 `0.75×` 的音高，自定义速度再用保调拉伸补足。例如 `0.7× DC` 的保调倍率为 `0.7 / 0.75`。依据 lazer 源码 `osu.Game/Rulesets/Mods/{RateAdjustModHelper,ModNightcore,ModDaycore}.cs`。
 - **混音增益**按 lazer 混音器：音乐恒为 1，打击音增益 = 音效音量 × 打击音音量 ÷ 音乐音量（`lazer_play/settings.rs`）；界面与其它效果音同理。
 - 打击音不随倍率变调（只有 storyboard 音效吃频率调整）；NC 节拍音（kick / clap / hat / finish）照 lazer。
 - **偏移**默认跟随 lazer 的 AudioOffset 与平台偏移，再加谱面单独偏移。手动调整时，全局偏移取自「设置 → 音频」，单曲偏移取自「设置 → 谱面与播放」。

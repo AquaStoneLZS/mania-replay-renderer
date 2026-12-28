@@ -22,8 +22,9 @@ WebView 的 `<audio>` 定位 MP3 用的是快速定位（按字节估算），�
 
 变速用波形相似叠加（WSOLA），做在解码后的采样上，是项目内的 Rust 实现；预览与导出共用同一套源时钟、窗口搜索和声道配对混合。
 
-- **调整音高**（lazer 的 `Frequency`：速度和音高一起变）= 先让歌曲过一个重采样器，再在重采样后的结果上做拉伸。
-- 不调音高时逐样本读取。
+- **调整音高**（lazer 的 `Frequency`）通过重采样同时改变播放速度和音高。总倍率除以 `Frequency` 得到剩余的保调拉伸倍率。只有剩余倍率偏离 1 时才进入 WSOLA。
+- WSOLA 在源音频时间上采用 30 ms 序列和 4 ms 重叠，对应 lazer 源码 `osu.Framework/Audio/Track/TrackBass.cs` 的 BASS FX 设置。Rust 实现每个序列只混合重叠段，在目标位置前后各 14 ms 内搜索相似波形，跨候选复用重采样后的样本。音频时钟仍按总倍率推进。
+- 选曲载入滤波属于场景音效，独立于保调拉伸。
 
 实现在 `audio/tempo.rs`。预览端的播放走 AudioWorklet（[frontend.md](frontend.md) §11）。
 
