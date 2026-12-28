@@ -1,5 +1,5 @@
+const MANIFEST = 'https://raw.githubusercontent.com/AquaStoneLZS/mania-replay-renderer/main/version.json';
 const RELEASE = 'https://api.github.com/repos/AquaStoneLZS/mania-replay-renderer/releases/latest';
-const FALLBACK = 'https://raw.githubusercontent.com/AquaStoneLZS/mania-replay-renderer/main/version.json';
 const CACHE_KEY = 'mrr.update.check.v1';
 const MAX_BYTES = 64 * 1024;
 const SUCCESS_MS = 12 * 60 * 60 * 1000;
@@ -29,22 +29,39 @@ function load() {
     const text = localStorage.getItem(CACHE_KEY);
     if (!text || text.length > MAX_BYTES) return null;
     const record = JSON.parse(text);
-    const { latest, checkedAt, error } = record;
+    const { latest, checkedAt, error, releaseRetryAt } = record;
     if (!Number.isSafeInteger(checkedAt) || checkedAt < 0 || checkedAt > Date.now()) return null;
     if (![null, 'limited', 'failed'].includes(error)) return null;
     if (latest === null && !error) return null;
     if (normalizeVersion(latest) !== latest) return null;
-    return { latest, error, checkedAt };
+    return { latest, error, checkedAt, releaseRetryAt: Number.isSafeInteger(releaseRetryAt) ? releaseRetryAt : 0 };
   } catch {
     return null;
   }
 }
 
+function releaseRetryAt(headers, now) {
+  const retryAfter = headers.get('retry-after');
+  if (retryAfter) {
+    const at = /^\d+$/.test(retryAfter) ? now + Number(retryAfter) * 1000 : Date.parse(retryAfter);
+    if (Number.isSafeInteger(at) && at >= now) return at;
+  }
+  if (headers.get('x-ratelimit-remaining') === '0') {
+    const at = Number(headers.get('x-ratelimit-reset')) * 1000;
+    if (Number.isSafeInteger(at) && at > now) return at;
+  }
+  return now + RETRY_MS;
+}
+
 async function fetchVersion(url, task, signal) {
-  const response = await fetch(url, { signal, cache: 'no-store', credentials: 'omit', redirect: 'error' });
+  const cache = url === MANIFEST ? 'no-cache' : 'no-store';
+  const response = await fetch(url, { signal, cache, credentials: 'omit', redirect: 'error' });
   if (signal.aborted) return null;
   if (!response.ok) {
-    if (response.status === 403 || response.status === 429) task.limited = true;
+    if (response.status === 403 || response.status === 429) {
+      task.limited = true;
+      if (url === RELEASE) task.releaseRetryAt = releaseRetryAt(response.headers, Date.now());
+    }
     return null;
   }
   if (Number(response.headers.get('content-length')) > MAX_BYTES) return null;
@@ -94,17 +111,23 @@ export function createUpdateChecker() {
   }
 
   async function run(task) {
-    let latest = await request(RELEASE, task);
+    let latest = await request(MANIFEST, task);
     if (active !== task) return null;
     const previous = read().latest;
-    if (!latest) {
-      latest = await request(FALLBACK, task);
+    const retryAt = cached?.releaseRetryAt ?? 0;
+    const coolingDown = retryAt > Date.now();
+    if (latest) {
+      // Publication and CDN propagation can both leave the manifest behind.
+      if (isNewer(previous, latest)) latest = previous;
+    } else if (!coolingDown) {
+      latest = await request(RELEASE, task);
       if (active !== task) return null;
-      // The fallback manifest can lag behind a published release.
-      if (latest && isNewer(previous, latest)) latest = previous;
     }
-    const error = latest ? null : task.limited ? 'limited' : 'failed';
-    cached = { checkedAt: Date.now(), latest: latest ?? previous, error };
+    const error = latest ? null : (task.limited || coolingDown) ? 'limited' : 'failed';
+    cached = {
+      checkedAt: Date.now(), latest: latest ?? previous, error,
+      releaseRetryAt: coolingDown ? retryAt : (task.releaseRetryAt ?? 0),
+    };
     try {
       localStorage.setItem(CACHE_KEY, JSON.stringify(cached));
     } catch {

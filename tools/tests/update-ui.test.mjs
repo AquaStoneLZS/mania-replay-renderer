@@ -6,7 +6,7 @@ const html = readFileSync(new URL('../../src/index.html', import.meta.url), 'utf
 const autoKey = 'mrr.update.auto.v1';
 const cacheKey = 'mrr.update.check.v1';
 const flush = () => new Promise(resolve => setImmediate(resolve));
-const release = tag_name => Response.json({ tag_name });
+const manifest = version => Response.json({ version });
 
 globalThis.window = { __TAURI__: { core: {} } };
 await import('../../src/js/locales.js');
@@ -64,10 +64,10 @@ test('startup is opt-out, switching off cancels it without cancelling the next m
   check();
   check();
   assert.equal(requests.length, 2);
-  requests[0].resolve(release('v9.9.9'));
+  requests[0].resolve(manifest('v9.9.9'));
   await flush();
   assert.equal(elements.check.disabled, true);
-  requests[1].resolve(release('v1.2.3'));
+  requests[1].resolve(manifest('v1.2.3'));
   await flush();
   assert.equal(elements.status.dataset.state, 'upToDate');
   assert.equal(elements.notice.hidden, true);
@@ -79,9 +79,9 @@ test('cached update survives a failed manual check, language change and project 
   assert.equal(requests.length, 0);
   assert.equal(elements.status.dataset.state, 'available');
   check();
-  requests[0].resolve(new Response(null, { status: 403 }));
+  requests[0].resolve(new Response(null, { status: 503 }));
   await flush();
-  requests[1].resolve(new Response(null, { status: 503 }));
+  requests[1].resolve(new Response(null, { status: 403 }));
   await flush();
   assert.equal(elements.notice.hidden, false);
   assert.equal(elements.version.textContent, cached.latest);
@@ -133,7 +133,7 @@ test('storage failure disables automatic checks, reports unsaved changes and per
   check();
   toggle(false);
   assert.equal(requests[0].signal.aborted, false);
-  requests[0].resolve(release('v2.0.0'));
+  requests[0].resolve(manifest('v2.0.0'));
   await flush();
   assert.equal(elements.status.dataset.state, 'available');
 });
@@ -145,7 +145,7 @@ test('an invalid local version blocks startup requests and a manual retry reads 
   window.__TAURI__.app.getVersion = async () => '2.0.0';
   check();
   await flush();
-  requests[0].resolve(release('v1.0.0'));
+  requests[0].resolve(manifest('v1.0.0'));
   await flush();
   assert.equal(elements.current.textContent, 'v2.0.0');
   assert.equal(elements.status.dataset.state, 'ahead');
