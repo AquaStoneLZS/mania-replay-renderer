@@ -95,7 +95,7 @@ async function loadLazerScene() {
     // The replay player's overlays (message, mods) need the replay.
     const osrPath = s.sessionKind === 'replay' ? s.osrPath : null;
     const spec = unwrap(await invoke('lazer_play_scene', {
-      chartPath, stack: s.lazerSkinStack, osrPath, autoRate: s.rate, cached: cachedContentKeys(),
+      chartPath, tempId: s.tempId, stack: s.lazerSkinStack, osrPath, autoRate: s.rate, cached: cachedContentKeys(),
       textureMode: s.textureMode,
     }));
     if (generation !== lazerSceneGeneration || preview !== session || s.renderMode !== 'lazer') return;
@@ -125,8 +125,17 @@ async function loadLazerScene() {
     }
     scheduleSettingsRender();
   } catch (e) {
-    if (generation !== lazerSceneGeneration || preview !== session) return;
-    store.setStatus(errorMessage(e));
+    if (generation !== lazerSceneGeneration || preview !== session || s.renderMode !== 'lazer') return;
+    const message = errorMessage(e);
+    // A failed skin refresh keeps its previous scene. After a mode exit
+    // there is no scene to fall back to, so restore the usable stable view.
+    if (!s.lazerSceneRevision) {
+      store.set({ renderMode: 'stable' });
+      applyRenderMode();
+      store.setStatus(window.I18N.t('renderMode.sceneFallback', { message }));
+    } else {
+      store.setStatus(message);
+    }
   }
 }
 
@@ -183,7 +192,12 @@ export function applyBgBrightness() {
 
 export function applyRenderMode() {
   const s = store.get();
+  cancelCpuFrame();
   preview?.setRenderMode(s.renderMode);
+  if (s.renderMode === 'stable') {
+    resetSceneAudio();
+    store.set({ lazerSceneRevision: 0, lazerDimLevel: null });
+  }
   preview?.setBgBrightness(effectiveBgBrightness(s));
   // The music's pitch and offsets follow the render mode: restart the
   // playing source.

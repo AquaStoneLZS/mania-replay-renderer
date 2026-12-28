@@ -1,11 +1,12 @@
-// Drag & drop entry + session loading flows. Every failure lands on the
-// status line as "出错了: <rust message>". The staged progress card
-// (core/loading.js) covers the session loads.
+// Session loading flows. Recoverable preparation errors return to the
+// file dialog; other failures land on the status line.
 //
 // Other modules reach the flows through ctx.sessions (registered in init).
 
-import store from '../../core/store.js';
-import { errorMessage, saveConfig, pickFile } from '../../core/ipc.js';
+import store, { effectiveBgBrightness } from '../../core/store.js';
+import { errorMessage, saveConfig, invoke, unwrap } from '../../core/ipc.js';
+import { initFiles } from './files.js';
+import { waitSongReads } from '../../core/preview-audio.js';
 import { setSelectMs } from '../../core/segments.js';
 import { startLoading, stepLoading, finishLoading, failLoading } from '../../core/loading.js';
 import {
@@ -27,7 +28,6 @@ import {
 
 let ctx = null;
 const dropHint = document.getElementById('drop-hint');
-const openReplayBtn = document.getElementById('open-replay-btn');
 const dockOpenBtn = document.getElementById('dock-open-btn');
 
 // Song / artist / version for the info bar, lifted straight from the .osu
@@ -57,7 +57,6 @@ function parseSongMeta(chartText) {
 // `nowMs: 0` resets the playhead; keepPosition paths restore
 // it right after.
 function metaPatch(meta, data, skinStack) {
-  setSelectMs(Number(meta.intro_ms));
   return {
     open: true,
     nowMs: Number(meta.play_start_ms) || 0, // 拖入直接落游玩开头——选曲段留给时间轴
@@ -76,7 +75,8 @@ function metaPatch(meta, data, skinStack) {
     taps: meta.taps ?? null,
     holds: meta.holds ?? null,
     skinStack,
-    audioPath: data.audio_path || null,
+    audioMissing: !!data.audio_missing,
+    audioPath: data.audio_missing ? null : data.audio_path || null,
     previewTimeMs: data.preview_time_ms ?? -1,
     introActions: [],
     lazerIntroActions: [],
@@ -108,15 +108,36 @@ async function waitLazerScene() {
   await lazerSceneReady();
 }
 
-// The render mode a replay opens in (saved like a pick in the settings
-// list); true when it changed.
-function followReplayRenderMode(scoreMode) {
-  const s = store.get();
-  const renderMode = scoreMode === 'lazer' && s.lazerInstalled ? 'lazer' : 'stable';
-  if (renderMode === s.renderMode) return false;
-  store.set({ renderMode });
-  void saveConfig({ render_mode: renderMode }).catch((e) => store.setStatus(errorMessage(e)));
-  return true;
+async function releaseBeatmap(tempId) {
+  try {
+    await waitSongReads(tempId);
+    unwrap(await invoke('release_beatmap', { tempId }));
+  } catch (e) {
+    store.setStatus(errorMessage(e));
+  }
+}
+
+// Validate metadata before retiring the old session. Store listeners should
+// always see the path, package ownership and playback mode change together.
+function commitPreview(next, data, loadedSkin, skinStack, patch) {
+  const meta = next.meta();
+  const fields = metaPatch(meta, data, skinStack);
+  const { tempId, previewHeight, renderMode } = store.get();
+  setSession(next, patch.scrollOverride);
+  setSelectMs(Number(meta.intro_ms));
+  try {
+    store.set({
+      pipeline: 'cpu', activePreviewHeight: previewHeight,
+      ...loadedSkin, ...fields, ...patch,
+    });
+  } finally {
+    if (tempId && tempId !== store.get().tempId) void releaseBeatmap(tempId);
+  }
+  if (renderMode !== store.get().renderMode) {
+    next.setBgBrightness(effectiveBgBrightness(store.get()));
+    void saveConfig({ render_mode: store.get().renderMode }).catch(e => store.setStatus(errorMessage(e)));
+  }
+  ctx.flow.exitResults();
 }
 
 // Local seconds since midnight: the time on lazer's song-select toolbar.
@@ -128,7 +149,8 @@ function clockSeconds() {
 // `recent`: the recent-replays entry this open came from (features/recent),
 // kept in store.recentReplay for the export file name; any other open clears
 // it, except a settings rebuild of the same replay (keepSettings).
-async function openReplay(osrPath, keepSettings = false, recent = null) {
+async function openReplay(osrPath, keepSettings = false, recent = null, paths = [], skins = null) {
+  let candidateId = null;
   // begin 与 try 之间必须零语句：transport.stop/setStatus 会同步广播
   // store，监听器一旦抛异常 finally 不达、闸永久卡死。
   if (!beginSessionRebuild()) return;
@@ -140,11 +162,30 @@ async function openReplay(osrPath, keepSettings = false, recent = null) {
     // writing them up front would leave the chips claiming a replay session
     // after a failed load.
     store.setStatus(window.I18N.t('status.loading'));
+    // Resolve and unpack once, outside the texture preference retry loop.
+    let { replayChartPath, tempId } = store.get();
+    let imported;
+    let targetMode;
+    if (!keepSettings) {
+      const prepared = unwrap(await invoke('prepare_replay', { osrPath, paths }));
+      replayChartPath = prepared.chartPath;
+      tempId = candidateId = prepared.tempId ?? null;
+      if (skins?.length) {
+        targetMode = prepared.scoreMode === 'lazer' && store.get().lazerInstalled ? 'lazer' : 'stable';
+        imported = await ctx.import.runSkins(skins, targetMode);
+        if (!imported) {
+          failLoading();
+          return;
+        }
+      }
+    }
     await ensureWasm();
     await warmSceneFonts();
-    const skinStack = ctx.skins.currentStack();
+    const selectedStack = imported?.selected ? ctx.skins.stackForOpen(targetMode, imported.selected) : null;
+    const skinStack = selectedStack && targetMode === 'stable' ? selectedStack : ctx.skins.currentStack();
+    const lazerStack = targetMode === 'lazer' ? selectedStack : null;
     stepLoading(0.1, 'load.stage.read');
-    const { data, loadedSkin } = await loadPreviewData(ctx, { osrPath }, skinStack);
+    const { data, loadedSkin } = await loadPreviewData(ctx, { osrPath, replayChartPath, tempId }, skinStack);
     stepLoading(0.6, 'load.stage.session');
     // 计分模式跟随回放本身（stable ScoreV2 mod → v2、lazer 回放 → lazer、
     // 其余 v1）；抽屉切换只作用于当前回放。
@@ -154,19 +195,18 @@ async function openReplay(osrPath, keepSettings = false, recent = null) {
     // lazer mode (when lazer is installed), every other replay in stable
     // mode. Switched only once the session is built, so a failed open
     // leaves the old session and its mode alone.
-    if (!keepSettings && followReplayRenderMode(scoreMode)) next.setRenderMode(store.get().renderMode);
-    const meta = next.meta();
     const current = store.get();
+    const renderMode = keepSettings ? current.renderMode
+      : scoreMode === 'lazer' && current.lazerInstalled ? 'lazer' : 'stable';
+    if (renderMode !== current.renderMode) next.setRenderMode(renderMode);
     const scrollOverride = keepSettings ? current.scrollOverride : null;
     const localOffsetOverride = keepSettings ? current.localOffsetOverride : null;
     // setSession hands the GPU renderer to the new session; the first
     // frames render on CPU until it is re-attached below.
     const wasGpu = store.get().pipeline === 'gpu';
-    setSession(next, scrollOverride);
-    store.set({ pipeline: 'cpu', ...loadedSkin, activePreviewHeight: current.previewHeight });
-    ctx.flow.exitResults(); // 新会话=退出结算场景
-    store.set({
-      ...metaPatch(meta, data, skinStack),
+    commitPreview(next, data, loadedSkin, skinStack, {
+      tempId, tempSaved: keepSettings && current.tempSaved, renderMode,
+      ...(lazerStack ? { lazerSkinStack: lazerStack } : {}),
       osuGlobalOffsetMs: data.global_offset_ms ?? null,
       lazerOffsets: keepSettings ? current.lazerOffsets : null,
       osuLocalOffsetMs: Number.isInteger(data.local_offset_ms)
@@ -177,13 +217,15 @@ async function openReplay(osrPath, keepSettings = false, recent = null) {
       lazerClockStart: keepSettings && current.osrPath === osrPath
         ? current.lazerClockStart
         : openedAt,
-      replayChartPath: data.chart_path || null,
+      replayChartPath: data.chart_path || replayChartPath,
       scoreMode,
+      originalScoreMode: scoreMode,
       sessionKind: 'replay',
       chartPath: null,
       recentReplay: recent
         ?? (keepSettings && current.recentReplay?.replayPath === osrPath ? current.recentReplay : null),
     });
+    if (imported?.selected) ctx.skins.syncDraftTop(targetMode, imported.selected);
     ctx.transport.render(ctx.store.get().nowMs); // 游玩首帧（游玩段起点）
     // 分批加载：缓冲门背景 + 结算/选曲家族后台分片热更新。
     setBufferBackground(`data:image/png;base64,${data.images['__bg__.png'] || ''}`);
@@ -192,11 +234,22 @@ async function openReplay(osrPath, keepSettings = false, recent = null) {
     stepLoading(0.8, 'load.stage.gpu');
     await firstFrameAndGpu(wasGpu);
     finishLoading();
-    await saveConfig({ skin_stack: skinStack });
+    if (data.audio_missing) store.setStatus(window.I18N.t('match.audioMissing'));
+    if (imported && !imported.selected) {
+      ctx.skins.showImported(imported.ids);
+      if (!data.audio_missing) store.setStatus(window.I18N.t('import.skinChoose', { n: imported.ids.length }));
+    }
+    await saveConfig({ skin_stack: skinStack, ...(lazerStack ? { lazer_skin_stack: lazerStack } : {}) });
+    return 'opened';
   } catch (e) {
     failLoading();
+    if (!keepSettings && ['missing', 'unavailable', 'mismatch', 'package', 'no_mania'].includes(e?.code)) {
+      store.setStatus(window.I18N.t('status.ready'));
+      return e.code;
+    }
     store.setStatus(errorMessage(e));
   } finally {
+    if (candidateId && candidateId !== store.get().tempId) void releaseBeatmap(candidateId);
     endSessionRebuild();
   }
 }
@@ -217,18 +270,15 @@ async function openAutoSession(chartPath, keepPosition, rate = store.get().autoR
     await warmSceneFonts();
     const skinStack = ctx.skins.currentStack();
     stepLoading(0.1, 'load.stage.read');
-    const { data, loadedSkin } = await loadPreviewData(ctx, { chartPath, rate }, skinStack);
+    const tempId = keepSettings ? store.get().tempId : null;
+    const { data, loadedSkin } = await loadPreviewData(ctx, { chartPath, rate, tempId }, skinStack);
     stepLoading(0.6, 'load.stage.session');
     const next = createAutoPreview(data, rate);
-    const meta = next.meta();
     const current = store.get();
     const scrollOverride = keepSettings ? current.scrollOverride : null;
     const wasGpu = store.get().pipeline === 'gpu';
-    setSession(next, scrollOverride);
-    store.set({ pipeline: 'cpu', ...loadedSkin, activePreviewHeight: current.previewHeight });
-    ctx.flow.exitResults(); // 新会话=退出结算场景
-    store.set({
-      ...metaPatch(meta, data, skinStack),
+    commitPreview(next, data, loadedSkin, skinStack, {
+      tempId, tempSaved: keepSettings && current.tempSaved,
       osrPath: keepSettings ? current.osrPath : null,
       replayChartPath: keepSettings ? current.replayChartPath : null,
       osuLocalOffsetMs: keepSettings ? current.osuLocalOffsetMs : null,
@@ -239,6 +289,7 @@ async function openAutoSession(chartPath, keepPosition, rate = store.get().autoR
       lazerClockStart: keepSettings ? current.lazerClockStart ?? openedAt : openedAt,
       chartPath,
       sessionKind: 'auto',
+      originalScoreMode: keepSettings ? current.originalScoreMode : current.scoreMode,
       recentReplay: keepSettings ? current.recentReplay : null,
     });
     ctx.transport.render(ctx.store.get().nowMs); // 游玩首帧（游玩段起点）
@@ -253,82 +304,16 @@ async function openAutoSession(chartPath, keepPosition, rate = store.get().autoR
     stepLoading(0.8, 'load.stage.gpu');
     await firstFrameAndGpu(wasGpu);
     finishLoading();
+    if (data.audio_missing) store.setStatus(window.I18N.t('match.audioMissing'));
     await saveConfig({ skin_stack: skinStack });
+    return true;
   } catch (e) {
     failLoading();
     store.setStatus(errorMessage(e));
+    return false;
   } finally {
     endSessionRebuild();
   }
-}
-
-// Route a set of picked / dropped paths. Multi-file: .osr wins over
-// everything; packages (.osz/.osk/.zip) next; .7z is explicitly
-// unsupported; then bare .osu.
-async function openPaths(paths) {
-  // A skin change in flight (e.g. the settings panel auto-applied on this
-  // click) holds the session gate; opening now would be dropped silently.
-  await ctx.skins?.settled?.();
-  if (store.get().exporting) {
-    store.setStatus(window.I18N.t('export.busy'));
-    return;
-  }
-  const osr = paths.find((path) => path.toLowerCase().endsWith('.osr'));
-  if (osr) {
-    void openReplay(osr);
-    return;
-  }
-  const pkg = paths.find((path) => /\.(osz|osk|zip)$/i.test(path));
-  if (pkg) {
-    void ctx.import.runFile(pkg);
-    return;
-  }
-  const seven = paths.find((path) => path.toLowerCase().endsWith('.7z'));
-  if (seven) {
-    store.setStatus(window.I18N.t('import.sevenz'));
-    return;
-  }
-  const osu = paths.find((path) => path.toLowerCase().endsWith('.osu'));
-  // A fresh chart always previews at 1.0x (no rate control).
-  if (osu) void openAutoSession(osu, false, 1.0);
-}
-
-// A replay picked from the recent list (features/recent): the same gates as
-// openPaths, but no extension routing — a lazer replay path need not end in
-// .osr. `recent` is the list entry (see openReplay).
-async function openRecentReplay(osrPath, recent) {
-  await ctx.skins?.settled?.();
-  if (store.get().exporting) {
-    store.setStatus(window.I18N.t('export.busy'));
-    return;
-  }
-  void openReplay(osrPath, false, recent);
-}
-
-async function pickAndOpen() {
-  try {
-    const picked = await pickFile([{ name: 'osu!', extensions: ['osr', 'osu', 'osz', 'osk', 'zip'] }]);
-    if (picked) await openPaths([picked]);
-  } catch (e) {
-    store.setStatus(errorMessage(e));
-  }
-}
-
-// Drag & drop through Tauri's webview events (HTML5 drop has no paths).
-function setupDrop() {
-  const stage = document.getElementById('stage');
-  const webview = window.__TAURI__.webview.getCurrentWebview();
-  webview.onDragDropEvent((event) => {
-    const p = event.payload;
-    if (p.type === 'over') {
-      stage.classList.add('stage--drop-over');
-    } else if (p.type === 'drop') {
-      stage.classList.remove('stage--drop-over');
-      void openPaths(p.paths || []);
-    } else {
-      stage.classList.remove('stage--drop-over');
-    }
-  });
 }
 
 let lastOpen = false;
@@ -338,14 +323,8 @@ export default {
   id: 'drop',
   init(ctxRef) {
     ctx = ctxRef;
+    const openRecentReplay = initFiles(ctx, openReplay, openAutoSession);
     ctx.sessions = { openReplay, openAutoSession, openRecentReplay, setScoreMode };
-    setupDrop();
-    // Click alternatives to dropping files: the empty-state card and the dock.
-    openReplayBtn.addEventListener('click', () => void pickAndOpen());
-    dockOpenBtn.addEventListener('click', () => {
-      dockOpenBtn.blur(); // keep Space = play/pause after the picker closes
-      void pickAndOpen();
-    });
   },
   onState(s) {
     // Removal-only semantics: hidden once a session opens.

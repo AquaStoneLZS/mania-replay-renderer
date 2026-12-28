@@ -50,10 +50,10 @@ function change(id, value) {
   input.fire('change');
 }
 
-test('lane colours are in the skins section', () => {
+test('lane colours are grouped with lane position in Display', () => {
   const html = readFileSync(new URL('../../src/index.html', import.meta.url), 'utf8');
-  const skins = html.split('id="settings-skins"')[1].split('</section>')[0];
-  assert.match(skins, /id="lane-colours"/);
+  const display = html.split('id="settings-display"')[1].split('</section>')[0];
+  assert.match(display, /id="stage-pan-block"[\s\S]*id="lane-colours"/);
   assert.equal(html.match(/id="lane-mode"/g).length, 1);
 });
 

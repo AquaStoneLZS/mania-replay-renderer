@@ -76,3 +76,15 @@ test('texture overrides and supersampling only affect the requested export', () 
   assert.equal(exportRequest(state, [], 'sd.mp4', '16:9', { height: 2160, textureMode: 'sd' }).textureMode, 'sd');
   assert.equal(state.textureMode, 'hd');
 });
+
+test('replay and Auto export keep the matching temporary pack and chart together', () => {
+  for (const sessionKind of ['replay', 'auto']) {
+    const state = { ...store.get(), sessionKind, tempId: 'pack', osrPath: 'r.osr',
+      chartPath: sessionKind === 'auto' ? 'pack/map.osu' : null, replayChartPath: 'pack/map.osu' };
+    const request = exportRequest(state, [], 'out.mp4', '16:9', {});
+    state.tempId = null;
+    assert.equal(request.tempId, 'pack');
+    assert.equal(request.source.kind, sessionKind);
+    assert.equal(request.source.chart, 'pack/map.osu');
+  }
+});

@@ -9,7 +9,9 @@ export function invoke(cmd, args) {
 
 export function unwrap(res) {
   if (!res || res.success === false) {
-    throw new Error(res?.error || 'unknown error');
+    const error = new Error(res?.error || 'unknown error');
+    if (res?.code) error.code = res.code;
+    throw error;
   }
   return res.data ?? {};
 }
@@ -71,12 +73,25 @@ export function channel(onMessage) {
 // matched on the backend's wording and shown through I18N; anything else
 // passes through verbatim.
 const KNOWN_ERRORS = [
+  [/^stable skin destination unavailable$/, () => ['import.noStable']],
+  [/^skin selection changed$/, () => ['import.changed']],
+  [/^skin (staging directory|directory|destination|install):/, () => ['import.folder']],
+  [/^(bad skin directory|invalid skin folder)$/, () => ['import.folder']],
+  [/^(not a skin package|empty skin package|bad skin name)$/, () => ['import.invalid']],
+  [/^library: (path|overlap|index|not-empty|io)(?::|$)/, (m) => ['library.error.' + m[1]]],
   [/^missing bundled FFmpeg: (.+?) \(or use --ffmpeg\)$/, (m) => ['error.ffmpegMissing', { path: m[1] }]],
   [/^beatmap MD5 not found/, () => ['error.beatmapNotFound']],
   [/^osu! installation not found/, () => ['status.noOsuPath']],
   [/^not a lazer data folder: (.+)$/, (m) => ['error.notLazerDir', { path: m[1] }]],
   [/^not an osu! folder: (.+)$/, (m) => ['error.notOsuDir', { path: m[1] }]],
   [/^the beatmap is not an osu!mania chart$/, () => ['error.notMania']],
+  [/^the replay is not an osu!mania replay$/, () => ['error.notManiaReplay']],
+  [/^cannot read \.osr file$/, () => ['error.cannotReadReplay']],
+  [/^replay parse failed:/, () => ['error.invalidReplay']],
+  [/^invalid replay beatmap MD5$/, () => ['error.invalidReplayHash']],
+  [/^the replay has no input frames$/, () => ['error.noFrames']],
+  [/^beatmap contents do not match the replay/, () => ['match.mismatch']],
+  [/^temporary beatmap unavailable$/, () => ['match.unavailable']],
   [/^no usable H\.264 encoder/, () => ['error.noEncoder']],
   [/^export GPU initialization failed:/, () => ['error.exportGpu']],
   [/^already in the export queue: (.+)$/, (m) => ['error.outputQueued', { path: m[1] }]],

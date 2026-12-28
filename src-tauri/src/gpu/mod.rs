@@ -22,6 +22,7 @@ struct VsOut {
     @location(0) uv: vec2f,
     @location(1) tint: vec4f,
     @location(2) @interpolate(flat) sampling: vec4f,
+    @location(3) @interpolate(flat) single_channel: f32,
 };
 
 // Only the diagnostic full-screen quad has fixed coordinates. The
@@ -86,7 +87,7 @@ fn vs(
     @location(1) uv: vec4f,
     @location(2) tint: vec4f,
     @location(3) texture_info: vec4f,
-    @location(4) canvas_width: f32,
+    @location(4) viewport_and_mask: vec2f,
 ) -> VsOut {
     var c = vec2f(0.0, 0.0);
     if vi == 1u {
@@ -104,8 +105,9 @@ fn vs(
         let sn = sin(angle);
         px = dst.xy + 0.5 * dst.zw + vec2f(cs * d.x - sn * d.y, sn * d.x + cs * d.y);
     }
-    let ndc = vec2f(px.x / canvas_width * 2.0 - 1.0, 1.0 - px.y / 1080.0 * 2.0);
+    let ndc = vec2f(px.x / viewport_and_mask.x * 2.0 - 1.0, 1.0 - px.y / 1080.0 * 2.0);
     var out: VsOut;
+    out.single_channel = viewport_and_mask.y;
     out.pos = vec4f(ndc, 0.0, 1.0);
     out.uv = mix(uv.xy, uv.zw, c);
     out.tint = tint;
@@ -170,14 +172,15 @@ fn fs(in: VsOut) -> @location(0) vec4f {
         return in.tint * disc_coverage(in.uv, in.sampling.x, in.sampling.z, in.sampling.w, aa);
     }
     if taps == 1.0 {
-        return textureSampleLevel(tex, samp, in.uv, lod) * in.tint;
+        let color = textureSampleLevel(tex, samp, in.uv, lod);
+        return select(color, color.rrrr, in.single_channel > 0.0) * in.tint;
     }
     var color = vec4f(0.0);
     for (var i = 0.0; i < taps; i += 1.0) {
         let offset = ((i + 0.5) / taps - 0.5) * in.sampling.zw;
         color += textureSampleLevel(tex, samp, in.uv + offset, lod);
     }
-    return color * in.tint / taps;
+    return select(color, color.rrrr, in.single_channel > 0.0) * in.tint / taps;
 }
 "#;
 

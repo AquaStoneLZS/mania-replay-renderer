@@ -329,11 +329,6 @@ fn setup_scene_assets(
     images: &HashMap<String, Vec<u8>>,
     info: &SceneInfo<'_>,
 ) -> Option<SceneFont> {
-    if let Some(bytes) = images.get("__bg__.png") {
-        if let Some(pm) = crate::render::decode_pixmap_bytes(bytes) {
-            gpu_skin.add_dynamic("__bg__", pm);
-        }
-    }
     // The native loader prepares the thumbnails and avatar.
     for (name, bytes) in images {
         let Some(stem) = name.strip_suffix(".png") else { continue };

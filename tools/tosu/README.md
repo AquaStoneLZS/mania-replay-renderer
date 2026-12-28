@@ -11,7 +11,7 @@ npm install --prefix tools/tosu --no-save --package-lock=false playwright-core@1
 node tools/tosu/pack.cjs tools/tosu/demo tools/tosu/demo.json ./tosu-demo
 ```
 
-1. 把生成的整个 `tosu-demo` 目录移到本机 osu!stable 的 `Skins` 下。也可以在运行命令时直接指定新皮肤的完整路径。
+1. 将 `tosu-demo` 中的 `skin.ini`、`tosu-hud.json` 和 `tosu-hud.png` 放在同一个 ZIP 包的根目录，在「设置 → 资源库」导入并保存到渲染器皮肤库。已安装 osu!stable 时，也可以直接把整个 `tosu-demo` 目录放入游戏的 `Skins`。
 2. 重新打开渲染器，在「设置 → 皮肤」里把面板放在已启用列表第一位，原皮肤放在下一位。用 stable 画面打开一份 4K 回放，切到 GPU 预览。
 3. 拖动进度条，查看右侧按键和判定计数。导出沿用同一配置。把面板移出已启用列表即可关闭，原皮肤文件保持不变。
 

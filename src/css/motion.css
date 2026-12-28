@@ -97,7 +97,7 @@
 }
 
 .recent-group.recent-enter {
-  animation: recent-enter var(--dur-in) var(--ease-out) both;
+  animation: recent-enter var(--dur-in) var(--ease-out) backwards;
   animation-delay: calc(var(--i, 0) * 28ms + var(--enter-shift, 0ms));
 }
 
@@ -145,13 +145,83 @@
 }
 
 .recent-rows.is-opening .recent-row {
-  animation: recent-row-in var(--dur-in) var(--ease-out) both;
+  animation: recent-row-in var(--dur-in) var(--ease-out) backwards;
   animation-delay: calc(var(--i, 0) * 30ms);
 }
 
 .recent-rows.is-closing {
   animation: recent-rows-close var(--dur-out) var(--ease-out) forwards;
 }
+
+/* Replay matching uses a native backdrop. Keep closing elements inert. */
+:is(#match-dialog, #skin-destination),
+:is(#match-dialog, #skin-destination)::backdrop {
+  transition:
+    opacity var(--dur-out) var(--ease-out),
+    scale var(--dur-in) var(--ease-out),
+    display var(--dur-out) allow-discrete,
+    overlay var(--dur-out) allow-discrete;
+}
+
+:is(#match-dialog, #skin-destination):not([open]),
+:is(#match-dialog, #skin-destination):not([open])::backdrop {
+  opacity: 0;
+  pointer-events: none;
+}
+
+:is(#match-dialog, #skin-destination):not([open]) {
+  scale: 0.95;
+  transition-duration: var(--dur-out);
+}
+
+@starting-style {
+  :is(#match-dialog, #skin-destination)[open],
+  :is(#match-dialog, #skin-destination)[open]::backdrop { opacity: 0; }
+  :is(#match-dialog, #skin-destination)[open] { scale: 0.95; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(#match-dialog, #skin-destination)::backdrop { transition: none; }
+}
+
+.match-target {
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    scale var(--dur-fast) var(--ease-out);
+}
+
+#match-dialog.is-over .match-target { scale: 1.025; }
+
+@keyframes drop-outline {
+  from { outline-offset: -12px; outline-color: transparent; }
+}
+
+.stage--drop-over .stage-canvas:not([hidden]) {
+  animation: drop-outline var(--dur-in) var(--ease-out);
+}
+
+@keyframes pack-in {
+  from { opacity: 0; translate: 0 -5px; }
+}
+
+.info-wedge-objects:not([hidden]),
+.info-pack:not([hidden]),
+#info-saved:not([hidden]) {
+  animation: pack-in var(--dur-in) var(--ease-out);
+}
+
+#info-save,
+#match-local { transition: scale var(--dur-fast) var(--ease-out); }
+
+#info-save:active:not(:disabled),
+#match-local:active { scale: 0.96; }
+
+@keyframes pack-saving {
+  to { rotate: 1turn; }
+}
+
+#info-save:disabled::before { animation: pack-saving 750ms linear infinite; }
 
 /* --- export dialog: scrim fades, the card pops up ----------------------------- */
 
@@ -328,14 +398,14 @@
     scale var(--dur-in) var(--ease-out);
 }
 
-.recent-card {
+.recent-card-art {
   transition:
     border-color var(--dur-fast) var(--ease-out),
     background var(--dur-fast) var(--ease-out),
     scale var(--dur-in) var(--ease-out);
 }
 
-.recent-row {
+.recent-row::before {
   transition:
     background var(--dur-fast) var(--ease-out),
     scale var(--dur-in) var(--ease-out);
@@ -352,6 +422,7 @@
   scale: 0.94;
 }
 
-:is(.recent-card, .recent-row):active {
+.recent-card:active .recent-card-art,
+.recent-row:active::before {
   scale: 0.985;
 }

@@ -16,6 +16,13 @@
   margin-bottom: calc(var(--dock-h, 64px) - 24px);
 }
 
+/* Keep brief import feedback away from the mode switch and search field. */
+#app:has(.drop-hint:not(.drop-hint--hidden), .drop-hint--overlay) > .status {
+  top: auto;
+  bottom: calc(var(--dock-h, 64px) + 10px);
+  z-index: 34;
+}
+
 /* The drop card narrows to a left column next to the list. */
 .start-screen .drop-hint-card {
   flex: 0 0 clamp(260px, 30%, 400px);
@@ -26,6 +33,57 @@
 .start-screen .drop-hint-title {
   text-wrap: balance;
 }
+
+/* The pending replay stays separate from the active preview. */
+#match-dialog {
+  margin: auto;
+  width: min(460px, 90vw);
+  max-height: 90vh;
+  padding: 24px;
+  border: 1px solid var(--osu-border);
+  border-radius: 14px;
+  color: var(--osu-text);
+  background: var(--osu-surface);
+  box-shadow: var(--shadow-pop);
+}
+
+#match-dialog::backdrop { background: #100b0ecc; }
+#match-title { margin: 0; font-size: 19px; font-weight: 500; }
+#match-dialog p { margin: 0; font-size: 14px; line-height: 1.55; }
+#match-reason.is-error { color: #ff99a9; }
+#match-dialog #match-replay {
+  margin: 6px 0 18px;
+  max-height: 4.65em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--osu-text-muted);
+  font-size: 13px;
+}
+
+.match-target {
+  margin: 14px 0 18px;
+  padding: 16px;
+  border: 1px dashed var(--lz-bg2);
+  border-radius: 8px;
+  background: var(--osu-bg);
+  text-align: center;
+}
+
+#match-dialog.is-over .match-target {
+  border-color: var(--osu-accent);
+  background: var(--osu-surface-hover);
+}
+
+.match-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.match-target .match-actions { margin-top: 12px; justify-content: center; }
+.match-actions .link-btn { align-self: center; min-height: 32px; }
 
 .start-screen .drop-hint-rule {
   width: 40px;
@@ -79,13 +137,47 @@
 .recent-head {
   display: flex;
   align-items: center;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
   padding: 0 22px 12px;
 }
 
+.recent-modes {
+  display: flex;
+  gap: 16px;
+}
+
 .recent-title {
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--osu-text-muted);
+  font: inherit;
   font-size: 18px;
   font-weight: 600;
+  cursor: pointer;
+  transition: color var(--dur-fast), border-color var(--dur-fast);
+}
+
+.recent-title:hover,
+.recent-title[aria-selected="true"] {
+  color: var(--osu-text);
+}
+
+.recent-title[aria-selected="true"] {
+  border-color: var(--osu-accent);
+}
+
+.recent-title:focus-visible {
+  outline: 2px solid var(--osu-accent);
+  outline-offset: 2px;
+}
+
+.recent-tabs[hidden],
+.songs-tools[hidden] {
+  display: none;
 }
 
 .recent-tabs {
@@ -235,6 +327,167 @@
   display: none;
 }
 
+#chart-filter-toggle[aria-expanded="true"] {
+  background: var(--osu-surface-hover);
+  color: var(--osu-accent);
+}
+
+.chart-filters:not([hidden]),
+.chart-chips:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 0 22px 12px;
+  color: var(--lz-light1);
+  font-size: 13px;
+}
+
+.chart-filters {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--osu-surface);
+}
+
+.chart-range,
+.chart-filters label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.chart-filters label {
+  font-size: 12px;
+  cursor: pointer;
+  accent-color: var(--osu-accent);
+}
+
+.chart-filters .qs-select,
+.chart-range input {
+  height: 30px;
+}
+
+.chart-range input {
+  box-sizing: border-box;
+  width: 74px;
+  padding: 0 6px;
+  border: 1px solid var(--osu-border);
+  border-radius: 6px;
+  background: var(--osu-bg);
+  color: var(--osu-text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.chart-range input:focus {
+  outline: 1px solid var(--osu-accent);
+}
+
+#chart-reset {
+  align-self: center;
+  margin-left: auto;
+}
+
+#chart-range-error {
+  flex-basis: 100%;
+  color: var(--osu-accent);
+}
+
+.chart-chips button {
+  border: 1px solid var(--osu-accent-dim);
+  border-radius: var(--radius-chip);
+  background: var(--osu-surface);
+  color: var(--osu-accent);
+  padding: 3px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.chart-chips button:hover {
+  background: var(--osu-surface-hover);
+}
+
+/* --- beatmap browser ------------------------------------------------------- */
+
+.songs-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 22px 12px;
+}
+
+.songs-tools .qs-select {
+  height: 30px;
+}
+
+.songs-tools .icon-btn {
+  width: 30px;
+  height: 30px;
+}
+
+.songs-tools .icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+  background: transparent;
+}
+
+.songs-pages {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  color: var(--osu-text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.songs-keys,
+.songs-version {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.songs-keys,
+.songs-auto {
+  color: var(--osu-accent);
+  font-weight: 600;
+}
+
+.songs-source-line {
+  flex-shrink: 0;
+  display: flex;
+  gap: 5px;
+}
+
+@media (max-width: 1200px) {
+  .recent-head, .recent-modes {
+    column-gap: 12px;
+  }
+
+  .recent-title {
+    font-size: 16px;
+  }
+
+  .recent-tab {
+    padding-inline: 10px;
+  }
+
+  /* Keep the close button next to the version even at the minimum width. */
+  .drop-hint--overlay .recent-head:has(.update-notice:not([hidden])) {
+    column-gap: 8px;
+  }
+
+  .drop-hint--overlay .recent-head:has(.update-notice:not([hidden])) .recent-tab {
+    padding-inline: 6px;
+  }
+
+  .drop-hint--overlay .update-notice {
+    font-size: 12px;
+  }
+}
+
 .recent-notes {
   max-height: 60%;
   overflow-y: auto;
@@ -338,22 +591,33 @@
   display: block;
   width: 100%;
   height: 78px;
-  padding: 0;
-  overflow: hidden;
-  border: 1px solid var(--osu-border);
-  border-radius: 8px;
-  background: var(--osu-surface);
+  padding: 1px;
+  border: 0;
+  background: transparent;
   color: var(--osu-text);
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transform: var(--lz-shear);
-  transition:
-    border-color var(--dur-fast) var(--ease-out),
-    background var(--dur-fast) var(--ease-out);
 }
 
-.recent-card:hover {
+/* Keep text out of transformed layers. Chromium can resample entire runs of
+   cards when expanding a group changes the scroll container's layers. */
+.recent-card-art,
+.recent-row::before {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform: var(--lz-shear);
+}
+
+.recent-card-art {
+  overflow: hidden;
+  border: 1px solid var(--osu-border);
+  border-radius: 8px;
+  background: var(--osu-surface);
+}
+
+.recent-card:hover .recent-card-art {
   border-color: var(--lz-bg2);
   background: var(--osu-surface-hover);
 }
@@ -363,7 +627,7 @@
   outline-offset: 2px;
 }
 
-.recent-group.is-expanded .recent-card {
+.recent-group.is-expanded .recent-card-art {
   border-color: var(--osu-accent);
 }
 
@@ -398,7 +662,6 @@
   gap: 3px;
   height: 100%;
   padding: 0 22px;
-  transform: var(--lz-unshear);
   min-width: 0;
 }
 
@@ -476,8 +739,8 @@
   to { box-shadow: 0 0 0 0 transparent, 0 0 0 transparent; }
 }
 
-.recent-card.is-flash,
-.recent-row.is-flash {
+.recent-card.is-flash .recent-card-art,
+.recent-row.is-flash::before {
   animation: recent-flash 2.4s var(--ease-out);
 }
 
@@ -491,6 +754,8 @@
 }
 
 .recent-row {
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -499,22 +764,23 @@
   padding: 0 16px;
   border: 0;
   border-radius: 6px;
-  background: var(--lz-panel);
+  background: transparent;
   color: var(--osu-text);
   font: inherit;
   font-size: 13px;
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
-  transform: var(--lz-shear);
-  transition: background var(--dur-fast) var(--ease-out);
 }
 
-.recent-row > * {
-  transform: var(--lz-unshear);
+.recent-row::before {
+  content: "";
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--lz-panel);
 }
 
-.recent-row:hover {
+.recent-row:hover::before {
   background: var(--osu-surface-hover);
 }
 
@@ -567,6 +833,11 @@
   padding: 0 5px;
   font-size: 11px;
   box-shadow: none;
+  transform: none;
+}
+
+.recent-mods .mod-tag > span {
+  transform: none;
 }
 
 .recent-row-player {

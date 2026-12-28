@@ -55,7 +55,7 @@ pub fn scan(realm: &Realm, data_dir: &Path) -> Result<Vec<RecentReplay>, String>
 }
 
 /// `Ruleset.ShortName` of a score or beatmap.
-fn ruleset_of(obj: &Obj<'_>) -> Result<Option<String>, String> {
+pub(crate) fn ruleset_of(obj: &Obj<'_>) -> Result<Option<String>, String> {
     Ok(obj.link("Ruleset")?.map(|r| r.string("ShortName")).transpose()?.flatten().map(str::to_string))
 }
 
@@ -78,7 +78,7 @@ fn replay_file(row: &Obj<'_>, data_dir: &Path) -> Result<Option<PathBuf>, String
     Ok(None)
 }
 
-fn beatmap_meta(beatmap: &Obj<'_>) -> Result<BeatmapMeta, String> {
+pub(crate) fn beatmap_meta(beatmap: &Obj<'_>) -> Result<BeatmapMeta, String> {
     let metadata = beatmap.link("Metadata")?;
     let text = |name: &str| -> Result<String, String> {
         Ok(metadata.map(|m| m.string(name)).transpose()?.flatten().unwrap_or_default().to_string())

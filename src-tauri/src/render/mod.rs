@@ -327,36 +327,46 @@ pub(crate) fn decode_pixmap_bytes(bytes: &[u8]) -> Option<Arc<Pixmap>> {
 }
 
 pub(crate) fn decode_pixmap_uncached(bytes: &[u8]) -> Option<Pixmap> {
-    let img = image::load_from_memory(bytes).ok()?;
-    let rgba = img.to_rgba8();
-    let (w, h) = (rgba.width(), rgba.height());
-    let mut pm = Pixmap::new(w, h)?;
-    // tiny-skia stores premultiplied RGBA8; convert in place.
-    let data = pm.data_mut();
-    for (dst, src) in data.chunks_exact_mut(4).zip(rgba.pixels()) {
-        let a = src[3] as u32;
-        dst[0] = ((src[0] as u32 * a) / 255) as u8;
-        dst[1] = ((src[1] as u32 * a) / 255) as u8;
-        dst[2] = ((src[2] as u32 * a) / 255) as u8;
-        dst[3] = a as u8;
+    let rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let size = tiny_skia::IntSize::from_wh(rgba.width(), rgba.height())?;
+    let mut data = rgba.into_raw();
+    // Hand the decoder's allocation to tiny-skia. Keep truncating the product.
+    for px in data.chunks_exact_mut(4) {
+        let a = px[3] as u32;
+        for channel in &mut px[..3] {
+            *channel = ((*channel as u32 * a) / 255) as u8;
+        }
     }
-    Some(pm)
+    Pixmap::from_vec(data, size)
 }
 
-/// Probe + decode one element file, warning on a decode failure (same
-/// message for statics and animation frames).
-fn decode_element_bytes(
-    kind: &ElementKind,
-    name: &str,
-    probe: &dyn Fn(&str) -> Option<Vec<u8>>,
-) -> Option<Arc<Pixmap>> {
-    probe(name).and_then(|bytes| decode_pixmap_bytes(&bytes)).or_else(|| {
-        eprintln!(
-            "warning: element {:?} failed to decode ({}), using fallback colour",
-            kind, name
-        );
-        None
-    })
+/// Resolved names include the skin layer. Share unmodified pixels across
+/// the CPU and GPU tables only while building one session.
+pub(crate) struct SkinPixels<'a> {
+    probe: crate::skin::elements::Probe<'a>,
+    files: std::collections::HashMap<String, Option<Arc<Pixmap>>>,
+}
+
+impl<'a> SkinPixels<'a> {
+    pub(crate) fn new(probe: crate::skin::elements::Probe<'a>) -> Self {
+        Self { probe, files: Default::default() }
+    }
+
+    pub(crate) fn get(&mut self, name: &str) -> Option<Arc<Pixmap>> {
+        if let Some(pm) = self.files.get(name) {
+            return pm.clone();
+        }
+        let pm = (self.probe)(name).and_then(|bytes| decode_pixmap_bytes(&bytes));
+        self.files.insert(name.to_owned(), pm.clone());
+        pm
+    }
+
+    pub(crate) fn element(&mut self, kind: &ElementKind, name: &str) -> Option<Arc<Pixmap>> {
+        self.get(name).or_else(|| {
+            eprintln!("warning: element {kind:?} failed to decode ({name}), using fallback colour");
+            None
+        })
+    }
 }
 
 /// Element texture + its load-time metadata (fallback colour, @2x marker,
@@ -435,6 +445,10 @@ impl StageRenderer {
     }
 
     pub fn with_probe(skin: &LoadedSkin, probe: &dyn Fn(&str) -> Option<Vec<u8>>) -> StageRenderer {
+        Self::with_pixels(skin, &mut SkinPixels::new(probe))
+    }
+
+    pub(crate) fn with_pixels(skin: &LoadedSkin, pixels: &mut SkinPixels<'_>) -> StageRenderer {
         // Decode frame sequences first; their file names are then skipped
         // in the static walk below (an animated kind has no static entry —
         // otherwise the HashMap insert would leave only the last frame).
@@ -453,7 +467,7 @@ impl StageRenderer {
                 .map(|name| {
                     let name = name.to_string_lossy().to_string();
                     frame_names.insert(name.clone());
-                    let pixmap = decode_element_bytes(kind, &name, probe);
+                    let pixmap = pixels.element(kind, &name);
                     build_texture(kind, &name, pixmap)
                 })
                 .collect();
@@ -466,11 +480,11 @@ impl StageRenderer {
             if frame_names.contains(&name) {
                 continue;
             }
-            let pixmap = decode_element_bytes(kind, &name, probe);
+            let pixmap = pixels.element(kind, &name);
             textures.insert(kind.clone(), build_texture(kind, &name, pixmap));
         }
         // 谱面 BG（hub 域 L0：伪键 __bg__.png；None = 无 BG）。
-        let bg_image = probe("__bg__.png").and_then(|bytes| decode_pixmap_bytes(&bytes));
+        let bg_image = pixels.get("__bg__.png");
         StageRenderer {
             skin_dir: skin.skin_dir.clone(),
             layout: skin.layout.clone(),
@@ -1992,6 +2006,19 @@ impl NoteData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decode_premultiplies_with_truncation_at_every_alpha() {
+        let src = image::RgbaImage::from_fn(256, 1, |x, _| image::Rgba([255, 127, 1, x as u8]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        src.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let pm = decode_pixmap_uncached(png.get_ref()).unwrap();
+        assert_eq!((pm.width(), pm.height()), (256, 1));
+        for (a, pixel) in pm.data().chunks_exact(4).enumerate() {
+            assert_eq!(pixel, [a as u8, (127 * a / 255) as u8, (a / 255) as u8, a as u8]);
+        }
+        assert!(decode_pixmap_uncached(&[]).is_none());
+    }
 
     #[test]
     fn white_stage_light_is_neutral_only_for_multiplication() {

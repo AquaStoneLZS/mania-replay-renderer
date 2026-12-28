@@ -2,8 +2,8 @@
 //! plain ZIP archives. Chart packs extract into the app's OWN library
 //! directory (never touching osu!'s Songs) and get MD5-indexed so .osr
 //! pairing and the song-select library treat imported charts exactly like
-//! Songs ones; skin packs extract into the osu! Skins directory so the
-//! existing scanner lists them. .7z is explicitly unsupported (UI hint).
+//! Songs ones; traditional skins can be staged for the renderer's own
+//! library or a stable Skins folder. .7z is explicitly unsupported (UI hint).
 //!
 //! Every extraction path is sanitized (no absolute/parent components) and
 //! bounded (per-file + total byte caps) before it touches the filesystem.
@@ -13,9 +13,11 @@ use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+mod owned_skin;
+
 /// Per-file extraction cap (256 MB) and total cap (2 GB) — zip-bomb guard.
 const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub(crate) const MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Maximum .osu metadata scan depth for nested packs (.zip containing
 /// .osz files) — one level of nesting is the documented contract.
@@ -31,6 +33,15 @@ pub struct IndexEntry {
     pub folder: String,
     pub title: String,
     pub artist: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title_unicode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub artist_unicode: String,
+    #[serde(default)]
+    pub creator: String,
+    /// Relative paths written by the importer, stored once per set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     pub version: String,
     /// CircleSize rounded — the key count for mania.
     pub keys: i32,
@@ -46,12 +57,14 @@ pub struct ImportReport {
     pub skin: bool,
     /// Final directory the pack landed in.
     pub dest: PathBuf,
+    pub focus_md5: Option<String>,
+    pub chart_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default)]
 struct LibraryIndex(Vec<IndexEntry>);
 
-fn sanitize_rel(name: &str) -> Option<PathBuf> {
+pub(crate) fn sanitize_rel(name: &str) -> Option<PathBuf> {
     let name = name.replace('\\', "/");
     if name.starts_with('/') || name.contains("../") || name.ends_with("/..") || name.contains('\0')
     {
@@ -71,7 +84,7 @@ fn sanitize_rel(name: &str) -> Option<PathBuf> {
     if out.as_os_str().is_empty() { None } else { Some(out) }
 }
 
-fn md5_hex(bytes: &[u8]) -> String {
+pub(crate) fn md5_hex(bytes: &[u8]) -> String {
     let mut h = Md5::new();
     h.update(bytes);
     let d = h.finalize();
@@ -81,13 +94,17 @@ fn md5_hex(bytes: &[u8]) -> String {
 /// Minimal [General]/[Metadata]/[Difficulty] scan (lenient: junk charts
 /// still import, they just carry no metadata) — a full Beatmap::parse is
 /// NOT required for indexing and would make import brittle.
-fn scan_osu_meta(text: &str) -> IndexEntry {
+pub(crate) fn scan_osu_meta(text: &str) -> IndexEntry {
     let mut entry = IndexEntry {
         md5: String::new(),
         path: String::new(),
         folder: String::new(),
         title: String::new(),
         artist: String::new(),
+        artist_unicode: String::new(),
+        title_unicode: String::new(),
+        creator: String::new(),
+        files: Vec::new(),
         version: String::new(),
         keys: 0,
         mode: 0,
@@ -106,30 +123,105 @@ fn scan_osu_meta(text: &str) -> IndexEntry {
             ("General", "Mode") => entry.mode = value.parse().unwrap_or(0),
             ("Metadata", "Title") => entry.title = value.to_string(),
             ("Metadata", "Artist") => entry.artist = value.to_string(),
+            ("Metadata", "TitleUnicode") => entry.title_unicode = value.to_string(),
+            ("Metadata", "ArtistUnicode") => entry.artist_unicode = value.to_string(),
+            ("Metadata", "Creator") => entry.creator = value.to_string(),
             ("Metadata", "Version") => entry.version = value.to_string(),
-            ("Difficulty", "CircleSize") => entry.keys = value.parse().unwrap_or(0),
+            ("Difficulty", "CircleSize") => entry.keys = value.parse::<f32>().unwrap_or(0.0).round() as i32,
             _ => {}
         }
     }
     entry
 }
 
-/// Walk one ZIP archive, extracting every member into `dest`. Nested
-/// .osz/.osk members up to `depth` recurse through `visit_nested`. Returns
-/// (files written, bytes written, whether skin.ini exists, nested pack paths).
+pub(crate) fn index_file(path: &Path, root: &Path, folder: &str) -> Option<IndexEntry> {
+    checked_entry(path, root, folder).ok().flatten()
+}
+
+/// Explicit package matching distinguishes an unreadable chart from a
+/// readable difficulty belonging to a different ruleset.
+pub(crate) fn checked_entry(path: &Path, root: &Path, folder: &str) -> Result<Option<IndexEntry>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("read chart: {e}"))?;
+    let mut entry = scan_osu_meta(text.trim_start_matches('\u{feff}'));
+    if entry.mode != 3 {
+        return if text.contains("[General]") { Ok(None) } else { Err("invalid chart".into()) };
+    }
+    entry.md5 = md5_hex(text.as_bytes());
+    entry.path = path.strip_prefix(root).map_err(|_| "invalid chart path")?.to_string_lossy().replace('\\', "/");
+    entry.folder = folder.to_owned();
+    Ok(Some(entry))
+}
+
+pub(crate) fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    meta.is_symlink()
+}
+
+// A custom library can already contain directories created outside the app.
+fn check_destination(root: &Path, relative: &Path) -> Result<(), String> {
+    let mut path = root.to_owned();
+    for part in relative {
+        path.push(part);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if is_link(&meta) => return Err("library: path".into()),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(format!("library: io: {e}")),
+        }
+    }
+    Ok(())
+}
+
+/// Permanent imports group nested archives before publishing them.
 fn extract_zip<R: Read + std::io::Seek>(
     reader: R,
     dest: &Path,
     depth: usize,
-) -> Result<(usize, u64, bool, Vec<(String, Vec<u8>)>), String> {
-    let mut archive = zip::ZipArchive::new(reader).map_err(|e| format!("zip open: {e}"))?;
-    let mut files = 0usize;
-    let mut total: u64 = 0;
-    let mut has_skin_ini = false;
+) -> Result<(Vec<PathBuf>, u64, bool, Vec<(String, Vec<u8>)>), String> {
+    let archive = zip::ZipArchive::new(reader).map_err(|e| format!("zip open: {e}"))?;
     let mut nested = Vec::new();
+    let mut remaining = MAX_TOTAL_BYTES;
+    let (files, skin) = extract_into(archive, dest, &mut remaining, |name, bytes, _| {
+        if depth < MAX_NEST_DEPTH {
+            nested.push((name, bytes));
+        }
+        Ok(())
+    })?;
+    Ok((files, MAX_TOTAL_BYTES - remaining, skin, nested))
+}
+
+/// A temporary import consumes one nested package at a time and charges
+/// its contents to the same extraction budget as the outer ZIP.
+pub(crate) fn extract_into<R: Read + std::io::Seek>(
+    archive: zip::ZipArchive<R>,
+    dest: &Path,
+    remaining: &mut u64,
+    mut nested: impl FnMut(String, Vec<u8>, &mut u64) -> Result<(), String>,
+) -> Result<(Vec<PathBuf>, bool), String> {
+    visit_zip(archive, Some(dest), remaining, |_, _| {}, |name, bytes, budget| {
+        nested(name.to_lowercase(), bytes, budget)
+    })
+}
+
+/// A read-only skin inspection needs the same sanitized member list as
+/// installation, but only has to inflate metadata and nested skin archives.
+fn visit_zip<R: Read + std::io::Seek>(
+    mut archive: zip::ZipArchive<R>,
+    dest: Option<&Path>,
+    remaining: &mut u64,
+    mut ini: impl FnMut(&Path, &[u8]),
+    mut nested: impl FnMut(String, Vec<u8>, &mut u64) -> Result<(), String>,
+) -> Result<(Vec<PathBuf>, bool), String> {
+    let mut files = Vec::new();
+    let mut has_skin_ini = false;
 
     for i in 0..archive.len() {
-        let mut member = archive.by_index(i).map_err(|e| format!("zip entry: {e}"))?;
+        let member = archive.by_index(i).map_err(|e| format!("zip entry: {e}"))?;
         if member.is_dir() {
             continue;
         }
@@ -139,37 +231,48 @@ fn extract_zip<R: Read + std::io::Seek>(
         // The header's declared size is untrusted: read through a take()
         // limit and judge by the ACTUAL byte count (a lying deflate member
         // must not inflate past the caps).
-        if member.size() > MAX_FILE_BYTES {
+        let limit = MAX_FILE_BYTES.min(*remaining);
+        if member.size() > limit {
             return Err("package too large".to_string());
+        }
+        let name = rel.to_string_lossy().replace('\\', "/");
+        let ext = rel.extension().unwrap_or_default();
+        let package = ext.eq_ignore_ascii_case("osz") || ext.eq_ignore_ascii_case("osk");
+        let skin_ini = rel.file_name().is_some_and(|n| n.eq_ignore_ascii_case("skin.ini"));
+        if dest.is_none() && !skin_ini && !package {
+            *remaining -= member.size();
+            files.push(rel);
+            continue;
         }
         let mut bytes = Vec::with_capacity(member.size().min(MAX_FILE_BYTES) as usize);
         member
-            .take(MAX_FILE_BYTES + 1)
+            .take(limit + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| format!("zip read: {e}"))?;
-        if bytes.len() as u64 > MAX_FILE_BYTES || total + bytes.len() as u64 > MAX_TOTAL_BYTES {
+        if bytes.len() as u64 > limit {
             return Err("package too large".to_string());
         }
-        total += bytes.len() as u64;
+        *remaining -= bytes.len() as u64;
 
-        let name_lower = rel.to_string_lossy().to_lowercase();
-        if name_lower.ends_with(".osz") || name_lower.ends_with(".osk") {
-            if depth < MAX_NEST_DEPTH {
-                nested.push((name_lower, bytes));
-            }
+        if package {
+            nested(name, bytes, remaining)?;
             continue;
         }
-        if name_lower.ends_with("skin.ini") {
+        if skin_ini {
             has_skin_ini = true;
+            ini(&rel, &bytes);
         }
-        let out_path = dest.join(&rel);
-        if let Some(parent) = out_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
+        if let Some(dest) = dest {
+            check_destination(dest, &rel)?;
+            let out_path = dest.join(&rel);
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
+            }
+            std::fs::write(&out_path, &bytes).map_err(|e| format!("write {}: {e}", rel.display()))?;
         }
-        std::fs::write(&out_path, &bytes).map_err(|e| format!("write {}: {e}", rel.display()))?;
-        files += 1;
+        files.push(rel);
     }
-    Ok((files, total, has_skin_ini, nested))
+    Ok((files, has_skin_ini))
 }
 
 /// Import a chart pack (.osz / .zip with .osu members) into the library:
@@ -180,66 +283,75 @@ pub fn import_chart_pack(
     library_root: &Path,
     pack_name: &str,
 ) -> Result<(ImportReport, Vec<IndexEntry>), String> {
-    let pack_dir = sanitize_rel(pack_name)
-        .map(|p| library_root.join(p))
-        .ok_or_else(|| "bad pack name".to_string())?;
-    let (_files, _total, _skin, nested) =
-        extract_zip(std::io::Cursor::new(bytes), &pack_dir, 0)?;
-    // Nested chart packs land as sibling packs (their own folder).
-    for (name, inner) in nested {
-        let stem = name.trim_end_matches(".osz").trim_end_matches(".zip").to_string();
-        let _ = import_chart_pack(&inner, library_root, &stem)?;
-    }
-
-    // (Re)index every mania .osu under this pack folder. The read-modify-
-    // write on index.json is serialized (Tauri commands run concurrently;
-    // two overlapping imports would otherwise lose entries) — the lock is
-    // scoped HERE, not around extraction, so nested packs recurse freely.
-    let charts = update_index(library_root, pack_name)?;
-
-    Ok((
-        ImportReport { charts, skin: false, dest: pack_dir },
-        read_index(library_root),
-    ))
-}
-
-/// Serialize all index.json read-modify-write cycles; also used implicitly
-/// by nested pack imports (each takes the lock for its own update).
-static INDEX_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Rebuild one pack's slice of the library index: drop every entry under
-/// `pack_name/` (RELATIVE path prefix — the index stores paths relative to
-/// the library root), then re-index what is actually on disk.
-fn update_index(library_root: &Path, pack_name: &str) -> Result<usize, String> {
+    static INDEX_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = INDEX_LOCK.lock().map_err(|e| format!("index lock: {e}"))?;
-    let mut index = read_index(library_root);
-    let pack_prefix = format!("{pack_name}/");
-    index.retain(|e| !e.path.starts_with(&pack_prefix));
-    let mut charts = 0usize;
-    let pack_dir = sanitize_rel(pack_name)
-        .map(|p| library_root.join(p))
-        .ok_or_else(|| "bad pack name".to_string())?;
-    for path in walk_osu(&pack_dir) {
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-        let mut entry = scan_osu_meta(text);
-        if entry.mode != 3 {
-            continue; // only mania charts enter the library index
+    let mut index = read_index(library_root)?;
+    let mut imported = std::collections::HashSet::new();
+    let mut packs = vec![(pack_name.to_string(), std::borrow::Cow::Borrowed(bytes))];
+    let mut depth = 0;
+    while !packs.is_empty() {
+        let mut next = Vec::new();
+        for (name, data) in packs {
+            let relative = sanitize_rel(&name).ok_or("bad pack name")?;
+            check_destination(library_root, &relative)?;
+            let pack_dir = library_root.join(&relative);
+            let (written, _, _, nested) = extract_zip(std::io::Cursor::new(data), &pack_dir, depth)?;
+            for (member, inner) in nested {
+                if let Some(stem) = member.strip_suffix(".osz") {
+                    next.push((stem.to_owned(), std::borrow::Cow::Owned(inner)));
+                }
+            }
+            update_pack(library_root, &name, &pack_dir, written, &mut index, &mut imported);
         }
-        let Ok(file_bytes) = std::fs::read(&path) else { continue };
-        entry.md5 = md5_hex(&file_bytes);
-        entry.path = path
-            .strip_prefix(library_root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        entry.folder = pack_name.to_string();
-        index.retain(|e| e.md5 != entry.md5); // re-import updates in place
-        index.push(entry);
-        charts += 1;
+        packs = next;
+        depth += 1;
     }
     write_index(library_root, &index)?;
-    Ok(charts)
+    // Only newly supplied difficulties count towards opening Auto. Reimporting
+    // one chart can leave other, older difficulties in the same directory.
+    let hits: Vec<_> = index.iter().filter(|e| imported.contains(&e.path)).collect();
+    let report = ImportReport {
+        charts: hits.len(),
+        dest: library_root.join(pack_name),
+        focus_md5: hits.first().map(|entry| entry.md5.clone()),
+        chart_path: hits.first().map(|entry| library_root.join(&entry.path)),
+        ..Default::default()
+    };
+    Ok((report, index))
+}
+
+fn update_pack(
+    root: &Path,
+    name: &str,
+    dir: &Path,
+    written: Vec<PathBuf>,
+    index: &mut Vec<IndexEntry>,
+    imported: &mut std::collections::HashSet<String>,
+) {
+    let mut files = std::collections::BTreeSet::new();
+    index.retain(|entry| {
+        if entry.folder.replace('\\', "/") != name {
+            return true;
+        }
+        files.extend(entry.files.iter().map(|p| p.replace('\\', "/")));
+        false
+    });
+    for path in written {
+        let relative = format!("{name}/{}", path.to_string_lossy().replace('\\', "/"));
+        if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("osu")) {
+            imported.insert(relative.clone());
+        }
+        files.insert(relative);
+    }
+    for path in walk_osu(dir) {
+        if let Some(entry) = index_file(&path, root, name) {
+            index.retain(|e| e.md5 != entry.md5);
+            index.push(entry);
+        }
+    }
+    if let Some(entry) = index.iter_mut().find(|entry| entry.folder == name) {
+        entry.files = files.into_iter().collect();
+    }
 }
 
 /// Recursively list .osu files under `dir` (bounded by the walk itself —
@@ -249,7 +361,11 @@ fn walk_osu(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else { return out };
     for e in entries.flatten() {
         let p = e.path();
-        if p.is_dir() {
+        let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+        if is_link(&meta) {
+            continue;
+        }
+        if meta.is_dir() {
             out.extend(walk_osu(&p));
         } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("osu")) {
             out.push(p);
@@ -258,22 +374,59 @@ fn walk_osu(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The stable Skins folder a skin pack extracts into. Only skin packs need
-/// the osu! folder; chart packs go to the app's own library.
-pub fn stable_skins_root(osu_path: &str) -> Result<PathBuf, String> {
-    if osu_path.is_empty() {
-        return Err("osu! installation not found — set it in settings first".to_string());
-    }
-    Ok(Path::new(osu_path).join("Skins"))
-}
-
-/// Import a skin pack (.osk) into `<skins_root>/<skin name>` — the name
-/// comes from skin.ini [General] Name when present, else the pack stem.
+/// Compatibility entry point for callers that require conflicts to fail.
 pub fn import_skin_pack(
     bytes: &[u8],
     skins_root: &Path,
     pack_name: &str,
 ) -> Result<ImportReport, String> {
+    owned_skin::check_root(skins_root, false)?;
+    let mut has_ini = false;
+    let names = install_skins(skins_root, false, |stage| {
+        let mut skins = Vec::new();
+        let mut budget = MAX_TOTAL_BYTES;
+        owned_skin::read_pack(std::io::Cursor::new(bytes), Some(stage), pack_name, 0, &mut skins, &mut budget)?;
+        has_ini = skins.iter().any(|skin| skin.has_ini);
+        Ok(skins)
+    })?;
+    Ok(ImportReport { skin: has_ini, dest: skins_root.join(&names[0]), ..Default::default() })
+}
+
+/// Preserve input order and archive order, including duplicate skin names.
+pub fn inspect_skin_packs(paths: &[PathBuf]) -> Result<Vec<String>, String> {
+    Ok(owned_skin::read_packs(paths, None)?.into_iter()
+        .map(|skin| skin.name.to_string_lossy().into_owned()).collect())
+}
+
+pub fn install_skin_packs(
+    paths: &[PathBuf],
+    root: &Path,
+    owned: bool,
+    expected: &[String],
+) -> Result<Vec<String>, String> {
+    owned_skin::check_root(root, owned)?;
+    install_skins(root, true, |stage| {
+        let skins = owned_skin::read_packs(paths, Some(stage))?;
+        if skins.len() != expected.len() || skins.iter().zip(expected)
+            .any(|(skin, name)| skin.name.to_str() != Some(name.as_str()))
+        {
+            return Err("skin selection changed".into());
+        }
+        Ok(skins)
+    })
+}
+
+struct StagedSkin {
+    source: PathBuf,
+    name: PathBuf,
+    has_ini: bool,
+}
+
+fn install_skins(
+    skins_root: &Path,
+    reuse: bool,
+    prepare: impl FnOnce(&Path) -> Result<Vec<StagedSkin>, String>,
+) -> Result<Vec<String>, String> {
     static STAGE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static PUBLISH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     use std::io::ErrorKind;
@@ -292,90 +445,51 @@ pub fn import_skin_pack(
         }
     };
     let result = (|| {
-        let mut skins = Vec::new();
-        stage_skin_pack(bytes, &stage, pack_name, 0, &mut skins)?;
-        let Some((first, _)) = skins.first() else {
+        let skins = prepare(&stage)?;
+        if skins.is_empty() {
             return Err("empty skin package".to_string());
-        };
+        }
         let _guard = PUBLISH_LOCK.lock().map_err(|e| format!("skin import lock: {e}"))?;
-        for (name, _) in &skins {
-            match std::fs::symlink_metadata(root.join(name)) {
-                Ok(_) => return Err(format!("skin already exists: {}", name.display())),
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("skin destination: {e}")),
-            }
-        }
-        for (index, (name, _)) in skins.iter().enumerate() {
-            if let Err(e) = std::fs::rename(stage.join(name), root.join(name)) {
-                for (published, _) in skins[..index].iter().rev() {
-                    if let Err(rollback) = std::fs::rename(root.join(published), stage.join(published)) {
-                        return Err(format!("skin install: {e}; skin rollback: {rollback}"));
-                    }
-                }
-                return Err(format!("skin install: {e}"));
-            }
-        }
-        Ok(ImportReport {
-            charts: 0,
-            skin: skins.iter().any(|(_, has_ini)| *has_ini),
-            dest: skins_root.join(first),
-        })
+        publish_skins(&root, &skins, reuse)
     })();
     let _ = std::fs::remove_dir_all(&stage);
     result
 }
 
-fn stage_skin_pack(
-    bytes: &[u8],
-    stage: &Path,
-    pack_name: &str,
-    depth: usize,
-    skins: &mut Vec<(PathBuf, bool)>,
-) -> Result<(), String> {
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
-        .map_err(|e| format!("zip open: {e}"))?;
-    let mut skin_name = String::new();
-    for i in 0..archive.len() {
-        let member = archive.by_index(i).map_err(|e| format!("zip entry: {e}"))?;
-        if member.name().eq_ignore_ascii_case("skin.ini") {
-            if member.size() > MAX_FILE_BYTES {
-                return Err("package too large".to_string());
-            }
-            let mut text = String::new();
-            if member.take(MAX_FILE_BYTES + 1).read_to_string(&mut text).is_ok() {
-                for line in text.lines() {
-                    let line = line.trim();
-                    if let Some(rest) = line.strip_prefix("Name:") {
-                        skin_name = rest.trim().to_string();
-                        break;
-                    }
+fn publish_skins(root: &Path, skins: &[StagedSkin], reuse: bool) -> Result<Vec<String>, String> {
+    let mut names = Vec::with_capacity(skins.len());
+    let mut published = Vec::new();
+    let result = (|| {
+        for skin in skins {
+            let (name, reused) = if reuse {
+                owned_skin::destination(root, skin)?
+            } else {
+                match std::fs::symlink_metadata(root.join(&skin.name)) {
+                    Ok(_) => return Err(format!("skin already exists: {}", skin.name.display())),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (skin.name.clone(), false),
+                    Err(e) => return Err(format!("skin destination: {e}")),
                 }
+            };
+            if !reused {
+                let dest = root.join(&name);
+                std::fs::rename(&skin.source, &dest).map_err(|e| format!("skin install: {e}"))?;
+                published.push((dest, &skin.source));
             }
-            break;
+            names.push(name.to_string_lossy().into_owned());
+        }
+        Ok(names)
+    })();
+    if let Err(e) = &result {
+        // Existing identical skins never enter this rollback list.
+        for (dest, source) in published.into_iter().rev() {
+            if let Err(rollback) = std::fs::rename(dest, source) {
+                return Err(format!("{e}; skin rollback: {rollback}"));
+            }
         }
     }
-    drop(archive);
-    if skin_name.is_empty() {
-        skin_name = pack_name.to_string();
-    }
-    let name = sanitize_rel(&skin_name)
-        .filter(|p| p.components().count() == 1)
-        .ok_or_else(|| "bad skin name".to_string())?;
-    let dest = stage.join(&name);
-    std::fs::create_dir(&dest).map_err(|e| format!("skin staging directory: {e}"))?;
-    let (files, _, has_skin_ini, nested) = extract_zip(std::io::Cursor::new(bytes), &dest, depth)?;
-    if files == 0 {
-        std::fs::remove_dir(&dest).map_err(|e| format!("skin staging directory: {e}"))?;
-    } else {
-        skins.push((name, has_skin_ini));
-    }
-    for (name, inner) in nested {
-        if let Some(stem) = name.rsplit('/').next().and_then(|name| name.strip_suffix(".osk")) {
-            stage_skin_pack(&inner, stage, stem, depth + 1, skins)?;
-        }
-    }
-    Ok(())
+    result
 }
+
 
 fn index_path(library_root: &Path) -> PathBuf {
     library_root.join("index.json")
@@ -387,40 +501,61 @@ fn index_path(library_root: &Path) -> PathBuf {
 pub fn sniff_zip_kind(bytes: &[u8]) -> Result<&'static str, String> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|e| format!("zip open: {e}"))?;
+    archive_kind(&mut archive, false)
+}
+
+pub(crate) fn archive_kind<R: Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    reject_mixed: bool,
+) -> Result<&'static str, String> {
     let mut kind: Option<&'static str> = None;
     for i in 0..archive.len() {
         let member = archive.by_index(i).map_err(|e| format!("zip entry: {e}"))?;
         let name = member.name().replace('\\', "/").to_lowercase();
-        let base = name.rsplit('/').next().unwrap_or(&name).to_string();
-        if base == "skin.ini" || name.ends_with(".osk") {
-            kind = Some("skin");
-            break;
+        let base = name.rsplit('/').next().unwrap_or(&name);
+        let found = if base == "skin.ini" || name.ends_with(".osk") {
+            "skin"
+        } else if name.ends_with(".osu") || name.ends_with(".osz") {
+            "chart"
+        } else {
+            continue;
+        };
+        if !reject_mixed {
+            return Ok(found);
         }
-        if name.ends_with(".osu") || name.ends_with(".osz") {
-            kind = Some("chart");
-            break;
+        if kind.is_some_and(|prior| prior != found) {
+            return Err("mixed chart and skin package".into());
         }
+        kind = Some(found);
     }
     kind.ok_or_else(|| "cannot tell chart pack from skin pack — rename to .osz/.osk".to_string())
 }
 
-pub fn read_index(library_root: &Path) -> Vec<IndexEntry> {
+fn read_index(library_root: &Path) -> Result<Vec<IndexEntry>, String> {
     match std::fs::read(index_path(library_root)) {
-        Ok(bytes) => serde_json::from_slice::<LibraryIndex>(&bytes).unwrap_or_default().0,
-        Err(_) => Vec::new(),
+        Ok(bytes) => serde_json::from_slice::<LibraryIndex>(&bytes)
+            .map(|index| index.0)
+            .map_err(|_| "library: index".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("library: io: {e}")),
     }
 }
 
-fn write_index(library_root: &Path, entries: &[IndexEntry]) -> Result<(), String> {
+pub(crate) fn write_index(library_root: &Path, entries: &[IndexEntry]) -> Result<(), String> {
+    use std::io::Write;
     std::fs::create_dir_all(library_root).map_err(|e| format!("mkdir library: {e}"))?;
     let json = serde_json::to_string_pretty(&LibraryIndex(entries.to_vec()))
         .map_err(|e| format!("index serialize: {e}"))?;
-    // Atomic replace (temp + rename): a crash mid-write must not leave a
-    // truncated index — read_index would silently swallow that into an
-    // empty library.
-    let tmp = library_root.join("index.json.tmp");
-    std::fs::write(&tmp, json).map_err(|e| format!("index write: {e}"))?;
-    std::fs::rename(&tmp, index_path(library_root)).map_err(|e| format!("index rename: {e}"))
+    // Keep the previous index intact if writing the replacement fails.
+    let tmp = library_root.join(format!("index-{}.json.tmp", std::process::id()));
+    let mut out = std::fs::File::create_new(&tmp).map_err(|e| format!("index create: {e}"))?;
+    let written = out.write_all(json.as_bytes()).and_then(|_| out.sync_all());
+    drop(out);
+    let result = written.and_then(|_| std::fs::rename(&tmp, index_path(library_root)));
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result.map_err(|e| format!("index write: {e}"))
 }
 
 #[cfg(test)]
@@ -472,15 +607,35 @@ mod tests {
     }
 
     #[test]
-    fn only_skin_packs_need_the_osu_folder() {
-        // Chart packs import into the app library with no osu! folder at all.
-        let root = temp_root("no-osu-chart");
-        let (report, index) = import_chart_pack(&make_osz("Test.osu", SAMPLE_OSU), &root, "pack").unwrap();
-        assert_eq!((report.charts, index.len()), (1, 1));
-        let _ = std::fs::remove_dir_all(&root);
-        // Skin packs are refused without one, with the wording the UI translates.
-        assert!(stable_skins_root("").unwrap_err().starts_with("osu! installation not found"));
-        assert_eq!(stable_skins_root("X:\\osu!").unwrap(), Path::new("X:\\osu!").join("Skins"));
+    fn nested_import_reports_only_incoming_mania_difficulties_for_navigation() {
+        let root = temp_root("navigate");
+        let chart = SAMPLE_OSU.replace("Title:Test Map", "Title:Test Map\nCreator:Mapper\nTitleUnicode:测试");
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("group/pack.osz", opts).unwrap();
+        zip.write_all(&make_osz("old.osu", &chart)).unwrap();
+        let archive = zip.finish().unwrap().into_inner();
+        let (report, index) = import_chart_pack(&archive, &root, "bundle").unwrap();
+        assert_eq!(report.charts, 1);
+        assert_eq!(report.chart_path.unwrap(), root.join("group/pack/old.osu"));
+        assert_eq!(report.focus_md5.as_ref(), Some(&index[0].md5));
+        assert_eq!(index[0].creator, "Mapper");
+        assert_eq!(index[0].title_unicode, "测试");
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for name in ["easy", "hard", "standard"] {
+            zip.start_file(format!("{name}.osu"), opts).unwrap();
+            let mut text = chart.replace("Normal", name);
+            if name == "standard" {
+                text = text.replace("Mode: 3", "Mode: 0");
+            }
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        let (report, index) = import_chart_pack(&zip.finish().unwrap().into_inner(), &root, "group/pack").unwrap();
+        assert_eq!(report.charts, 2);
+        assert_eq!(index.len(), 3);
+        assert!(index.iter().any(|e| Some(&e.md5) == report.focus_md5.as_ref() && e.version != "4K Normal"));
+        assert_eq!(index.iter().map(|e| e.files.len()).sum::<usize>(), 4);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -570,14 +725,14 @@ mod tests {
         let two = format!("{SAMPLE_OSU}256,192,200,1,0\n");
         let _ = import_chart_pack(&make_osz("a.osu", SAMPLE_OSU), &root, "pack").unwrap();
         let _ = import_chart_pack(&make_osz("b.osu", &two), &root, "pack").unwrap();
-        assert_eq!(read_index(&root).len(), 2);
+        assert_eq!(read_index(&root).unwrap().len(), 2);
         // The pack on disk loses one chart and gains a renamed one; a
         // re-import must clear the ghost (the retain prefix, not just the
         // MD5 dedup, does that).
         let _ = std::fs::remove_file(root.join("pack").join("a.osu"));
         let osz = make_osz("c.osu", &SAMPLE_OSU.replace("4K Normal", "4K Another"));
         let _ = import_chart_pack(&osz, &root, "pack").unwrap();
-        let index = read_index(&root);
+        let index = read_index(&root).unwrap();
         assert_eq!(index.len(), 2); // b.osu + c.osu — a.osu's ghost is gone
         assert!(index.iter().all(|e| !e.path.ends_with("a.osu")));
         let _ = std::fs::remove_dir_all(&root);

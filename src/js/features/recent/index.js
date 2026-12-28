@@ -28,6 +28,8 @@ import { invoke, unwrap, localizeError } from '../../core/ipc.js';
 import { isLoading } from '../../core/loading.js';
 import { MOD_TYPES } from '../info/index.js';
 import { play as playSound } from '../../core/sfx.js';
+import { createSongs } from './songs.js';
+import { createFilters } from './filters.js';
 
 const POLL_MS = 3000;
 const PAGE = 200;
@@ -53,6 +55,10 @@ let toastDetail = null;
 let searchInput = null;
 let searchCount = null;
 let searchClear = null;
+let modes = null;
+let songs = null;
+let filters = null;
+let browsing = false;
 
 let data = null; // last recent_replays_list reply (replays normalised to an array)
 let listError = null; // last list failure (text), null after a success
@@ -84,7 +90,7 @@ const newIds = new Set(); // NEW tags, kept for this run
 const flashIds = new Set(); // highlighted once, on the next render
 const groupsByMd5 = new Map(); // md5 -> group of the last render
 const thumbUrls = new Map(); // md5 -> dataUrl | null (resolved)
-const thumbPending = new Set(); // md5 with a request in flight
+let thumbPending = new Set(); // replaced on a library change
 let thumbObserver = null;
 let moreObserver = null;
 let toastEntry = null;
@@ -157,7 +163,7 @@ function statusSource() {
 }
 
 function setBusy() {
-  listEl.classList.toggle('is-busy', searching && !!query);
+  listEl.classList.toggle('is-busy', !browsing && searching && !!query);
 }
 
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -274,6 +280,7 @@ async function poll() {
 }
 
 function loadMore() {
+  if (browsing) return;
   if (query) {
     if (!currentFound()?.hasMore || searchNoGrowth || searching) return;
     searchGrowthFrom = found.replays.length;
@@ -331,9 +338,10 @@ async function fetchSearch() {
   }
 }
 
-function setQuery(text) {
+function setQuery() {
   clearTimeout(searchTimer);
-  const next = text.trim();
+  const next = filters.query();
+  if (browsing) return songs.setSearch(next);
   if (next === query) return;
   query = next;
   searchSeq += 1;
@@ -354,13 +362,13 @@ function setQuery(text) {
 function clearSearch() {
   searchInput.value = '';
   searchClear.hidden = true;
-  setQuery('');
+  setQuery();
 }
 
 function onSearchInput() {
   searchClear.hidden = !searchInput.value;
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => setQuery(searchInput.value), SEARCH_DEBOUNCE_MS);
+  searchTimer = setTimeout(setQuery, SEARCH_DEBOUNCE_MS);
 }
 
 // The start screen is on screen (no session, or the overlay over one).
@@ -376,25 +384,26 @@ function isField(node) {
 // (or Ctrl+F) goes to the search box, Esc clears a search before it closes
 // the overlay; while the overlay is up no other key reaches a shortcut.
 function onKeyCapture(e) {
+  if (document.querySelector('#library-dialog[open]')) return;
   // An input method composing (Esc cancels its candidates, Enter commits):
   // leave the key to it; the overlay still keeps it from shortcuts.
   if (e.isComposing || e.keyCode === 229) {
     if (overlayOpen) e.stopPropagation();
     return;
   }
-  if (e.key === 'Enter' && e.target === searchInput) setQuery(searchInput.value);
+  if (e.key === 'Enter' && e.target === searchInput) setQuery();
   const s = store.get();
   const shown = startScreenShown() && !s.drawerOpen && !s.exporting;
   if (shown) {
     const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
-    if (plain && tabsEl.contains(e.target) && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    if (plain && (tabsEl.contains(e.target) || modes.contains(e.target)) && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       // Handle this before the overlay swallows shortcuts or the player seeks.
       e.preventDefault();
       e.stopPropagation();
-      const tabs = [...tabsEl.children];
+      const tabs = [...e.target.parentElement.children];
       const step = e.key === 'ArrowRight' ? 1 : -1;
       const next = tabs[(tabs.indexOf(e.target) + step + tabs.length) % tabs.length];
-      setFilter(next.dataset.filter);
+      next.click();
       next.focus();
       return;
     }
@@ -411,7 +420,12 @@ function onKeyCapture(e) {
       searchInput.focus();
       return;
     }
-    if (e.key === 'Escape' && (searchInput.value || query)) {
+    if (e.key === 'Escape' && filters.close()) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (e.key === 'Escape' && searchInput.value) {
       e.preventDefault();
       e.stopPropagation();
       clearSearch();
@@ -435,12 +449,28 @@ function paintThumb(node, url) {
   }
 }
 
-async function loadThumb(md5, id) {
+function clearThumbs() {
+  thumbUrls.clear();
+  thumbPending = new Set();
+}
+
+function background(md5, id, folder) {
+  const bg = el('div', { class: 'recent-card-bg', 'data-md5': md5, 'data-id': id, 'data-folder': folder });
+  if (thumbUrls.has(md5)) paintThumb(bg, thumbUrls.get(md5));
+  else thumbObserver.observe(bg);
+  return el('div', { class: 'recent-card-art', 'aria-hidden': 'true' }, bg);
+}
+
+async function loadThumb(md5, id, folder) {
   if (thumbUrls.has(md5) || thumbPending.has(md5)) return;
-  thumbPending.add(md5);
+  const pending = thumbPending;
+  pending.add(md5);
   const generation = data?.generation;
   try {
-    const { dataUrl } = unwrap(await invoke('recent_replay_thumb', { id }));
+    const { dataUrl } = unwrap(await (folder
+      ? invoke('song_thumb', { folder })
+      : invoke('recent_replay_thumb', { id })));
+    if (pending !== thumbPending) return;
     // A miss answered for an older list is not kept: that list change may
     // have brought the chart in.
     if (dataUrl || data?.generation === generation) thumbUrls.set(md5, dataUrl || null);
@@ -449,7 +479,7 @@ async function loadThumb(md5, id) {
   } catch (e) {
     /* not cached: a later scroll-in asks again */
   } finally {
-    thumbPending.delete(md5);
+    pending.delete(md5);
   }
   const url = thumbUrls.get(md5);
   if (!url) return;
@@ -463,7 +493,7 @@ function onThumbVisible(entries) {
     if (!entry.isIntersecting) continue;
     const node = entry.target;
     thumbObserver.unobserve(node);
-    void loadThumb(node.dataset.md5, node.dataset.id);
+    if (node.isConnected) void loadThumb(node.dataset.md5, node.dataset.id, node.dataset.folder);
   }
 }
 
@@ -516,9 +546,7 @@ function buildGroup(group) {
   const newest = group.replays[0];
   const map = group.beatmap;
   const expanded = group.md5 === expandedMd5;
-  const bg = el('div', { class: 'recent-card-bg', 'data-md5': group.md5, 'data-id': newest.id });
-  if (thumbUrls.has(group.md5)) paintThumb(bg, thumbUrls.get(group.md5));
-  else thumbObserver.observe(bg);
+  const bg = background(group.md5, newest.id);
   const stars = map && Number.isFinite(map.stars) ? `${map.stars.toFixed(2)}★` : null;
   const count = group.replays.length;
   const isNew = group.replays.some((r) => newIds.has(r.id));
@@ -563,7 +591,7 @@ function refreshSources() {
   listEpoch += 1;
   noGrowth = searchNoGrowth = false;
   growthFrom = searchGrowthFrom = null;
-  thumbUrls.clear();
+  void songs.invalidate();
   void fetchList();
   if (query) {
     found = null;
@@ -613,6 +641,7 @@ function sourceNote(source, error, compact) {
 }
 
 function renderNotes() {
+  if (browsing) return;
   notesEl.replaceChildren();
   if (listError) {
     notesEl.append(el('div', { class: 'recent-note' }, [
@@ -640,7 +669,7 @@ function renderNotes() {
 }
 
 function render() {
-  if (!listEl) return;
+  if (!listEl || browsing) return;
   renderNotes();
   searchCount.textContent = '';
   const scroll = listEl.scrollTop;
@@ -669,7 +698,7 @@ function render() {
       // conclude "no match".
       if (!available) nodes.push(emptyState('recent.unavailable'));
       else if (!query) nodes.push(emptyState('recent.empty'));
-      else if (currentFound()) nodes.push(emptyState('recent.noMatch', { query }));
+      else if (currentFound()) nodes.push(emptyState(query === searchInput.value.trim() ? 'recent.noMatch' : 'recent.filteredEmpty', { query }));
       else nodes.push(el('div', { class: 'recent-empty' }, el('p', { text: t('recent.searching') })));
     }
     for (const group of groups) {
@@ -782,6 +811,55 @@ function setFilter(next) {
   render();
 }
 
+// --- switching between recent replays and the beatmap library -------------------
+
+function setMode(showSongs, focusMd5) {
+  if (browsing === showSongs && !focusMd5) return;
+  clearTimeout(searchTimer);
+  browsing = showSongs;
+  for (const tab of modes.children) {
+    const active = (tab.id === 'songs-title') === browsing;
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+    if (active) listEl.setAttribute('aria-labelledby', tab.id);
+  }
+  tabsEl.hidden = browsing;
+  filters.switchTo(browsing, !!focusMd5);
+  searchClear.hidden = !searchInput.value;
+  setBusy();
+  if (browsing) {
+    moreObserver.disconnect();
+    return songs.show(focusMd5, filters.query());
+  }
+  songs.hide();
+  listEl.scrollTop = 0;
+  alignFilter();
+  if (filters.query() !== query) return setQuery();
+  render();
+}
+
+async function showImported(md5) {
+  ctx.drawer.close();
+  await ctx.skins.settled();
+  // A skin change triggered by closing Settings can finish before its
+  // loading card fades. The overlay cannot open until the card is gone.
+  while (isLoading()) await new Promise(requestAnimationFrame);
+  showOverlay();
+  await setMode(true, md5);
+}
+
+async function openChart(path) {
+  ctx.drawer.close();
+  await ctx.skins.settled();
+  if (store.get().exporting) {
+    store.setStatus(t('export.busy'));
+    return false;
+  }
+  hideOverlay();
+  hideToast();
+  return ctx.sessions.openAutoSession(path, false, 1.0);
+}
+
 // --- opening -------------------------------------------------------------------
 
 async function openEntry(entry) {
@@ -812,7 +890,7 @@ function showOverlay() {
   for (const node of inerted) node.inert = true;
   dropHint.classList.add('drop-hint--overlay');
   closeBtn.hidden = false;
-  listEl.scrollTop = 0; // newest first
+  if (!browsing) listEl.scrollTop = 0; // newest first
   updateTimes();
   playSound('UI/overlay-pop-in');
   closeBtn.focus({ preventScroll: true });
@@ -885,6 +963,9 @@ function refreshLabels() {
   closeBtn.title = close;
   closeBtn.setAttribute('aria-label', close);
   tabsEl.setAttribute('aria-label', t('recent.filterLabel'));
+  modes.setAttribute('aria-label', label);
+  songs.labels();
+  filters.labels();
   searchInput.placeholder = t('recent.searchPlaceholder');
   searchInput.setAttribute('aria-label', t('recent.searchPlaceholder'));
   const clear = t('recent.searchClear');
@@ -901,6 +982,7 @@ export default {
     listEl = $('recent-list');
     notesEl = $('recent-notes');
     tabsEl = $('recent-tabs');
+    modes = $('recent-modes');
     closeBtn = $('recent-close');
     dockBtn = $('dock-recent-btn');
     toast = $('recent-toast');
@@ -909,7 +991,15 @@ export default {
     searchInput = $('recent-search');
     searchCount = $('recent-search-count');
     searchClear = $('recent-search-clear');
+    filters = createFilters(searchInput, onSearchInput);
     thumbObserver = new IntersectionObserver(onThumbVisible, { root: listEl, rootMargin: '200px 0px' });
+    songs = createSongs({
+      list: listEl, notes: notesEl, count: searchCount, background, clearThumbs,
+      thumbObserver, foldAway, open: openChart,
+    });
+    ctx.recent = { showImported, openChart, libraryChanged: refreshSources };
+    $('recent-title').addEventListener('click', () => setMode(false));
+    $('songs-title').addEventListener('click', () => setMode(true));
     moreObserver = new IntersectionObserver((entries) => {
       if (entries.some((e) => e.isIntersecting)) loadMore();
     }, { root: listEl, rootMargin: '300px 0px' });
@@ -952,7 +1042,7 @@ export default {
   },
   onState(s) {
     // Any session load (drop, dock picker, a pick here) ends the overlay.
-    if (overlayOpen && (!s.open || isLoading())) hideOverlay();
+    if (overlayOpen && (!s.open || isLoading() || s.drawerOpen)) hideOverlay();
     if (s.open !== lastOpen) {
       lastOpen = s.open;
       dockBtn.disabled = !s.open;

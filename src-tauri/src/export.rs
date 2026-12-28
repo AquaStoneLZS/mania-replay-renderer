@@ -139,10 +139,7 @@ pub fn load(
         },
     };
     // The song select lists the same set as the preview's.
-    let (ss_entries, ss_folder) = match &replay {
-        Some(_) => play_input::replay_set(&entries, &chart_md5, &files),
-        None => play_input::auto_set(&entries, &chart_md5, &chart_path, &files),
-    };
+    let (ss_entries, ss_folder) = play_input::chart_set(&entries, &chart_md5, &chart_path, &files, osu_root);
     let rate = match (source, &replay) {
         (Source::Auto { rate, .. }, _) => *rate,
         (_, replay) => replay.as_ref().map_or(1.0, |(_, replay)| replay.rate()),

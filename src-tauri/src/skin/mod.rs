@@ -614,6 +614,9 @@ pub fn layer_key(layer: usize, rel: &str) -> String {
     format!("skin{layer}/{rel}")
 }
 
+/// One bit per ordinary grade intentionally omitted from the session byte map.
+pub(crate) const UNUSED_SMALL_GRADES: &str = "__unused_small_grades__";
+
 /// (kind, resource name, source dll part). The part selects
 /// `osu!{part}.dll` and its `osu_{part}.ResourcesStore.resources`.
 const STABLE_EFFECTS: [(ElementKind, &str, &str); 4] = [
@@ -714,6 +717,14 @@ fn resolve_stack(probe: elements::Probe, keys: usize, valid: impl Fn(&str) -> bo
                 kinds.push(kind.clone());
             }
         }
+    }
+
+    // An omitted badge must not fall back, appear missing, or occupy a slot
+    // when another element (e.g. NoteImage0) uses the same file.
+    if let Some([unused]) = probe(UNUSED_SMALL_GRADES).as_deref() {
+        kinds.retain(|kind| !matches!(
+            kind, ElementKind::RankingGradeSmall { grade } if *unused & (1u8 << *grade) != 0
+        ));
     }
 
     let mut out = LoadedSkin {

@@ -8,27 +8,29 @@ use tauri::{AppHandle, Manager};
 use super::run_blocking;
 use crate::{lazer, shell, skin, wrap_err, wrap_ok};
 
-#[tauri::command]
-pub(crate) fn skins_list(osu_path: String) -> Value {
-    wrap_ok(json!({ "skins": shell::skin_scanner::scan_skins(&osu_path) }))
+mod folders;
+pub(super) use folders::{Folders, stable_root};
+
+pub(super) fn owned_skin_root(app: &AppHandle) -> Result<PathBuf, String> {
+    let root = app.path().app_local_data_dir().map_err(|e| format!("no app data dir: {e}"))?.join("skins");
+    super::storage::check_directory(&root, true, false).map_err(|_| "bad skin directory")?;
+    Ok(root)
 }
 
 #[tauri::command]
-pub(crate) fn skin_ini_read(osu_path: String, skin_name: String) -> Value {
-    let skin_dir = shell::osu_path::get_skin_path(&osu_path, &skin_name);
+pub(crate) fn skins_list(app: AppHandle, osu_path: String) -> Value {
+    let folders = Folders::new(&app, stable_root(&osu_path));
+    wrap_ok(json!({ "skins": folders.list(false) }))
+}
+
+#[tauri::command]
+pub(crate) fn skin_ini_read(app: AppHandle, osu_path: String, skin_name: String) -> Value {
+    let skin_dir = match Folders::new(&app, stable_root(&osu_path)).resolve(&skin_name) {
+        Ok(dir) => dir,
+        Err(e) => return wrap_err(&e),
+    };
     let sections = shell::ini_reader::read_skin_ini(&skin_dir.to_string_lossy());
     wrap_ok(json!({ "sections": sections }))
-}
-
-/// The skin stack for a list of skin folder names (top priority first);
-/// the built-in default skin is always the bottom layer.
-pub(super) fn skin_stack(osu_path: &str, skin_names: &[String]) -> skin::SkinStack {
-    let dirs: Vec<PathBuf> = skin_names
-        .iter()
-        .filter(|name| !name.is_empty() && !name.contains(['/', '\\']) && *name != "..")
-        .map(|name| shell::osu_path::get_skin_path(osu_path, name))
-        .collect();
-    skin::SkinStack::new(&dirs)
 }
 
 /// Skin sound file for UI moments (results applause, osu 官方 wiki
@@ -38,7 +40,11 @@ pub(super) fn skin_stack(osu_path: &str, skin_names: &[String]) -> skin::SkinSta
 /// the stack that has one, as base64, or nulls when none does (silent
 /// degradation; the built-in default skin ships no sounds).
 #[tauri::command]
-pub(crate) fn skin_sound_read(osu_path: String, skin_names: Vec<String>, names: Vec<String>) -> Value {
+pub(crate) async fn skin_sound_read(app: AppHandle, osu_path: String, skin_names: Vec<String>, names: Vec<String>) -> Value {
+    run_blocking(move || read_sound(app, osu_path, skin_names, names)).await
+}
+
+fn read_sound(app: AppHandle, osu_path: String, skin_names: Vec<String>, names: Vec<String>) -> Value {
     use base64::Engine as _;
     let engine = base64::engine::general_purpose::STANDARD;
     // The names come from our own frontend list; refuse separators anyway
@@ -48,7 +54,11 @@ pub(crate) fn skin_sound_read(osu_path: String, skin_names: Vec<String>, names: 
         .map(String::as_str)
         .filter(|name| !name.contains('\\') && !name.contains('/') && !name.contains(".."))
         .collect();
-    let found = skin_stack(&osu_path, &skin_names)
+    let dirs = match Folders::new(&app, stable_root(&osu_path)).stack(&skin_names) {
+        Ok(dirs) => dirs,
+        Err(e) => return wrap_err(&e),
+    };
+    let found = skin::SkinStack::new(&dirs)
         .find_file(&names)
         .and_then(|(name, path)| Some((name, std::fs::read(path).ok()?)));
     match found {
@@ -124,15 +134,52 @@ pub(crate) async fn lazer_ui_samples() -> Value {
     .await
 }
 
-/// Import domain: .osz / .osk / .zip. Chart packs extract
-/// into the app's own library directory (never osu!'s Songs) with an .osu
-/// MD5 index; skin packs extract into the osu! Skins directory (the skin
-/// list picks them up on the next scan). .7z is explicitly unsupported.
-/// Entry points: the drawer's import button and dropping the file anywhere.
-/// In lazer render mode a skin pack goes into the lazer-mode skin store
-/// instead, imported by lazer's rules ([`lazer::skin::import`]).
+/// Only offer the stable destination for an available client. Recheck
+/// the folder when the user confirms, without redirecting a stale choice.
 #[tauri::command]
-pub(crate) fn import_package(app: AppHandle, osu_path: String, path: String, render_mode: Option<String>) -> Value {
+pub(crate) async fn inspect_skin_import(paths: Vec<PathBuf>, osu_path: String) -> Value {
+    run_blocking(move || match shell::import::inspect_skin_packs(&paths) {
+        Ok(names) => wrap_ok(json!({ "names": names, "stable": stable_root(&osu_path).is_some() })),
+        Err(e) => wrap_err(&e),
+    }).await
+}
+
+#[tauri::command]
+pub(crate) async fn install_skin_import(
+    app: AppHandle, paths: Vec<PathBuf>, osu_path: String, expected: Vec<String>, destination: String,
+) -> Value {
+    run_blocking(move || {
+        let (root, owned) = match destination.as_str() {
+            "renderer" => match owned_skin_root(&app) {
+                Ok(dir) => (dir, true),
+                Err(e) => return wrap_err(&e),
+            },
+            "stable" => match stable_root(&osu_path) {
+                Some(dir) => (dir.join("Skins"), false),
+                None => return wrap_err("stable skin destination unavailable"),
+            },
+            _ => return wrap_err("bad skin directory"),
+        };
+        match shell::import::install_skin_packs(&paths, &root, owned, &expected) {
+            Ok(names) => {
+                let ids: Vec<_> = names.into_iter().map(|name| {
+                    if owned { format!("local:{name}") } else { name }
+                }).collect();
+                wrap_ok(json!({ "ids": ids }))
+            }
+            Err(e) => wrap_err(&e),
+        }
+    }).await
+}
+
+/// Traditional skin archives are routed to the destination picker before
+/// extraction. Native lazer exports keep their skininfo.json import rules.
+#[tauri::command]
+pub(crate) async fn import_package(app: AppHandle, path: String, render_mode: Option<String>) -> Value {
+    run_blocking(move || import_package_blocking(app, path, render_mode)).await
+}
+
+fn import_package_blocking(app: AppHandle, path: String, render_mode: Option<String>) -> Value {
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
         Err(e) => return wrap_err(&format!("cannot read package: {e}")),
@@ -157,7 +204,14 @@ pub(crate) fn import_package(app: AppHandle, osu_path: String, path: String, ren
         },
         _ => return wrap_err("unsupported package type — use .osz/.osk/.zip"),
     };
-    if kind == "skin" && render_mode.as_deref() == Some("lazer") {
+    if kind == "skin" {
+        let native = render_mode.as_deref() == Some("lazer")
+            && zip::ZipArchive::new(std::io::Cursor::new(&bytes)).is_ok_and(|archive| {
+                archive.file_names().any(|name| name.eq_ignore_ascii_case("skininfo.json"))
+            });
+        if !native {
+            return wrap_ok(json!({ "kind": "traditional" }));
+        }
         let name = Path::new(&path).file_name().map_or_else(|| stem.clone(), |n| n.to_string_lossy().into_owned());
         return match lazer_skin_store(&app).and_then(|store| {
             lazer::skin::import::import(&name, lazer::skin::import::zip_entries(&bytes)?, &store)
@@ -171,24 +225,19 @@ pub(crate) fn import_package(app: AppHandle, osu_path: String, path: String, ren
             Err(e) => wrap_err(&e),
         };
     }
-    let result = match kind {
-        // Only a stable skin pack needs the osu! folder; chart packs live in
-        // the app's own library.
-        "skin" => shell::import::stable_skins_root(&osu_path)
-            .and_then(|root| shell::import::import_skin_pack(&bytes, &root, &stem))
-            .map(|r| (r, Vec::new())),
-        _ => {
-            let library_root = match app.path().app_local_data_dir() {
-                Ok(d) => d.join("library"),
-                Err(e) => return wrap_err(&format!("no app data dir: {e}")),
-            };
-            shell::import::import_chart_pack(&bytes, &library_root, &stem)
-        }
+    let Ok(_guard) = super::storage::WRITE_LOCK.lock() else {
+        return wrap_err("library: io");
     };
-    match result {
+    let library_root = match super::storage::import_root(&app) {
+        Ok(root) => root,
+        Err(e) => return wrap_err(&e),
+    };
+    match shell::import::import_chart_pack(&bytes, &library_root, &stem) {
         Ok((report, _)) => wrap_ok(json!({
             "kind": kind,
             "charts": report.charts,
+            "focusMd5": report.focus_md5,
+            "chartPath": report.chart_path,
             "dest": report.dest.to_string_lossy(),
         })),
         Err(e) => wrap_err(&e),
@@ -228,11 +277,7 @@ pub(crate) fn lazer_skins_list(app: AppHandle, osu_path: String) -> Value {
             skins.push(json!({ "id": format!("import:{}", skin.id), "name": name, "group": "imported" }));
         }
     }
-    if !osu_path.is_empty() {
-        for skin in shell::skin_scanner::scan_skins(&osu_path) {
-            skins.push(json!({ "id": format!("stable:{}", skin.name), "name": skin.name, "group": "stable" }));
-        }
-    }
+    skins.extend(Folders::new(&app, stable_root(&osu_path)).list(true));
     wrap_ok(json!({
         "skins": skins,
         "current": format!("lazer:{current}"),
@@ -240,16 +285,21 @@ pub(crate) fn lazer_skins_list(app: AppHandle, osu_path: String) -> Value {
     }))
 }
 
-/// Import one stable skin folder into the lazer-mode store, as lazer's
+/// Import one traditional skin folder into the lazer-mode store, as lazer's
 /// "import from stable" does; returns its `import:<id>`.
 #[tauri::command]
-pub(crate) fn lazer_skin_import_folder(app: AppHandle, osu_path: String, folder: String) -> Value {
+pub(crate) async fn lazer_skin_import_folder(app: AppHandle, osu_path: String, folder: String) -> Value {
+    run_blocking(move || import_folder(app, osu_path, folder)).await
+}
+
+fn import_folder(app: AppHandle, osu_path: String, folder: String) -> Value {
     use lazer::skin::import;
-    if folder.is_empty() || folder.contains(['/', '\\']) || folder == ".." {
-        return wrap_err("invalid skin folder");
-    }
-    let dir = shell::osu_path::get_skin_path(&osu_path, &folder);
-    match lazer_skin_store(&app).and_then(|store| import::import(&folder, import::folder_entries(&dir)?, &store)) {
+    let dir = match Folders::new(&app, stable_root(&osu_path)).resolve(&folder) {
+        Ok(dir) => dir,
+        Err(e) => return wrap_err(&e),
+    };
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    match lazer_skin_store(&app).and_then(|store| import::import(&name, import::folder_entries(&dir)?, &store)) {
         Ok(done) => wrap_ok(json!({ "id": format!("import:{}", done.skin.id), "reused": done.reused })),
         Err(e) => wrap_err(&e),
     }

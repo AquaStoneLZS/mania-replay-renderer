@@ -279,7 +279,7 @@ input[type="range"].dock-slider:active::-webkit-slider-thumb {
   background: var(--osu-accent);
 }
 
-.panel-select.qs-select:disabled,
+.qs-select:disabled,
 input[type="range"].dock-slider:disabled {
   cursor: not-allowed;
   opacity: 0.45;
@@ -585,28 +585,6 @@ input[type="range"].dock-slider:disabled {
 
 /* --- settings drawer internals (docs/dev/frontend.md §7) ----------------------------- */
 
-/* Beatmap metadata shares the same alignment as the controls. */
-.info-card {
-  margin: 0;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 10px 12px;
-  align-content: start;
-  font-size: 13px;
-}
-
-.info-card dt {
-  color: var(--osu-text-muted);
-}
-
-.info-card dd {
-  text-align: right;
-  margin: 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  font-variant-numeric: tabular-nums;
-}
-
 /* Slider head (label + value readout), shared by every labelled slider. */
 .rate-head {
   display: flex;
@@ -650,9 +628,86 @@ input[type="range"].dock-slider:disabled {
   width: 100%;
 }
 
-/* 计分模式：三选一 chip 组（V1 / V2 / V3）。 */
-.score-mode-block {
-  margin-top: 4px;
+/* Reset the adjacent value without adding another row. */
+.rate-head:has(.compact-reset) {
+  align-items: center;
+  gap: 6px;
+}
+
+.rate-head:has(.compact-reset) .rate-value {
+  margin-left: auto;
+}
+
+.compact-reset {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  padding: 4px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--osu-text-muted);
+  cursor: pointer;
+}
+
+.compact-reset svg {
+  width: 16px;
+}
+
+.compact-reset:enabled:hover {
+  background: var(--osu-surface-hover);
+  color: var(--osu-accent);
+}
+
+.compact-reset:disabled,
+.score-mode-btn:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+#quick-scroll-row,
+#quick-more {
+  padding-top: 8px;
+  border-top: 1px solid var(--osu-border);
+}
+
+#quick-more summary {
+  color: var(--osu-text-muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+#quick-more[open] summary {
+  margin-bottom: 10px;
+}
+
+#score-mode-reset {
+  display: block;
+  margin: 6px 0 0 auto;
+}
+
+#score-mode-reset:disabled {
+  color: var(--osu-text-muted);
+  opacity: 0.55;
+}
+
+#quick-render-hint {
+  align-self: end;
+  margin-top: -6px;
+}
+
+#skip-hint:empty {
+  display: none;
+}
+
+#quick-skip select {
+  width: 146px;
+}
+
+.replay-panel :is(button, summary, select):focus-visible {
+  outline: 2px solid var(--osu-accent);
+  outline-offset: 2px;
 }
 
 /* lazer segmented control: dark trough, the active block accent-filled. */
@@ -690,7 +745,7 @@ input[type="range"].dock-slider:disabled {
   font-weight: 600;
 }
 
-/* Auto switch (播放 tab): label + a small toggle. */
+/* Label with a small toggle. */
 .auto-switch-row {
   display: flex;
   align-items: center;
@@ -932,12 +987,12 @@ input[type="range"].dock-slider:disabled {
   align-self: flex-end;
 }
 
-#performance summary {
+#performance summary, #resources summary {
   cursor: pointer;
   padding: 6px 0;
 }
 
-#performance summary::marker {
+#performance summary::marker, #resources summary::marker {
   color: var(--osu-accent);
 }
 
@@ -1069,6 +1124,15 @@ input[type="range"].dock-slider:disabled {
   color: var(--osu-accent);
 }
 
+.skin-item.is-imported .skin-item-name {
+  color: var(--osu-accent);
+  font-weight: 600;
+}
+
+.skin-item.is-imported:not(.is-active):not(:hover) {
+  background: color-mix(in srgb, var(--osu-accent) 8%, transparent);
+}
+
 .skin-item-name {
   flex: 1;
   min-width: 0;
@@ -1077,7 +1141,7 @@ input[type="range"].dock-slider:disabled {
   white-space: nowrap;
 }
 
-/* lazer mode: where an available skin comes from. */
+/* Source of an available skin. */
 .skin-item-meta {
   flex-shrink: 0;
   font-size: 11px;
@@ -1177,8 +1241,7 @@ input[type="range"].dock-slider:disabled {
   color: var(--osu-accent);
 }
 
-/* Replay panel quick button: looks like the panel's selects, opens the
-   skins page instead of a dropdown. */
+/* Quick skin picker trigger. */
 .skin-quick-btn {
   display: inline-flex;
   align-items: center;
@@ -1927,3 +1990,56 @@ input[type="range"].dock-slider:disabled {
 .guide-card :focus-visible {
   outline-color: var(--osu-text);
 }
+
+.library-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--osu-text-muted);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.library-line button { flex: none; }
+.library-line, #library-folders { grid-column: 1 / -1; }
+#library-folders:empty { display: none; }
+#library-folders .library-line { padding: 6px 0; border-top: 1px solid var(--osu-border); }
+#library-status { color: var(--osu-rank-s); overflow-wrap: anywhere; }
+
+:is(#library-dialog, #skin-destination) {
+  margin: auto;
+  padding: 24px;
+  width: min(470px, 90vw);
+  max-height: 90vh;
+  border: 1px solid var(--osu-border);
+  border-radius: 14px;
+  color: var(--osu-text);
+  background: var(--osu-surface);
+  box-shadow: 0 18px 70px #0008;
+}
+
+:is(#library-dialog, #skin-destination)::backdrop { background: #100b0ecc; }
+#library-title, #skin-found { font-size: 19px; font-weight: 500; margin: 0; }
+body:has(#skin-destination[open]) #load-card { visibility: hidden; }
+#skin-found-names { max-height: 5em; overflow: auto; }
+#library-target, #skin-found-names { margin: 8px 0 18px; overflow-wrap: anywhere; font-size: 13px; color: var(--lz-light1); }
+:is(#library-dialog, #skin-destination) form:not([hidden]) { display: grid; gap: 8px; }
+:is(#library-dialog, #skin-destination) button[value=""] { margin-top: 6px; justify-self: end; }
+:is(#library-dialog, #skin-destination) button:not(.qs-btn) {
+  display: grid;
+  gap: 4px;
+  padding: 12px 15px;
+  text-align: left;
+  background: var(--osu-surface-hover);
+  color: inherit;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font: inherit;
+  cursor: pointer;
+}
+:is(#library-dialog, #skin-destination) button:not(.qs-btn):is(:hover, :focus-visible) { border-color: var(--osu-accent); }
+:is(#library-dialog, #skin-destination) strong { font-size: 14px; font-weight: 500; }
+:is(#library-dialog, #skin-destination) button:is([value="migrate"], [value="renderer"]) strong { color: var(--osu-accent); }
+:is(#library-dialog, #skin-destination) span { color: var(--osu-text-muted); font-size: 12px; line-height: 1.5; }

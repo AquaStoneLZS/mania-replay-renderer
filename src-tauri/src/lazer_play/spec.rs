@@ -212,6 +212,10 @@ pub struct SceneSpec {
     pub argon_hud: Option<super::hud::argon::ArgonAssets>,
     #[serde(default)]
     pub textures: Vec<TextureRef>,
+    /// First registration wins for shared textures. Boundaries for select
+    /// and its nested results range, without sending asset paths to diagnostics.
+    #[serde(default)]
+    pub texture_boundaries: [usize; 3],
     #[serde(default)]
     pub fonts: Fonts,
     /// Per hit result, worst first (Miss, Meh, Ok, Good, Great, Perfect).
@@ -284,6 +288,7 @@ impl SceneSpec {
             modern_hud: None,
             argon_hud: None,
             textures: Vec::new(),
+            texture_boundaries: [0; 3],
             fonts: Fonts::default(),
             judgements: default_judgements(),
             legacy: None,

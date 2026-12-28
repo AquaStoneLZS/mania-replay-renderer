@@ -91,6 +91,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(std::sync::Mutex::new(commands::library::DbResident::default()))
         .manage(commands::export::ExportQueue::default())
+        .manage(commands::temporary::Temporary::default())
         .manage(commands::recent::RecentState::default())
         // Closing mid-export cancels the queue first; its worker closes the
         // window once the running job's temporary files are gone.
@@ -99,9 +100,12 @@ pub fn run() {
                 if window.state::<commands::export::ExportQueue>().close() {
                     api.prevent_close();
                 }
+            } else if matches!(event, tauri::WindowEvent::Destroyed) {
+                commands::temporary::clear(window.app_handle());
             }
         })
         .setup(|app| {
+            commands::temporary::init(app.handle());
             let config = shell::config_store::load(app.handle());
             lazer::install::set_data_override(config.lazer_data_path.map(Into::into));
             if let Some(p) = &config.osu_path {
@@ -124,7 +128,12 @@ pub fn run() {
             commands::skins::lazer_sample_read,
             commands::library::songs_list,
             commands::library::song_diffs,
+            commands::library::song_thumb,
+            commands::storage::library_info,
+            commands::storage::library_change,
             commands::library::scores_list,
+            commands::skins::inspect_skin_import,
+            commands::skins::install_skin_import,
             commands::skins::import_package,
             commands::skins::lazer_skins_list,
             commands::skins::lazer_skin_import_folder,
@@ -133,8 +142,12 @@ pub fn run() {
             commands::settings::config_save,
             commands::settings::log_write,
             commands::settings::diagnostics_text,
+            commands::settings::open_log_folder,
             commands::settings::fonts_list,
             commands::settings::fonts_import,
+            commands::preview::prepare_replay,
+            commands::temporary::save_beatmap,
+            commands::temporary::release_beatmap,
             commands::preview::preview_load_bytes,
             commands::preview::preview_load_chart,
             commands::preview::scene_fonts,

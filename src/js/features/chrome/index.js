@@ -28,12 +28,18 @@ const ZONE_PAD = 40;
 let drawer = null;
 let widgets = null; // { dock, wedge, panel }: elements
 let pinBtn = null;
+let infoToggle;
+let infoObjects;
+let infoPack;
+let saveButton;
+let lastSaved = null;
 let lastMoveAt = Date.now();
 let inWindow = true;
 let cursor = { x: -1, y: -1 };
 let showAll = false;
 let pinned = false;
 let held = []; // widgets the first-run guide keeps up
+let panelUntil = 0;
 let introUntil = 0;
 let introPending = false; // a session opened; start the window once it has loaded
 let lastSessionKey = null;
@@ -46,6 +52,12 @@ function inWedgeZone() {
   const w = widgets.wedge;
   return cursor.x <= w.offsetLeft + w.offsetWidth + ZONE_PAD
     && cursor.y <= w.offsetTop + w.offsetHeight + ZONE_PAD;
+}
+
+function expandObjects(expanded) {
+  infoToggle.setAttribute('aria-expanded', String(expanded));
+  infoObjects.hidden = !expanded;
+  infoPack.hidden = !expanded || !store.get().tempId;
 }
 
 function evaluate() {
@@ -62,12 +74,13 @@ function evaluate() {
       || (fresh && cursor.y > window.innerHeight - BOTTOM_BAND),
     wedge: !!s.open && !s.drawerOpen && (showAll || held.includes('wedge') || hovered.wedge || focus('wedge')
       || Date.now() < introUntil || (fresh && inWedgeZone())),
-    panel: showAll || held.includes('panel') || pinned || hovered.panel || focus('panel')
+    panel: showAll || Date.now() < panelUntil || held.includes('panel') || pinned || hovered.panel || focus('panel')
       || (fresh && cursor.x > window.innerWidth - RIGHT_BAND),
   };
   for (const key of Object.keys(want)) {
     if (want[key] === lastShown[key]) continue;
     lastShown[key] = want[key];
+    if (key === 'wedge' && !want[key]) expandObjects(false);
     widgets[key].classList.toggle('is-shown', want[key]);
   }
   drawer.classList.toggle('is-shown', !!s.drawerOpen);
@@ -91,6 +104,22 @@ export default {
   init(ctx) {
     drawer = $('drawer');
     widgets = { dock: $('dock'), wedge: $('info-wedge'), panel: $('replay-panel') };
+    infoToggle = $('info-toggle');
+    infoObjects = $('info-objects');
+    infoPack = $('info-pack');
+    saveButton = $('info-save');
+    saveButton.addEventListener('click', async () => {
+      saveButton.disabled = true;
+      try {
+        await ctx.import.saveBeatmap();
+      } finally {
+        saveButton.disabled = false;
+      }
+    });
+    infoToggle.addEventListener('click', (event) => {
+      expandObjects(infoObjects.hidden);
+      if (event.detail) infoToggle.blur(); // Pointer clicks leave Space for playback.
+    });
     pinBtn = $('panel-pin');
     refreshLabels();
     document.documentElement.addEventListener('mousemove', (e) => {
@@ -115,6 +144,10 @@ export default {
       pinBtn.blur(); // keep Space = play/pause
     });
     ctx.chrome = {
+      revealPanel() {
+        panelUntil = Date.now() + INTRO_MS;
+        evaluate();
+      },
       toggleAll() {
         showAll = !showAll;
         evaluate();
@@ -129,12 +162,21 @@ export default {
     setInterval(evaluate, 1000);
   },
   onState(s) {
+    // Tab can reveal the wedge only when there is a visible session to inspect.
+    const inert = !s.open || s.drawerOpen;
+    if (widgets.wedge.inert !== inert) widgets.wedge.inert = inert;
     // A newly opened session shows its info for a moment
     // (docs/dev/frontend.md §4) — timed from the end of the
     // load (the session gate), not from `open` flipping.
-    const sessionKey = s.open ? `${s.sessionKind}|${s.osrPath}|${s.chartPath}|${s.title}|${s.version}` : null;
+    const sessionKey = s.open ? `${s.sessionKind}|${s.osrPath}|${s.chartPath}|${s.replayChartPath}|${s.tempId}|${s.title}|${s.version}` : null;
+    if (lastSaved !== s.tempSaved) {
+      lastSaved = s.tempSaved;
+      $('info-temporary').hidden = saveButton.hidden = s.tempSaved;
+      $('info-saved').hidden = !s.tempSaved;
+    }
     if (sessionKey !== lastSessionKey) {
       lastSessionKey = sessionKey;
+      expandObjects(false);
       if (sessionKey) introPending = true;
     }
     if (s.locale !== lastLocale) {

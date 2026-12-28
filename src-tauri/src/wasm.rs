@@ -375,6 +375,12 @@ impl WasmPreview {
     pub fn set_render_mode(&mut self, mode: &str) -> Result<(), JsValue> {
         let mode = crate::session::RenderMode::parse(mode).map_err(|e| JsValue::from_str(&e))?;
         self.session.set_render_mode(mode);
+        if mode == crate::session::RenderMode::Stable {
+            self.session.release_lazer_preview();
+            if let Some(renderer) = self.gpu_renderer.as_mut() {
+                renderer.release_lazer();
+            }
+        }
         Ok(())
     }
 
@@ -394,6 +400,11 @@ impl WasmPreview {
     #[wasm_bindgen(js_name = gpuSpriteCount)]
     pub fn gpu_sprite_count(&self) -> u32 {
         self.session.gpu_sprite_count()
+    }
+
+    #[wasm_bindgen(js_name = resourceStats)]
+    pub fn resource_stats(&self) -> String {
+        self.session.resource_stats(self.gpu_renderer.as_ref())
     }
 
     #[wasm_bindgen(js_name = renderState)]
@@ -439,8 +450,8 @@ impl WasmPreview {
     }
 
     /// Meta for the UI: keys, duration, scroll, bpm, rate, missing report,
-    /// plus the note census (plain notes vs LN heads) for the drawer's
-    /// chart info card (mania has no circle/slider/spinner split — the
+    /// plus the note census (plain notes vs LN heads) for the
+    /// beatmap details (mania has no circle/slider/spinner split — the
     /// honest object counts ARE tap/LN).
     #[wasm_bindgen(js_name = meta)]
     pub fn meta(&self) -> JsValue {

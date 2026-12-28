@@ -1,14 +1,18 @@
 // Settings and configuration. The pipeline toggle lives in core/preview-pipeline.js.
 
+import { initLibrary } from './library.js';
 import { el, $ } from '../../core/dom.js';
 import { pickDirectory, pickFile, pickFiles, errorMessage, saveConfig, invoke, unwrap } from '../../core/ipc.js';
 import { applyOffsets, applyRenderMode } from '../../core/loop.js';
 import { playbackOffsets, RENDER_MODES } from '../../core/store.js';
+import { resourceLines } from '../../core/preview-perf.js';
 
 let ctx = null;
 let dirBtn = null;
 let langSelect = null;
 let renderModeSelect = null;
+let quickModes;
+let lastRenderMode;
 let fontSelect = null;
 let fontHint = null;
 let fontFamilies = [];
@@ -28,28 +32,36 @@ let globalOffsetControl;
 let localOffsetControl;
 let offsetSave = Promise.resolve();
 
-function offsetControl(id, commit) {
-  const slider = $(id);
-  const value = $(`${id}-value`);
-  const reset = $(`${id}-reset`);
+function offsetControl(ids, commit) {
+  const controls = ids.map(id => ({
+    slider: $(id), value: $(`${id}-value`), reset: $(`${id}-reset`),
+  }));
   let shownValue;
-  function readout() {
-    const ms = Number(slider.value);
+  function readout(ms) {
     const label = `${ms > 0 ? '+' : ''}${ms} ms`;
-    value.textContent = label;
-    slider.setAttribute('aria-valuetext', label);
+    for (const { slider, value } of controls) {
+      if (slider.value !== String(ms)) slider.value = String(ms);
+      value.textContent = label;
+      slider.setAttribute('aria-valuetext', label);
+    }
   }
-  slider.addEventListener('input', readout);
-  slider.addEventListener('change', () => commit(Number(slider.value)));
-  reset.addEventListener('click', () => commit(null));
+  for (const { slider, reset } of controls) {
+    // Mirror the drag immediately, but rebase the audio clock only on commit.
+    slider.addEventListener('input', () => readout(Number(slider.value)));
+    slider.addEventListener('change', () => commit(Number(slider.value)));
+    slider.addEventListener('pointerup', () => slider.blur());
+    reset.addEventListener('click', () => {
+      commit(null);
+      reset.blur();
+    });
+  }
   return {
     render(ms) {
       if (ms === shownValue) return;
       shownValue = ms;
-      slider.value = String(ms);
-      readout();
+      readout(ms);
     },
-    slider, reset,
+    controls,
   };
 }
 
@@ -235,25 +247,40 @@ async function copyDiagnostics() {
     const { text } = unwrap(await invoke('diagnostics_text'));
     const { open, pipeline, gpuBackend } = ctx.store.get();
     const preview = !open ? 'no session' : pipeline === 'gpu' ? `GPU (${gpuBackend ?? '?'})` : 'CPU';
-    await copyText(`${navigator.userAgent}\npreview pipeline: ${preview}\n${text}`);
+    const usage = resourceLines(ctx.store.get(), ctx.perf.resources()).join('\n');
+    await copyText(`${navigator.userAgent}\npreview pipeline: ${preview}\n${usage}\n${text}`);
     ctx.store.setStatus(window.I18N.t('diagnostics.copied'));
   } catch (e) {
     ctx.store.setStatus(errorMessage(e));
   }
 }
 
-// Render-mode options; lazer mode needs a local lazer install, so without
-// one its entry says so and cannot be picked.
+function setButtonLabel(button, text) {
+  button.title = text;
+  button.setAttribute('aria-label', text);
+}
+
+function setRenderMode(renderMode) {
+  const s = ctx.store.get();
+  if (renderMode === s.renderMode || (renderMode === 'lazer' && !s.lazerInstalled)) return;
+  ctx.store.set({ renderMode });
+  applyRenderMode();
+  void saveConfig({ render_mode: renderMode }).catch((error) => {
+    ctx.store.setStatus(errorMessage(error));
+  });
+}
+
+// Both pickers reflect the same local installation check.
 function fillRenderModeSelect(lazerInstalled) {
   const t = window.I18N.t;
+  $('quick-render-hint').hidden = lazerInstalled;
   renderModeSelect.replaceChildren(
     ...RENDER_MODES.map(({ value, label, labelKey }) => {
       const missing = value === 'lazer' && !lazerInstalled;
-      return el('option', {
-        value,
-        text: missing ? t('renderMode.lazerMissing') : labelKey ? t(labelKey) : label,
-        disabled: missing,
-      });
+      const text = missing ? t('renderMode.lazerMissing') : labelKey ? t(labelKey) : label;
+      quickModes[value].disabled = missing;
+      setButtonLabel(quickModes[value], text);
+      return el('option', { value, text, disabled: missing });
     }),
   );
   renderModeSelect.value = ctx.store.get().renderMode;
@@ -323,9 +350,10 @@ export default {
     langSelect = $('lang-select');
     importBtn = $('import-btn');
     ctx.settings = { fillLangSelect, chooseDirectory };
+    ctx.library = initLibrary(ctx);
 
-    globalOffsetControl = offsetControl('global-offset', setGlobalOffset);
-    localOffsetControl = offsetControl('local-offset', (value) => {
+    globalOffsetControl = offsetControl(['global-offset'], setGlobalOffset);
+    localOffsetControl = offsetControl(['local-offset', 'quick-local-offset'], (value) => {
       applyOffsets({ localOffsetOverride: value });
     });
 
@@ -333,9 +361,11 @@ export default {
     importBtn.addEventListener('click', async () => {
       importBtn.blur(); // keep Space = play/pause (docs/dev/frontend.md §14)
       try {
-        const picked = await pickFile([{ name: 'osu! packages', extensions: ['osz', 'osk', 'zip'] }]);
-        if (!picked) return;
-        await ctx.import.runFile(picked);
+        const picked = await pickFiles([{ name: 'osu! packages', extensions: ['osz', 'osk', 'zip'] }]);
+        if (!picked?.length) return;
+        if (picked.length === 1) await ctx.import.runFile(picked[0]);
+        else if (picked.every(path => /\.osk$/i.test(path))) await ctx.import.runSkins(picked);
+        else ctx.store.setStatus(window.I18N.t('drop.single'));
       } catch (e) {
         ctx.store.setStatus(errorMessage(e));
       }
@@ -345,6 +375,14 @@ export default {
     $('lazer-dir-btn').addEventListener('click', e => pickFromSettings(e.currentTarget, 'lazer'));
     $('lazer-dir-auto').addEventListener('click', e => pickFromSettings(e.currentTarget, 'lazer', true));
 
+    $('open-log-folder').addEventListener('click', async (event) => {
+      event.currentTarget.blur();
+      try {
+        unwrap(await invoke('open_log_folder'));
+      } catch (error) {
+        ctx.store.setStatus(window.I18N.t('diagnostics.openFailed', { reason: error?.message ?? String(error) }));
+      }
+    });
     $('diagnostics-copy').addEventListener('click', (event) => {
       event.currentTarget.blur(); // keep Space = play/pause (docs/dev/frontend.md §14)
       void copyDiagnostics();
@@ -363,15 +401,17 @@ export default {
     langSelect.title = window.I18N.t('lang.label');
 
     renderModeSelect = $('render-mode-select');
-    fillRenderModeSelect(ctx.store.get().lazerInstalled);
-    renderModeSelect.addEventListener('change', () => {
-      const renderMode = renderModeSelect.value;
-      ctx.store.set({ renderMode });
-      applyRenderMode();
-      void saveConfig({ render_mode: renderMode }).catch((error) => {
-        ctx.store.setStatus(errorMessage(error));
+    quickModes = {};
+    for (const { value } of RENDER_MODES) {
+      const button = $(`quick-render-${value}`);
+      quickModes[value] = button;
+      button.addEventListener('click', () => {
+        setRenderMode(value);
+        button.blur();
       });
-    });
+    }
+    fillRenderModeSelect(ctx.store.get().lazerInstalled);
+    renderModeSelect.addEventListener('change', () => setRenderMode(renderModeSelect.value));
     uiSoundsSwitch = $('ui-sounds-switch');
     uiVolume = $('ui-volume');
     uiVolumeValue = $('ui-volume-value');
@@ -393,21 +433,32 @@ export default {
     void initFonts();
   },
   onState(s) {
+    ctx.library.render(s);
     const { globalOffsetMs, localOffsetMs } = playbackOffsets(s);
     globalOffsetControl.render(globalOffsetMs);
     localOffsetControl.render(localOffsetMs);
     const follow = String(s.globalOffsetOverride === null);
-    if (globalOffsetControl.reset.getAttribute('aria-pressed') !== follow) {
-      globalOffsetControl.reset.setAttribute('aria-pressed', follow);
+    const globalReset = globalOffsetControl.controls[0].reset;
+    if (globalReset.getAttribute('aria-pressed') !== follow) {
+      globalReset.setAttribute('aria-pressed', follow);
     }
-    if (localOffsetControl.slider.disabled === s.open) localOffsetControl.slider.disabled = !s.open;
     const canReset = s.open && s.localOffsetOverride !== null;
-    if (localOffsetControl.reset.disabled === canReset) localOffsetControl.reset.disabled = !canReset;
-    if (s.lazerInstalled !== lastLazerInstalled) {
+    for (const { slider, reset } of localOffsetControl.controls) {
+      if (slider.disabled === s.open) slider.disabled = !s.open;
+      if (reset.disabled === canReset) reset.disabled = !canReset;
+    }
+    if (s.lazerInstalled !== lastLazerInstalled || s.locale !== lastLocale) {
       lastLazerInstalled = s.lazerInstalled;
       fillRenderModeSelect(s.lazerInstalled);
     }
-    if (renderModeSelect.value !== s.renderMode) renderModeSelect.value = s.renderMode;
+    if (lastRenderMode !== s.renderMode) {
+      lastRenderMode = s.renderMode;
+      renderModeSelect.value = s.renderMode;
+      for (const [value, button] of Object.entries(quickModes)) {
+        button.classList.toggle('is-active', value === s.renderMode);
+        button.setAttribute('aria-pressed', String(value === s.renderMode));
+      }
+    }
     if (uiSoundsSwitch.checked !== s.uiSounds) uiSoundsSwitch.checked = s.uiSounds;
     const volume = String(Math.round(s.uiVolume * 100));
     if (uiVolume.value !== volume) uiVolume.value = volume;
@@ -431,7 +482,8 @@ export default {
       langSelect.title = window.I18N.t('lang.label');
       setProfileHints();
       fillFontSelect();
-      fillRenderModeSelect(s.lazerInstalled);
+      setButtonLabel($('scroll-reset'), window.I18N.t('scroll.reset'));
+      setButtonLabel($('quick-local-offset-reset'), window.I18N.t('offset.resetLocal'));
     }
   },
 };

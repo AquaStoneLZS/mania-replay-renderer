@@ -82,24 +82,24 @@ const STEPS = [
   {
     title: 'guide.tune.title',
     hold: ['panel'],
-    holes: ['#replay-panel > .replay-panel-head, #replay-panel > .panel-field'],
+    holes: ['#replay-panel'],
     side: 'left',
     rows: [
       ['panel.pin', 'guide.tune.pinText', '#panel-pin'],
       ['meta.scroll', 'guide.tune.scrollText'],
       ['background.dim', 'guide.tune.dimText'],
+      ['offset.local', 'guide.tune.offsetText'],
     ],
   },
   {
     title: 'guide.look.title',
     hold: ['panel'],
-    holes: ['#replay-panel > .panel-row'],
+    holes: ['#replay-panel'],
     side: 'left',
     rows: [
       ['meta.skin', 'guide.look.skinText'],
       ['scoremode.title', 'guide.look.scoreText'],
-      ['meter.title', 'guide.look.meterText'],
-      ['progress.title', 'guide.look.progressText'],
+      ['renderMode.label', 'guide.look.modeText'],
     ],
   },
   {

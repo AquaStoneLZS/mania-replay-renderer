@@ -213,6 +213,11 @@ pub mod preview {
         session_pixmap(key).or_else(|| LAZER.with(|c| c.borrow().get(key)))
     }
 
+    // A mode exit also ends the hot skin-switch and session handover windows.
+    pub(crate) fn clear_lazer() {
+        LAZER.with(|c| *c.borrow_mut() = LazerCache::default());
+    }
+
     pub(crate) fn replace_lazer(mut active: HashMap<String, Arc<Pixmap>>) {
         // A late stable upload can have promoted even an older scene image.
         // Do not charge the history budget for pixels already held there.
@@ -245,6 +250,20 @@ pub mod preview {
 
     pub fn store_pixmap(key: String, pixmap: Arc<tiny_skia::Pixmap>) {
         PIXMAPS.with(|c| c.borrow_mut().insert(key, pixmap, generation()));
+    }
+
+    /// Count only cache allocations not already owned by live upload slots.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn visit_pixels(mut visit: impl FnMut(&Arc<Pixmap>)) {
+        PIXMAPS.with(|c| {
+            for (pm, _, _) in c.borrow().entries.values() {
+                visit(pm);
+            }
+        });
+        LAZER.with(|c| {
+            let cache = c.borrow();
+            cache.active.values().chain(cache.recent.values()).for_each(visit);
+        });
     }
 
     pub fn face(key: &str) -> Option<Arc<crate::text::Face>> {

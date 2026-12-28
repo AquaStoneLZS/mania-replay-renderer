@@ -250,7 +250,7 @@ async function setupDrawer(t, stats = perf.stats) {
       const classes = new Set();
       nodes.set(id, Object.assign(new EventTarget(), {
         id, value: '', textContent: '', children: [], dataset: {}, blur() {}, focus() {},
-        scrollTop: 0, clientHeight: 400, scrollHeight: 1200,
+        scrollTop: 0, clientHeight: 400, scrollHeight: 1600,
         scrollTo({ top }) { this.scrollTop = Math.min(top, this.scrollHeight - this.clientHeight); },
         getBoundingClientRect: () => ({ top: 0, bottom: 400 }),
         classList: {
@@ -270,7 +270,7 @@ async function setupDrawer(t, stats = perf.stats) {
     return nodes.get(id);
   });
   const el = document.getElementById;
-  const panels = ['general', 'play', 'display', 'audio', 'advanced', 'about'].map((name, index) => {
+  const panels = ['general', 'library', 'display', 'skins', 'audio', 'profile', 'advanced', 'about'].map((name, index) => {
     const tab = el('tab-' + name);
     tab.dataset.tab = name;
     el('drawer-tabs').children.push(tab);
@@ -280,8 +280,12 @@ async function setupDrawer(t, stats = perf.stats) {
     p.children = [el(name + '-title'), el(name + '-row')];
     return p;
   });
-  el('play-row').textContent = '单曲偏移';
-  el('audio-row').textContent = '全局偏移';
+  el('library-row').textContent = '目录';
+  el('audio-row').textContent = '全局偏移 单曲偏移';
+  const skipLink = el('link-skip');
+  skipLink.textContent = '跳过前奏';
+  skipLink.dataset.target = 'quick-skip';
+  el('quick-links').children.push(skipLink);
   el('display-row').textContent = '跟随皮肤轨道位置';
   const pan = el('stage-pan-block');
   pan.textContent = '轨道平移';
@@ -328,15 +332,15 @@ test('settings navigation follows scrolling and search restores the previous loc
   const body = el('.drawer-body');
   const search = el('settings-search');
   ui.drawer.openTab('advanced');
-  assert.equal(body.scrollTop, 800);
+  assert.equal(body.scrollTop, 1200);
   assert.equal(el('tab-advanced').getAttribute('aria-current'), 'location');
   body.scrollTop = 226;
   body.dispatchEvent(new Event('scroll'));
-  assert.equal(el('tab-play').getAttribute('aria-current'), 'location');
+  assert.equal(el('tab-library').getAttribute('aria-current'), 'location');
   search.value = '偏移';
   search.dispatchEvent(new Event('input'));
   assert.equal(body.scrollTop, 0);
-  assert.equal(el('play').hidden, false);
+  assert.equal(el('library').hidden, true);
   assert.equal(el('audio').hidden, false);
   assert.equal(el('advanced').hidden, true);
   search.value = '轨道平移';
@@ -383,6 +387,42 @@ test('only expanded, visible diagnostics read timing data on entry, language cha
   details.getBoundingClientRect = () => ({ top: 420, bottom: 600 });
   poll();
   assert.equal(reads, 4);
+  ui.drawer.close();
+});
+
+test('resource estimates poll only while visible and include retained GPU allocations on CPU', async t => {
+  const { ui, poll } = await setupDrawer(t);
+  let reads = 0;
+  const report = {
+    wasm: 10485760, pixels: 1048576, cached: 0,
+    gpu: { backend: 'WebGL2', width: 1280, height: 720, limit: 8192, total: 2097152,
+      peak: 3145728, released: 1048576, unused: 2097152, count: 1, groups: { fonts: 2097152 },
+      top: [[2097152, 9, 'fonts', 2048, 1024, 1, false, 'R8']] },
+  };
+  ui.perf.resources = () => { reads++; return report; };
+  const details = document.getElementById('resources');
+  const stats = document.getElementById('resource-stats');
+  ui.drawer.toggle();
+  ui.drawer.openTab('advanced');
+  poll();
+  assert.equal(reads, 0);
+  details.open = true;
+  details.dispatchEvent(new Event('toggle'));
+  assert.match(stats.textContent, /lazer 字体 +2\.00 MiB/);
+  assert.match(stats.textContent, /2048×1024 · R8 .*未绘制/);
+  assert.doesNotMatch(stats.textContent, /RGBA8/);
+  assert.equal(reads, 1);
+  window.I18N.locale = 'en';
+  store.set({ locale: 'en', pipeline: 'cpu' });
+  poll();
+  assert.match(stats.textContent, /CPU[\s\S]*WebGL2[\s\S]*Not drawn/);
+  report.gpu = null;
+  poll();
+  assert.doesNotMatch(stats.textContent, /WebGL2/);
+  details.getBoundingClientRect = () => ({ top: 420, bottom: 600 });
+  const before = reads;
+  poll();
+  assert.equal(reads, before);
   ui.drawer.close();
 });
 
@@ -437,7 +477,7 @@ test('dim overrides persist separately and can return to the current lazer setti
   const reset = document.getElementById('bg-dim-reset');
   store.set({ renderMode: 'stable', bgBrightness: 0.25, lazerDimLevel: 0.4, lazerBgBrightness: null });
   assert.equal(slider.value, '75');
-  assert.equal(reset.hidden, true);
+  assert.equal(reset.disabled, false);
   slider.value = '50';
   slider.dispatchEvent(new Event('change'));
   store.set({ renderMode: 'lazer' });
@@ -453,7 +493,6 @@ test('dim overrides persist separately and can return to the current lazer setti
   assert.equal(slider.value, '50');
   store.set({ renderMode: 'lazer' });
   assert.equal(slider.value, '0');
-  assert.equal(reset.hidden, false);
   assert.equal(reset.disabled, false);
   reset.dispatchEvent(new Event('click'));
   assert.equal(slider.value, '40');
@@ -462,4 +501,56 @@ test('dim overrides persist separately and can return to the current lazer setti
     { bg_brightness: 0.5 }, { lazer_bg_brightness: 0 },
     { lazer_bg_brightness: 1 }, { lazer_bg_brightness: null },
   ]);
+});
+
+test('quick adjustments restore original scoring and keep the replay when switching to Auto', async t => {
+  const { ui } = await setupDrawer(t);
+  const el = document.getElementById;
+  const calls = [];
+  ui.sessions = {
+    openAutoSession: (...args) => calls.push(args),
+    openReplay: (...args) => calls.push(args),
+    setScoreMode: scoreMode => store.set({ scoreMode }),
+  };
+  store.set({ sessionKind: 'replay', replayChartPath: 'chart', osrPath: 'replay', rate: 1.5,
+    originalScoreMode: 'v2', scoreMode: 'lazer', renderMode: 'stable' });
+  assert.equal(el('score-mode-reset').disabled, false);
+  el('score-mode-reset').dispatchEvent(new Event('click'));
+  assert.equal(store.get().scoreMode, 'v2');
+  assert.equal(store.get().renderMode, 'stable');
+  assert.equal(el('score-mode-reset').disabled, true);
+  el('source-auto').dispatchEvent(new Event('click'));
+  store.set({ sessionKind: 'auto' });
+  assert.equal(el('source-replay').hidden, false);
+  el('source-replay').dispatchEvent(new Event('click'));
+  store.set({ osrPath: null, replayChartPath: null });
+  assert.equal(el('source-replay').hidden, true);
+  assert.equal(el('source-auto').getAttribute('aria-pressed'), 'true');
+  el('source-replay').dispatchEvent(new Event('click'));
+  assert.deepEqual(calls, [['chart', false, 1.5, true], ['replay', true]]);
+});
+
+test('search follows skippable intros and only custom skips expose the time slider', async t => {
+  const { ui } = await setupDrawer(t);
+  const el = document.getElementById;
+  store.set({ skipPlan: null, skipMode: 'follow', rate: 1.5 });
+  ui.drawer.openTab('display');
+  el('settings-search').value = '跳过前奏';
+  el('settings-search').dispatchEvent(new Event('input'));
+  assert.equal(el('quick-skip').hidden, true);
+  assert.equal(el('quick-results').hidden, true);
+  store.set({ skipPlan: { targetMs: 15000, clickMs: null } });
+  assert.equal(el('quick-results').hidden, false);
+  assert.equal(el('settings-empty').hidden, true);
+  assert.equal(el('quick-skip').hidden, false);
+  assert.equal(el('skip-time').hidden, true);
+  store.set({ skipMode: 'at', skipAtSec: 5 });
+  assert.equal(el('skip-time').hidden, false);
+  assert.equal(el('skip-at').max, '9.9');
+  assert.equal(el('skip-at-value').value, '5.0 s');
+  store.set({ skipMode: 'off' });
+  assert.equal(el('skip-time').hidden, true);
+  ui.drawer.escape();
+  assert.equal(el('quick-results').hidden, true);
+  ui.drawer.close();
 });

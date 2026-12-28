@@ -424,6 +424,13 @@ export function editIntro(command, x = 0, y = 0) {
 let lastPipelineText = null;
 let introLabelLocale;
 
+function resources() {
+  if (!preview || !store.get().open || sessionRebuildActive()) return null;
+  const report = JSON.parse(preview.resourceStats());
+  report.wasm = wasmMemory.buffer.byteLength;
+  return report;
+}
+
 function stats() {
   return {
     ...perf.stats(),
@@ -435,7 +442,7 @@ function stats() {
 
 export function initPipeline(ctx) {
   ctx.gpu = { toggle: togglePipeline, switchToGpu, reattachAfterReload };
-  ctx.perf = { toggleHud: perfToggle, stats };
+  ctx.perf = { toggleHud: perfToggle, stats, resources };
   document.addEventListener?.('visibilitychange', resetPerf);
   bindGpuCanvas();
   pipelineBtn.addEventListener('click', () => {

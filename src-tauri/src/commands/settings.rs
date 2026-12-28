@@ -124,6 +124,15 @@ pub(crate) fn log_write(level: String, message: String) -> Value {
     wrap_ok(json!({}))
 }
 
+#[tauri::command]
+pub(crate) async fn open_log_folder() -> Value {
+    let Some(path) = shell::log::current_path() else { return wrap_err("no active log") };
+    match tauri_plugin_opener::reveal_item_in_dir(path) {
+        Ok(()) => wrap_ok(json!({})),
+        Err(e) => wrap_err(&e.to_string()),
+    }
+}
+
 /// Text for the "copy diagnostics" button. Async: looking for osu! may scan
 /// the drives.
 #[tauri::command]

@@ -350,6 +350,30 @@ impl LazerPlay {
         &self.spec
     }
 
+    pub(crate) fn assets_mut(&mut self) -> &mut Assets {
+        &mut self.assets
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn classify_textures(&self, groups: &mut std::collections::HashMap<u32, &'static str>) {
+        let [select, start, end] = self.spec.texture_boundaries;
+        for (i, texture) in self.spec.textures.iter().enumerate() {
+            let Some(tex) = self.assets.get(i) else { continue };
+            let group = if texture.file.starts_with("font:") {
+                "fonts"
+            } else if self.spec.background == Some(i) {
+                "background"
+            } else if (start..end).contains(&i) {
+                "lazerResults"
+            } else if i >= select && self.spec.select.is_some() {
+                "lazerSelect"
+            } else {
+                "lazerPlay"
+            };
+            groups.entry(tex.slot).or_insert(group);
+        }
+    }
+
     pub fn timing(&self) -> super::skip::PlayTiming {
         self.timing
     }

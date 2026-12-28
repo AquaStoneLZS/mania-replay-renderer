@@ -7,7 +7,7 @@ use crate::intro::{Opening, SkipMode};
 use crate::judge::{decode_osr_key_events, note_data, ManiaJudge};
 use crate::osr::Replay;
 use crate::osu::Beatmap;
-use crate::render::{chart_scroll_speed_px_per_ms, scroll, StageRenderer};
+use crate::render::{chart_scroll_speed_px_per_ms, scroll, SkinPixels, StageRenderer};
 use crate::skin::{ElementKind, LoadedSkin};
 
 impl RenderSession {
@@ -64,11 +64,6 @@ impl RenderSession {
         let skin_texture_slots = skin_texture_slots(&loaded);
         let pending_grades = defer_grades(&mut loaded, probe);
         let missing = skin_report(&loaded);
-        // CRITICAL: the renderer must read textures from the SAME byte map
-        // — `StageRenderer::new` probes the filesystem, which does not
-        // exist under wasm (every texture silently degraded to a fallback
-        // colour block while `missing` stayed empty).
-        let renderer = StageRenderer::with_probe(&loaded, probe);
 
         let bpm = chart
             .timing_points
@@ -103,7 +98,14 @@ impl RenderSession {
             mods.hp_drain(chart.hp_drain),
             hub_mod_multiplier,
         );
-        let mut gpu_skin = crate::gpu::GpuSkin::build(&loaded, probe);
+        // Both renderers use the session's byte map, including in WASM.
+        let mut pixels = SkinPixels::new(probe);
+        let renderer = StageRenderer::with_pixels(&loaded, &mut pixels);
+        let mut gpu_skin = crate::gpu::GpuSkin::with_pixels(&loaded, &mut pixels);
+        if images.contains_key("__bg__.png") && let Some(bg) = pixels.get("__bg__.png") {
+            gpu_skin.add_dynamic("__bg__", bg);
+        }
+        drop(pixels);
         if keys == 4 {
             gpu_skin.tosu = crate::gpu::tosu::load(images, &mut gpu_skin)?;
         }

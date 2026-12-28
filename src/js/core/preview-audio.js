@@ -368,8 +368,34 @@ export function applySongLength() {
   preview.setAuditionMs(plan.sourceMs);
 }
 
+// The asset protocol reads the file outside the native preview command.
+// Keep the old pack registered until the last response body is in memory.
+const songReads = new Map();
+
+export async function waitSongReads(tempId) {
+  const reads = songReads.get(tempId);
+  if (reads) await Promise.allSettled(reads);
+}
+
+async function readSong(path, tempId) {
+  const read = fetch(convertFileSrc(path)).then(response => {
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.arrayBuffer();
+  });
+  if (!tempId) return read;
+  const reads = songReads.get(tempId) ?? new Set();
+  songReads.set(tempId, reads);
+  reads.add(read);
+  try {
+    return await read;
+  } finally {
+    reads.delete(read);
+    if (!reads.size) songReads.delete(tempId);
+  }
+}
+
 export async function loadAudio(isCurrent) {
-  const { audioPath } = store.get();
+  const { audioPath, tempId } = store.get();
   if (!audioPath) return;
   if (currentSong?.path === audioPath) {
     applySongLength();
@@ -389,9 +415,7 @@ export async function loadAudio(isCurrent) {
           throw error;
         });
     }
-    const response = await fetch(convertFileSrc(audioPath));
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const bytes = await response.arrayBuffer();
+    const bytes = await readSong(audioPath, tempId);
     await workletModule;
     if (!isCurrent()) return;
     if (ctx.state === 'suspended') await ctx.resume();

@@ -46,6 +46,9 @@ let artistEl = null;
 let keysEl = null;
 let versionEl = null;
 let bpmEl = null;
+let tapsEl;
+let holdsEl;
+let totalEl;
 let modsEl = null;
 let scrollSlider;
 let scrollValue;
@@ -69,6 +72,7 @@ const BUSY_KEYS = ['status.importing', 'skins.importingFolder'];
 // WARN: warnings and failures that do not come through errorMessage().
 // Matched as a prefix: some carry a reason after them ("…: <reason>").
 const WARN_KEYS = [
+  'match.audioMissing', 'drop.multiReplay', 'drop.single', 'drop.unsupported',
   'gpu.initFailed', 'gpu.unavailable', 'error.songAudio', 'status.noOsuPath',
   'renderMode.lazerFallback', 'renderMode.hudUnsupported', 'import.refreshFailed',
 ];
@@ -197,6 +201,9 @@ export default {
     keysEl = $('meta-keys');
     versionEl = $('info-version');
     bpmEl = $('meta-bpm');
+    tapsEl = $('info-taps');
+    holdsEl = $('info-holds');
+    totalEl = $('info-total');
     modsEl = $('mod-tags');
     scrollSlider = $('scroll-slider');
     scrollValue = $('scroll-value');
@@ -286,6 +293,10 @@ export default {
     setText(keysEl, 'keys', s.keys != null ? `${s.keys}K` : '?K');
     setText(versionEl, 'version', s.version ? `[${s.version}]` : '');
     setText(bpmEl, 'bpm', s.bpm ? `${(Number(s.bpm) || 0).toFixed(0)} BPM` : '');
+    const total = s.taps != null && s.holds != null ? s.taps + s.holds : null;
+    setText(tapsEl, 'taps', String(s.taps ?? '—'));
+    setText(holdsEl, 'holds', String(s.holds ?? '—'));
+    setText(totalEl, 'total', String(total ?? '—'));
     renderMods(s);
   },
 };

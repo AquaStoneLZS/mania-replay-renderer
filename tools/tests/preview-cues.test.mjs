@@ -174,6 +174,51 @@ test('a late scene cannot install after switching back to stable', async () => {
   assert.deepEqual(played, []);
 });
 
+test('mode exit drops the scene, ignores an obsolete reply and only plays the reloaded sounds', async () => {
+  const reads = await open('first');
+  const delayed = Promise.withResolvers();
+  scene = delayed.promise;
+  const stale = applyLazerScene();
+  store.set({ renderMode: 'stable', scoreMode: 'v2' });
+  applyRenderMode();
+  assert.equal(store.get().lazerSceneRevision, 0);
+  assert.equal(store.get().lazerDimLevel, null);
+  scene = skin('current');
+  store.set({ renderMode: 'lazer' });
+  applyRenderMode();
+  await flush();
+  delayed.resolve(skin('late'));
+  await stale;
+  assert.ok(store.get().lazerSceneRevision > 0);
+  assert.equal(store.get().scoreMode, 'v2');
+  assert.equal(reads.scenes, 2);
+  await play();
+  assert.deepEqual(played, ['current']);
+});
+
+test('a failed refresh keeps its scene but a failed re-entry falls back without stale sounds', async t => {
+  const reads = await open('valid');
+  window.I18N = { t: (key, vars) => vars?.message ?? key };
+  t.after(() => { delete window.I18N; });
+  scene = Promise.reject(new Error('refresh failed'));
+  await applyLazerScene();
+  assert.equal(store.get().renderMode, 'lazer');
+  assert.match(store.get().status, /refresh failed/);
+  await play();
+  transport.stop();
+  store.set({ renderMode: 'stable' });
+  applyRenderMode();
+  scene = Promise.reject(new Error('reload failed'));
+  store.set({ renderMode: 'lazer' });
+  applyRenderMode();
+  await flush();
+  assert.equal(store.get().renderMode, 'stable');
+  assert.match(store.get().status, /reload failed/);
+  assert.equal(reads.scenes, 1);
+  await play();
+  assert.deepEqual(played, ['valid']);
+});
+
 test('UI-only samples still use the full file list when gameplay has no cues', async () => {
   const reads = await open('result', []);
   await play();
@@ -233,4 +278,25 @@ test('a cancelled live refresh cannot replace the resumed queue when its decode 
   await flush();
   tick(2);
   assert.deepEqual(played, ['first', 'current']);
+});
+
+test('stable playback without a client asks the renderer library for skin sounds', async () => {
+  const { loadPlaybackCues } = await import('../../src/js/core/preview-cues.js');
+  await open();
+  const previous = window.__TAURI__.core.invoke;
+  const calls = [];
+  window.__TAURI__.core.invoke = async (cmd, args) => {
+    calls.push({ cmd, args });
+    return { data: { b64: args.names.includes('tone.wav') ? btoa('library') : null } };
+  };
+  try {
+    store.set({ osuPath: null, renderMode: 'stable', skinStack: ['local:Blue'] });
+    const queue = await loadPlaybackCues(store.get());
+    assert.deepEqual(calls.at(-1), { cmd: 'skin_sound_read', args: {
+      osuPath: '', skinNames: ['local:Blue'], names: ['tone.wav', 'tone.mp3', 'tone.ogg'],
+    } });
+    assert.deepEqual(queue.gameplay.map(cue => cue.buffer.name), ['library']);
+  } finally {
+    window.__TAURI__.core.invoke = previous;
+  }
 });

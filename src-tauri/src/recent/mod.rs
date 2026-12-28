@@ -82,19 +82,75 @@ pub struct SourceStatus {
     pub error: Option<String>,
 }
 
-/// A start-screen search: whitespace-separated terms, each of which must
-/// occur (case-insensitive) in the chart's title, artist (both scripts),
-/// difficulty name or mapper. A replay without chart metadata never matches.
-#[derive(Debug, Clone, PartialEq)]
+/// Both tabs apply all terms to a single difficulty before pagination.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Query {
     terms: Vec<String>,
+    keys: Vec<u32>,
+    stars: Vec<(Comparison, f64)>,
+    unknown: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Comparison {
+    Below, AtMost, Equal, AtLeast, Above,
+}
+
+fn star_condition(term: &str) -> Option<(Comparison, f64)> {
+    use Comparison::*;
+    let rest = term.strip_prefix("stars").or_else(|| term.strip_prefix("sr"))?;
+    let (op, number) = [("<=", AtMost), (">=", AtLeast), ("=", Equal), ("<", Below), (">", Above)]
+        .into_iter().find_map(|(prefix, op)| rest.strip_prefix(prefix).map(|s| (op, s)))?;
+    if !number.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
+        return None;
+    }
+    let value = number.parse::<f64>().ok()?;
+    value.is_finite().then_some((op, value))
 }
 
 impl Query {
     /// `None` for a blank query (no filtering).
     pub fn parse(text: &str) -> Option<Self> {
-        let terms: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
-        (!terms.is_empty()).then_some(Self { terms })
+        let mut query = Self::default();
+        for term in text.split_whitespace().map(str::to_lowercase) {
+            let keys = term.strip_prefix("keys=").or_else(|| term.strip_suffix('k'))
+                .and_then(|n| n.parse::<u32>().ok()).filter(|k| (1..=16).contains(k));
+            if let Some(k) = keys {
+                query.keys.push(k);
+            } else if term == "stars=?" {
+                query.unknown = true;
+            } else if let Some(condition) = star_condition(&term) {
+                query.stars.push(condition);
+            } else {
+                query.terms.push(term);
+            }
+        }
+        (!text.trim().is_empty()).then_some(query)
+    }
+
+    pub(crate) fn matches_rating(&self, keys: u32, stars: Option<f32>) -> bool {
+        if self.keys.iter().any(|k| *k != keys) {
+            return false;
+        }
+        if self.stars.is_empty() && !self.unknown {
+            return true;
+        }
+        let Some(value) = stars.filter(|v| v.is_finite() && *v >= 0.0) else {
+            return self.unknown;
+        };
+        // Match the card's toFixed(2), including at a range boundary.
+        let displayed = (f64::from(value) * 100.0).round() / 100.0;
+        !self.stars.is_empty() && self.stars.iter().all(|(op, n)| match op {
+            Comparison::Below => displayed < *n,
+            Comparison::AtMost => displayed <= *n,
+            Comparison::Equal => displayed == *n,
+            Comparison::AtLeast => displayed >= *n,
+            Comparison::Above => displayed > *n,
+        })
+    }
+
+    pub(crate) fn matches_text(&self, index: &str) -> bool {
+        self.terms.iter().all(|term| index.contains(term))
     }
 
     pub fn matches(&self, replay: &RecentReplay) -> bool {
@@ -103,6 +159,12 @@ impl Query {
 
     /// [`Query::matches`] on the chart metadata alone.
     pub fn matches_beatmap(&self, m: &BeatmapMeta) -> bool {
+        if !self.matches_rating(m.keys, m.stars) {
+            return false;
+        }
+        if self.terms.is_empty() {
+            return true;
+        }
         let fields = [&m.title, &m.title_unicode, &m.artist, &m.artist_unicode, &m.version, &m.creator]
             .map(|text| text.to_lowercase());
         self.terms.iter().all(|term| fields.iter().any(|field| field.contains(term.as_str())))
@@ -170,6 +232,24 @@ mod tests {
         let bare = replay("Someone", None);
         assert!(!Query::parse("some").unwrap().matches(&bare));
         assert!(!Query::parse("lemon").unwrap().matches(&bare));
+    }
+
+    #[test]
+    fn rating_filters_use_display_precision_and_leave_bare_numbers_as_text() {
+        let check = |q, stars| Query::parse(q).unwrap().matches_rating(4, stars);
+        let s = Some(5.514);
+        assert!(check("4K SR>=5.51 stars<6", s));
+        assert!(check("keys=4 stars=5.51 sr>5 sr<=5.51", s));
+        assert!(!check("stars>5.51", s));
+        assert!(!check("stars<5.51", s));
+        assert!(!check("4k keys=7", s));
+        assert!(!check("stars<=6", None));
+        assert!(check("stars<=6 stars=?", None));
+        assert!(!check("stars=? stars<4", s));
+        assert!(check("4k", None));
+        let terms = Query::parse("10 2024 stars>foo 17k").unwrap();
+        assert!(terms.matches_text("regular-10 2024 stars>foo 17k"));
+        assert!(!terms.matches_text("regular 2024 stars>foo 17k"));
     }
 
     #[test]

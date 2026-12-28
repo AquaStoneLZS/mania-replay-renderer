@@ -1,6 +1,6 @@
 # lazer 渲染模式
 
-> 给开发者和 AI 编码助手看：lazer 渲染模式（可在「设置 → 画面与渲染 → 渲染模式」切换）的设计约定——资源从哪来、皮肤怎么解析、场景与时间轴、音频规则。行为出处只有两种：**lazer 源码**（注明文件路径，基准 tag `2026.1117.0-lazer`）和 **lazer 实机录像对照**（基准版本下录制）。界面侧见 [frontend.md](frontend.md)，stable 模式的画面见 [rendering.md](rendering.md)。
+> 给开发者和 AI 编码助手看：lazer 渲染模式（可在「设置 → 画面 → 画面模式」切换）的设计约定——资源从哪来、皮肤怎么解析、场景与时间轴、音频规则。行为出处只有两种：**lazer 源码**（注明文件路径，基准 tag `2026.1117.0-lazer`）和 **lazer 实机录像对照**（基准版本下录制）。界面侧见 [frontend.md](frontend.md)，stable 模式的画面见 [rendering.md](rendering.md)。
 
 ## 1. 总则
 
@@ -22,9 +22,13 @@
 | `game.ini` 与 realm 里的规则集设置 | 卷速、下落方向、HUD 模式、DimLevel / BlurLevel、打击音量、皮肤 / 颜色 / 音效的查找开关等 |
 | `framework.ini`（宿主存储） | 本地化、窗口模式、显示器和分辨率 |
 
-桌面端可在启动页或「设置 → 常规」指定含 `client.realm` 的数据目录。自动检测读取 `storage.ini` 的 `FullPath`，空值使用默认目录（lazer 源码 `osu.Game/Configuration/StorageConfigManager.cs`）。命令行工具始终自动检测。手选目录只改变数据读取位置，资源 DLL 仍从本机安装目录读取。
+桌面端可在启动页或「设置 → 资源库」指定含 `client.realm` 的数据目录。自动检测读取 `storage.ini` 的 `FullPath`，空值使用默认目录（lazer 源码 `osu.Game/Configuration/StorageConfigManager.cs`）。命令行工具始终自动检测。手选目录只改变数据读取位置，资源 DLL 仍从本机安装目录读取。
 
 没装 lazer 时 lazer 模式不可用：启动回退 stable 并提示；已存的配置保留，装好后恢复。
+
+预览切回 stable 时，即使处于 CPU 管线，也立即撤销 lazer 场景的纹理槽和模糊目标，释放独占解码图片、待用评级、换肤缓存及场景音效。stable 仍引用的像素和纹理继续使用。WASM 已扩大的线性内存可供后续解码复用，容量不随场景释放而减小。
+
+再次切入 lazer 时，按当前皮肤栈重新请求场景，恢复片头动作，不改变计分模式。切换前尚未完成的请求不可覆盖当前画面。加载失败时，换肤沿用仍有效的场景；没有有效场景则提示并切回 stable，保留已保存的画面偏好。
 
 [本机谱面库测试](../../src-tauri/tests/lazer_realm.rs)按谱包的 `Files` 核对音频。谱面写有音频名但包内未列出时，应解析为空。已列出的音频必须解析到正确的存储路径且文件存在。回放按存储哈希核对路径，文件确实缺失时检查最近列表已排除该条目。其他读取错误、解析失败和谱面 MD5 不符仍会报错。依据为 lazer 源码 `osu.Game/Beatmaps/BeatmapSetInfoExtensions.cs`、`osu.Game/Extensions/ModelExtensions.cs` 和 `osu.Game/Scoring/ScoreInfo.cs`。
 
@@ -63,7 +67,7 @@
 - **卷速**：可见时长 = 11485 ÷ 卷速 × 倍率 × (768 − 判定线位置) ÷ (768 − 124.8)，钳在 1–11485（lazer `DrawableManiaRuleset.updateTimeRange`，移植在 `lazer_play/timing.rs`）。卷速设置范围 1–40、精度 0.1，前端的流速滑块同精度。
 - **SV 滚动**用 lazer 的 Sequential 算法，以最常见的拍长为基准。
 - **随机数**：lazer 用无种子随机的地方（打击光角度、判定环飞散方向等），改为按判定的（时间, 列）播种、按时间闭式计算。分布相同，而且任意跳帧结果一致（`lazer_play/judgement.rs`）。
-- **背景暗化**默认跟随本机 lazer 的 `DimLevel`。回放面板手动调整后，[游玩场景](../../src-tauri/src/lazer_play/scene.rs)按 `DimLevel = 1 − 亮度` 更新画面和加载页滑杆，点「恢复跟随 lazer」可撤销覆盖。模糊（`BlurLevel`）和休息段提亮（`LightenDuringBreaks`）仍跟随本机设置。不做 storyboard 与背景视频（D7）。
+- **背景暗化**默认跟随本机 lazer 的 `DimLevel`。在「快捷调整」中手动调整后，[游玩场景](../../src-tauri/src/lazer_play/scene.rs)按 `DimLevel = 1 − 亮度` 更新画面和加载页滑杆，点暗化数值旁的恢复按钮可撤销覆盖。模糊（`BlurLevel`）和休息段提亮（`LightenDuringBreaks`）仍跟随本机设置。不做 storyboard 与背景视频（D7）。
 - **失败层**（低血量时轨道变淡）和 **HUD 显示模式**（Never / HideDuringGameplay / Always）照 lazer。
 
 ### 5.1 lazer 回放的准确率
@@ -85,7 +89,7 @@
 - **倍率**：从 lazer 回放成绩 JSON 读取 `speed_change`。DT / HT 的 `adjust_pitch` 开启时用重采样变速并改变音高，关闭时用保调拉伸。NC / DC 分别固定 `1.5×` 和 `0.75×` 的音高，自定义速度再用保调拉伸补足。例如 `0.7× DC` 的保调倍率为 `0.7 / 0.75`。依据 lazer 源码 `osu.Game/Rulesets/Mods/{RateAdjustModHelper,ModNightcore,ModDaycore}.cs`。
 - **混音增益**按 lazer 混音器：音乐恒为 1，打击音增益 = 音效音量 × 打击音音量 ÷ 音乐音量（`lazer_play/settings.rs`）；界面与其它效果音同理。
 - 打击音不随倍率变调（只有 storyboard 音效吃频率调整）；NC 节拍音（kick / clap / hat / finish）照 lazer。
-- **偏移**默认跟随 lazer 的 AudioOffset 与平台偏移，再加谱面单独偏移。手动调整时，全局偏移取自「设置 → 音频」，单曲偏移取自「设置 → 谱面与播放」。
+- **偏移**默认跟随 lazer 的 AudioOffset 与平台偏移，再加谱面单独偏移。手动调整时，全局偏移取自「设置 → 音频」，单曲偏移取自「设置 → 音频」或「快捷调整」。
 - **界面音效**读本机 lazer（[frontend.md](frontend.md) §16）。结算页音效由会话生成时刻表（`lazer_play/select/sounds.rs`），预览与导出共用同一份。
 
 变速与重采样的实现在 [audio.md](audio.md)。
@@ -113,6 +117,7 @@ lazer 模式的基准仍为 `2026.1117.0-lazer`。新版结算单独对照 `2026
 [布局选择](../../src-tauri/src/lazer/skin/chain.rs)跳过谱面皮肤，按全局皮肤栈顶层选取默认布局。游玩 HUD 的 `MainHUDComponents.json` 不影响这个选择。新版只绘制默认首屏及其入场动画，底栏按钮只作展示，不进入排名、更多统计或目录等扩展页。新版不为结算列表额外查询其他本地成绩。布局依据为上述新版的 **lazer 源码** `osu.Game/Skinning/{ArgonSkin,TrianglesSkin,LegacySkin,SkinnableContainer}.cs`。
 
 - **资源回退**。本机缺少评级图时用文字显示评级。Legacy 的装饰图缺失时省略。[血量曲线](../../src-tauri/src/lazer/select/results.rs)从 `.osr` 的血量记录按 2 的幂次间隔抽取，最多保留 101 个点。没有有效记录时不画曲线，保留皮肤提供的图框。依据为上述新版的 **lazer 源码** `osu.Game/Screens/RankingV2/Legacy/LegacyRankingHealthGraph.cs`。
+- **评级贴图**。新版结算独占的评级图在场景交接时保留压缩数据或解析后的缓存引用，首次进入结算时按 `lazer_final` 的实际评级解码并上传。拖回游玩后再次进入可复用，计分模式改变时按需补载。同文件另有用途时正常加载，避免其他元素缺图。预览与导出共用此路径。
 - **游玩界面淡出**。新旧结算页共用 250 毫秒的淡出动画。直接跳入结算时，若提前查询成绩使 HUD 事件记录不全，[会话](../../src-tauri/src/session/lazer.rs)会先补全 HUD 历史。淡出期间动画继续播放，判定停在结算起点。
 - **背景**沿用游玩结束时的暗化、休息提亮和本机模糊设置。只有旧版额外叠加模糊 10（`ResultsScreen.BACKGROUND_BLUR`）并把亮度降到一半。最后一次判定后隐藏空轨道的整列底色，让谱面背景透出。
 - **音效**按布局从本机加载，缺失的样本跳过。音乐保持原音量。以推送结算页为零点，Argon 和 Triangles 在 240 毫秒开始滚分，290 毫秒开始填环，2740 毫秒显示评级，3285 毫秒播放掌声。Legacy 在启动入场动画时播放掌声。依据为上述新版的 **lazer 源码** `osu.Game/Skinning/IAnimatableSkinnable.cs`、`osu.Game/Screens/RankingV2/Argon/{ArgonTotalScorePanel,ArgonScoreRankDisplay,GradedCirclesV2}.cs`、`osu.Game/Screens/RankingV2/Legacy/LegacyRankingGrade.cs` 和 `osu.Game/Screens/RankingV2/SkinnableApplauseSample.cs`。

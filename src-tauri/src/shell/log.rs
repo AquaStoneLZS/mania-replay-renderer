@@ -44,6 +44,11 @@ pub fn init(identifier: &str) {
     }
 }
 
+/// Only the active log can be revealed by the diagnostics panel.
+pub fn current_path() -> Option<&'static Path> {
+    Some(SESSION.get()?.log.as_ref().ok()?.path.as_path())
+}
+
 /// Add one entry, prefixed with the local time.
 pub fn line(text: &str) {
     if let Some(Session { log: Ok(log), .. }) = SESSION.get() {

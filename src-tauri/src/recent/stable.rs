@@ -203,7 +203,7 @@ fn rank(accuracy: f64, mods: u32) -> &'static str {
     }
 }
 
-fn meta(e: &BeatmapEntry) -> BeatmapMeta {
+pub(crate) fn meta(e: &BeatmapEntry) -> BeatmapMeta {
     BeatmapMeta {
         artist: e.artist.clone(),
         title: e.title.clone(),

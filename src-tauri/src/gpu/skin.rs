@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tiny_skia::Pixmap;
 
-use crate::render::{decode_pixmap_bytes, fallback_color};
+use crate::render::{decode_pixmap_bytes, fallback_color, SkinPixels};
 use crate::skin::{ElementKind, LoadedSkin};
 
 /// Metadata for one skin texture as the draw-list builder needs it.
@@ -63,56 +63,109 @@ pub struct GpuAnim {
     pub timing: crate::skin::anim::AnimTiming,
 }
 
+struct PendingRank {
+    index: usize,
+    scale: f32,
+    bytes: Vec<u8>,
+    // Resolve cache markers before the old scene leaves the preview cache.
+    cached: Option<Arc<Pixmap>>,
+}
+
+fn cached_lazer_pixels(key: &str) -> Option<Arc<Pixmap>> {
+    #[cfg(any(target_arch = "wasm32", test))]
+    return crate::content_cache::preview::lazer_pixmap(key);
+    #[cfg(not(any(target_arch = "wasm32", test)))]
+    {
+        let _ = key;
+        None
+    }
+}
+
 /// Only the current lazer scene owns upload slots. Keep them separate from
 /// the append-only stable queue, which may still receive delayed textures.
 #[derive(Default)]
 pub(crate) struct LazerTextures {
     pub(crate) active: HashMap<String, (u32, Arc<Pixmap>)>,
     pub(crate) revision: u64,
+    ranks: [Option<PendingRank>; 8],
     spare: Vec<u32>,
 }
 
 impl LazerTextures {
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn clear_preview(&mut self) {
+        self.ranks = Default::default();
+        self.spare.extend(self.active.drain().map(|(_, (slot, _))| slot));
+        self.revision += 1;
+        crate::content_cache::preview::clear_lazer();
+    }
+
     fn load(&mut self, spec: &mut crate::lazer_play::SceneSpec, next: &mut u32) -> crate::lazer_play::assets::Assets {
         use crate::content_cache;
-        use std::collections::hash_map::Entry;
-
-        let mut active = HashMap::new();
+        let results = spec.select.as_ref().and_then(|s| s.results.as_ref());
+        self.ranks = std::array::from_fn(|rank| {
+            let results = results?;
+            if !results.deferred_ranks[rank] { return None; }
+            let index = results.ranks[rank]?;
+            let texture = spec.textures.get(index)?;
+            let bytes = spec.files.remove(&texture.file)?;
+            let cached = content_cache::marker_key(&bytes)
+                .and_then(|key| self.active.get(key).map(|(_, pm)| pm.clone()).or_else(|| cached_lazer_pixels(key)));
+            Some(PendingRank { index, scale: texture.scale, bytes, cached })
+        });
+        let mut previous = std::mem::take(&mut self.active);
         let assets = crate::lazer_play::assets::Assets::load(spec, &mut |_, bytes| {
-            let key = content_cache::marker_key(bytes).map(str::to_owned).unwrap_or_else(|| content_cache::key(bytes));
-            let (slot, pm) = match active.entry(key) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => {
-                    let texture = if let Some(shared) = self.active.remove(entry.key()) {
-                        shared
-                    } else {
-                        #[cfg(any(target_arch = "wasm32", test))]
-                        let cached = content_cache::preview::lazer_pixmap(entry.key());
-                        #[cfg(not(any(target_arch = "wasm32", test)))]
-                        let cached = None;
-                        let pm = cached.or_else(|| crate::render::decode_pixmap_uncached(bytes).map(Arc::new))?;
-                        let slot = self.spare.pop().unwrap_or_else(|| {
-                            let slot = *next;
-                            *next += 1;
-                            slot
-                        });
-                        (slot, pm)
-                    };
-                    entry.insert(texture)
-                }
-            };
-            Some((*slot, pm.width(), pm.height()))
+            self.register(bytes, next, None, |key| previous.remove(key))
         });
         // Leave the previous slots available for sharing until the last
         // lookup. Only their numbers survive, for reuse on later switches.
-        self.spare.extend(self.active.values().map(|(slot, _)| *slot));
-        self.active = active;
+        self.spare.extend(previous.values().map(|(slot, _)| *slot));
+        self.publish();
+        assets
+    }
+
+    fn publish(&mut self) {
         self.revision += 1;
         #[cfg(any(target_arch = "wasm32", test))]
-        content_cache::preview::replace_lazer(
+        crate::content_cache::preview::replace_lazer(
             self.active.iter().map(|(key, (_, pm))| (key.clone(), Arc::clone(pm))).collect(),
         );
-        assets
+    }
+
+    fn register(
+        &mut self, bytes: &[u8], next: &mut u32, cached: Option<Arc<Pixmap>>,
+        previous: impl FnOnce(&str) -> Option<(u32, Arc<Pixmap>)>,
+    ) -> Option<(u32, u32, u32)> {
+        use crate::content_cache;
+        use std::collections::hash_map::Entry;
+        let key = content_cache::marker_key(bytes).map(str::to_owned).unwrap_or_else(|| content_cache::key(bytes));
+        let (slot, pm) = match self.active.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let texture = previous(entry.key()).or_else(|| {
+                    let pm = cached.or_else(|| cached_lazer_pixels(entry.key()))
+                        .or_else(|| crate::render::decode_pixmap_uncached(bytes).map(Arc::new))?;
+                    let slot = self.spare.pop().unwrap_or_else(|| {
+                        let slot = *next;
+                        *next += 1;
+                        slot
+                    });
+                    Some((slot, pm))
+                })?;
+                entry.insert(texture)
+            }
+        };
+        Some((*slot, pm.width(), pm.height()))
+    }
+
+    fn load_rank(&mut self, rank: usize, assets: &mut crate::lazer_play::assets::Assets, next: &mut u32) {
+        let Some(pending) = self.ranks[rank.min(7)].take() else { return };
+        let before = self.active.len();
+        let Some((slot, w, h)) = self.register(&pending.bytes, next, pending.cached, |_| None) else { return };
+        assets.textures[pending.index] = Some(crate::lazer_play::assets::Tex {
+            slot, width: w as f32 / pending.scale, height: h as f32 / pending.scale,
+        });
+        if self.active.len() != before { self.publish(); }
     }
 
     /// Several skin changes may precede a draw. Compare against the slots
@@ -164,11 +217,12 @@ pub struct GpuSkin {
 }
 
 impl GpuSkin {
-    /// Build from a resolved skin: decode every found element (and every
-    /// animation frame) through the SAME probe the CPU renderer used (one
-    /// decode path, one fallback table). Mirrors
-    /// `StageRenderer::with_probe` line by line.
+    /// Standalone construction for callers without a CPU renderer.
     pub fn build(skin: &LoadedSkin, probe: &dyn Fn(&str) -> Option<Vec<u8>>) -> GpuSkin {
+        Self::with_pixels(skin, &mut SkinPixels::new(probe))
+    }
+
+    pub(crate) fn with_pixels(skin: &LoadedSkin, pixels: &mut SkinPixels<'_>) -> GpuSkin {
         let mut textures = HashMap::new();
         let mut anims = HashMap::new();
         let mut uploads = Vec::new();
@@ -185,13 +239,7 @@ impl GpuSkin {
             let mut metas = Vec::with_capacity(frames.len());
             for name in frames {
                 let name = name.to_string_lossy().to_string();
-                let pixmap = probe(&name).and_then(|bytes| decode_pixmap_bytes(&bytes));
-                if pixmap.is_none() {
-                    eprintln!(
-                        "warning: element {:?} failed to decode ({}), using fallback colour",
-                        kind, name
-                    );
-                }
+                let pixmap = pixels.element(kind, &name);
                 // 血条贴图：横美术预旋转 CCW 90°（stable mania 竖置语义），
                 // 装载期转置绕开 shader 两角 uv 模型表达不了旋转的限制。
                 let pixmap =
@@ -212,13 +260,7 @@ impl GpuSkin {
             if anims.contains_key(kind) {
                 continue;
             }
-            let pixmap = probe(&name).and_then(|bytes| decode_pixmap_bytes(&bytes));
-            if pixmap.is_none() {
-                eprintln!(
-                    "warning: element {:?} failed to decode ({}), using fallback colour",
-                    kind, name
-                );
-            }
+            let pixmap = pixels.element(kind, &name);
             let pixmap = pixmap.map(|pm| rotate_scorebar(kind, pm));
             let meta = self::meta_from_pixmap(kind, &name, pixmap, &mut next_slot, &mut uploads);
             textures.insert(kind.clone(), meta);
@@ -251,6 +293,10 @@ impl GpuSkin {
 
     pub(crate) fn load_lazer_assets(&mut self, spec: &mut crate::lazer_play::SceneSpec) -> crate::lazer_play::assets::Assets {
         self.lazer.load(spec, &mut self.next_slot)
+    }
+
+    pub(crate) fn load_lazer_rank(&mut self, rank: usize, assets: &mut crate::lazer_play::assets::Assets) {
+        self.lazer.load_rank(rank, assets, &mut self.next_slot);
     }
 
     /// The part of `slot`'s upload its image covers; sprites and quads'
@@ -324,6 +370,40 @@ impl GpuSkin {
     /// Session-wide uploads. Lazer scene textures have a separate lifetime.
     pub fn uploads(&self) -> &[(u32, Arc<Pixmap>)] {
         &self.uploads
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn pending_rank_pixels(&self) -> impl Iterator<Item = &Arc<Pixmap>> {
+        self.lazer.ranks.iter().flatten().filter_map(|rank| rank.cached.as_ref())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn texture_groups(&self) -> HashMap<u32, &'static str> {
+        let mut groups = HashMap::new();
+        let mut add = |kind: &ElementKind, slot| {
+            let name = match kind {
+                ElementKind::RankingGradeSmall { .. }
+                | ElementKind::SelectExtra(crate::skin::SelectExtra::SilverX | crate::skin::SelectExtra::SilverS) => "badges",
+                _ => match crate::skin::family_of(kind) {
+                    1 => "stableResults",
+                    2 => "stableSelect",
+                    _ => "stablePlay",
+                },
+            };
+            groups.insert(slot, name);
+        };
+        for (kind, meta) in &self.textures {
+            add(kind, meta.slot);
+        }
+        for (kind, anim) in &self.anims {
+            for frame in &anim.frames {
+                add(kind, frame.slot);
+            }
+        }
+        if let Some(bg) = self.meta_dynamic("__bg__") {
+            groups.insert(bg.slot, "background");
+        }
+        groups
     }
 
     /// Append the chosen results badge to the same incremental upload queue.
@@ -497,6 +577,39 @@ mod lazer_texture_tests {
             spec.files.insert(name.to_string(), bytes.clone());
         }
         spec
+    }
+
+    #[test]
+    fn deferred_ranks_pin_markers_and_share_content_without_reusing_stale_slots() {
+        use crate::lazer_play::select::{SelectSpec, results::ResultsSpec};
+        let mut textures = LazerTextures::default();
+        let mut next = 2;
+        let k = key(&png(11));
+        textures.load(&mut scene(&[("old", png(11))]), &mut next);
+        let original = textures.active[&k].1.clone();
+        let mut spec = scene(&[("grade", marker(&k)), ("alias", png(12)), ("note", png(12)), ("bad", vec![0])]);
+        spec.textures[0].scale = 2.0;
+        let mut results = ResultsSpec::default();
+        results.ranks[..3].copy_from_slice(&[Some(0), Some(1), Some(3)]);
+        results.deferred_ranks[..3].fill(true);
+        spec.select = Some(SelectSpec { results: Some(results), ..Default::default() });
+        let mut assets = textures.load(&mut spec, &mut next);
+        let revision = textures.revision;
+        assert_eq!(textures.active.len(), 1);
+        assert!(assets.get(0).is_none() && assets.get(1).is_none());
+        crate::content_cache::preview::replace_lazer(HashMap::new());
+        crate::content_cache::preview::commit_session();
+        textures.load_rank(0, &mut assets, &mut next);
+        assert!(Arc::ptr_eq(&original, &textures.active[&k].1));
+        assert_eq!(assets.get(0).unwrap().width, 5.5);
+        textures.load_rank(1, &mut assets, &mut next);
+        assert_eq!(assets.get(1), assets.get(2));
+        textures.load_rank(2, &mut assets, &mut next);
+        assert!(assets.get(3).is_none());
+        assert_eq!(textures.revision, revision + 1);
+        let mut replacement = textures.load(&mut scene(&[]), &mut next);
+        textures.load_rank(0, &mut replacement, &mut next);
+        assert!(textures.active.is_empty());
     }
 
     #[test]
