@@ -3,13 +3,14 @@ import test from 'node:test';
 import { createUpdateChecker, isNewer, normalizeVersion } from '../../src/js/features/update/check.js';
 
 const api = 'https://api.github.com/repos/AquaStoneLZS/mania-replay-renderer/releases/latest';
-const fallback = 'https://raw.githubusercontent.com/AquaStoneLZS/mania-replay-renderer/main/version.json';
+const manifestUrl = 'https://raw.githubusercontent.com/AquaStoneLZS/mania-replay-renderer/main/version.json';
 const key = 'mrr.update.check.v1';
 const empty = { latest: null, error: null, fresh: false };
 const success = { latest: 'v1.3.1', error: null, fresh: true };
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const release = tag_name => Response.json({ tag_name, draft: false, prerelease: false });
-const status = status => new Response(null, { status });
+const manifest = version => Response.json({ version });
+const status = (status, headers) => new Response(null, { status, headers });
 
 function fixture(t, ...responses) {
   const calls = [];
@@ -47,14 +48,15 @@ test('only full three-part versions compare, by numeric component', () => {
   }
 });
 
-test('concurrent callers share a request, manual checks bypass a fresh cache', async t => {
+test('a valid manifest is sufficient, concurrent calls share it, and manual checks revalidate', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
-  const { checker, calls, storage } = fixture(t, release('1.3.1'), release('v1.3.2'));
+  const { checker, calls, storage } = fixture(t, manifest('1.3.1'), manifest('v1.3.2'));
   assert.deepEqual(checker.read(), empty);
   const pending = checker.check();
   assert.equal(checker.check(), pending);
   assert.deepEqual(await pending, success);
-  assert.deepEqual(calls.map(c => c.url), [api]);
+  assert.deepEqual(calls.map(c => c.url), [manifestUrl]);
+  assert.equal(calls[0].options.cache, 'no-cache');
   assert.deepEqual([...storage.keys()], [key]);
   const restored = createUpdateChecker();
   assert.equal((await checker.check()).latest, 'v1.3.2');
@@ -65,27 +67,23 @@ test('concurrent callers share a request, manual checks bypass a fresh cache', a
   assert.deepEqual(restored.read(), { ...success, fresh: false });
 });
 
-test('HTTP, network, malformed, draft and prerelease responses use only the fixed fallback', async t => {
-  const invalid = [status(403), status(500), new Error('offline'), new Response('{'), release('v3.0.0-rc'),
-    Response.json({ tag_name: '3.0.0', draft: true }), Response.json({ tag_name: '3.0.0', prerelease: true })];
-  const { checker, calls } = fixture(t, ...invalid.flatMap(r => [r, Response.json({ version: '1.3.1' })]));
+test('an unavailable or invalid manifest falls back to the fixed releases endpoint', async t => {
+  const invalid = [status(404), status(500), new Error('offline'), new Response('{'), manifest('v3.0.0-rc'),
+    Response.json({ version: '3.0.0', draft: true }), release('3.0.0')];
+  const { checker, calls } = fixture(t, ...invalid.flatMap(r => [r, release('1.3.1')]));
   for (const _ of invalid) assert.deepEqual(await checker.check(), success);
-  assert.deepEqual(calls.map(c => c.url), invalid.flatMap(() => [api, fallback]));
-  for (const { options } of calls) {
+  assert.deepEqual(calls.map(c => c.url), invalid.flatMap(() => [manifestUrl, api]));
+  for (const { url, options } of calls) {
     assert.equal(options.credentials, 'omit');
     assert.equal(options.redirect, 'error');
-    assert.equal(options.cache, 'no-store');
+    assert.equal(options.cache, url === manifestUrl ? 'no-cache' : 'no-store');
   }
 });
 
-test('failures retain the latest version, expire after 30 minutes and distinguish rate limits', async t => {
+test('failed checks preserve the previous version and the API resolves a lagging manifest', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
-  const { checker } = fixture(t, release('1.3.1'), status(429), status(503), status(403), new Error('offline'),
-    status(500), Response.json({ version: '2.0.0-beta' }), status(404), Response.json({ version: '1.2.0' }));
+  const { checker, calls } = fixture(t, manifest('1.3.1'), status(503), status(503), manifest('1.2.0'), release('1.3.1'));
   assert.deepEqual(await checker.check(), success);
-  for (let i = 0; i < 2; i++) {
-    assert.deepEqual(await checker.check(), { ...success, error: 'limited' });
-  }
   const failed = { ...success, error: 'failed' };
   assert.deepEqual(await checker.check(), failed);
   t.mock.timers.tick(30 * 60000 - 1);
@@ -93,10 +91,45 @@ test('failures retain the latest version, expire after 30 minutes and distinguis
   t.mock.timers.tick(1);
   assert.deepEqual(checker.read(), { ...failed, fresh: false });
   assert.deepEqual(await checker.check(), success);
+  assert.deepEqual(calls.map(c => c.url), [manifestUrl, manifestUrl, api, manifestUrl, api]);
 });
 
+test('a corrected manifest can replace a cached higher version only after confirmation', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const { checker, calls } = fixture(t, manifest('1.5.0'), manifest('1.3.1'), status(429, { 'Retry-After': '60' }),
+    manifest('1.3.1'), manifest('1.3.1'), release('1.3.1'));
+  await checker.check();
+  const limited = { latest: 'v1.5.0', error: 'limited', fresh: true };
+  assert.deepEqual(await checker.check(), limited);
+  assert.deepEqual(await createUpdateChecker().check(), limited);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(await createUpdateChecker().check(), success);
+  assert.deepEqual(createUpdateChecker().read(), success);
+  assert.deepEqual(calls.map(c => c.url), [manifestUrl, manifestUrl, api, manifestUrl, manifestUrl, api]);
+});
+
+for (const [statusCode, headers, wait] of [
+  [429, { 'Retry-After': '60' }, 60_000],
+  [429, { 'Retry-After': new Date(91_000).toUTCString() }, 90_000],
+  [403, { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '121' }, 120_000],
+  [403, {}, 30 * 60_000],
+]) {
+  test(`API cooldown is persistent and leaves manifest checks available (${statusCode}/${wait})`, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+    const { checker, calls } = fixture(t, status(503), status(statusCode, headers), manifest('1.3.1'),
+      status(503), status(503), release('1.3.1'));
+    assert.deepEqual(await checker.check(), { latest: null, error: 'limited', fresh: true });
+    assert.deepEqual(await createUpdateChecker().check(), success);
+    t.mock.timers.tick(wait - 1);
+    assert.deepEqual(await createUpdateChecker().check(), { ...success, error: 'limited' });
+    t.mock.timers.tick(1);
+    assert.deepEqual(await createUpdateChecker().check(), success);
+    assert.deepEqual(calls.map(c => c.url), [manifestUrl, api, manifestUrl, manifestUrl, manifestUrl, api]);
+  });
+}
+
 test('64 KiB limit counts streamed bytes even with a misleading Content-Length', async t => {
-  const data = new TextEncoder().encode(JSON.stringify({ tag_name: '1.3.1', body: '测试' }));
+  const data = new TextEncoder().encode(JSON.stringify({ version: '1.3.1', padding: '测试' }));
   const exact = new Uint8Array(65536).fill(32);
   exact.set(data);
   const oversized = new Response(new ReadableStream({ start(c) {
@@ -104,19 +137,20 @@ test('64 KiB limit counts streamed bytes even with a misleading Content-Length',
     c.enqueue(Uint8Array.of(32));
     c.close();
   } }), { headers: { 'Content-Length': '12' } });
-  const { checker, calls } = fixture(t, oversized, Response.json({ version: '1.3.0' }), new Response(exact));
+  const { checker, calls } = fixture(t, oversized, release('1.3.0'), new Response(exact));
   assert.equal((await checker.check()).latest, 'v1.3.0');
   assert.deepEqual(await checker.check(), success);
-  assert.deepEqual(calls.map(c => c.url), [api, fallback, api]);
+  assert.deepEqual(calls.map(c => c.url), [manifestUrl, api, manifestUrl]);
 });
 
-test('declared oversize skips a stalled body and fallback rejects release fields and drafts', async t => {
+test('declared oversize skips a stalled body and the API fallback rejects drafts and prereleases', async t => {
   const oversized = new Response(new ReadableStream(), { headers: { 'Content-Length': '65537' } });
-  const { checker } = fixture(t, oversized, Response.json({ version: '1.3.1' }), status(502), release('2.0.0'),
-    status(502), Response.json({ version: '2.0.0', draft: true }), status(502), status(429));
+  const { checker } = fixture(t, oversized, release('1.3.1'), status(502), manifest('2.0.0'),
+    status(502), Response.json({ tag_name: '2.0.0', draft: true }),
+    status(502), Response.json({ tag_name: '2.0.0', prerelease: true }));
   assert.deepEqual(await checker.check(), success);
-  for (const error of ['failed', 'failed', 'limited']) {
-    assert.deepEqual(await checker.check(), { ...success, error });
+  for (let i = 0; i < 3; i++) {
+    assert.deepEqual(await checker.check(), { ...success, error: 'failed' });
   }
 });
 
@@ -138,22 +172,22 @@ test('each source gets five seconds including its response body', async t => {
 
 test('cancellation prevents fallback and a late reply cannot replace a newer check', async t => {
   const late = Promise.withResolvers();
-  const { checker, calls, storage } = fixture(t, late.promise, release('1.3.1'));
+  const { checker, calls, storage } = fixture(t, late.promise, manifest('1.3.1'));
   const pending = checker.check();
   checker.cancel();
   assert.equal(calls[0].options.signal.aborted, true);
   const next = checker.check();
   assert.equal(await pending, null);
   assert.deepEqual(await next, success);
-  late.resolve(release('v9.9.9'));
+  late.resolve(manifest('v9.9.9'));
   await flush();
   assert.equal(storage.size, 1);
   assert.deepEqual(createUpdateChecker().read(), success);
-  assert.deepEqual(calls.map(c => c.url), [api, api]);
+  assert.deepEqual(calls.map(c => c.url), [manifestUrl, manifestUrl]);
 });
 
 test('cancelling a fallback body preserves the previous success without recording an error', async t => {
-  const { checker, calls, storage } = fixture(t, release('1.3.1'), status(403), new Response(new ReadableStream()));
+  const { checker, calls, storage } = fixture(t, manifest('1.3.1'), status(503), new Response(new ReadableStream()));
   await checker.check();
   const previous = storage.get(key);
   const pending = checker.check();
@@ -166,7 +200,7 @@ test('cancelling a fallback body preserves the previous success without recordin
 });
 
 test('invalid and future caches are ignored, blocked storage still allows a session cache', async t => {
-  const { checker, storage } = fixture(t, release('1.3.1'), release('1.3.1'));
+  const { checker, storage } = fixture(t, manifest('1.3.1'), manifest('1.3.1'));
   await checker.check();
   const saved = JSON.parse(storage.get(key));
   for (const invalid of ['{', 'null', '{}', JSON.stringify({ ...saved, checkedAt: Date.now() + 60000 }),

@@ -2,7 +2,7 @@
 
 > 给开发者和 AI 编码助手看：前端现状——布局、各悬浮窗的行为、交互约定、动效与音效、样式与代码约定。改界面行为时同步本文。章节编号被代码注释引用（`frontend.md §N`），不要改动。lazer 渲染模式的画面约定见 [lazer-mode.md](lazer-mode.md)。
 
-前端使用 Tauri 2 和原生 ES Modules，JavaScript 无需打包。[构建脚本](toolchain.md#3-构建与打包)用 wasm-pack 编译预览主模块，用 rustc 编译 Web Worker 使用的 CPU 光效内核。两个 WASM 模块都放在 `src/wasm/`，随前端嵌入主程序。CSP 保持 `default-src 'self'`，字体本地打包。`connect-src` 为更新提醒放行 GitHub API 和 GitHub 上的备用版本文件（§9）。
+前端使用 Tauri 2 和原生 ES Modules，JavaScript 无需打包。[构建脚本](toolchain.md#3-构建与打包)用 wasm-pack 编译预览主模块，用 rustc 编译 Web Worker 使用的 CPU 光效内核。两个 WASM 模块都放在 `src/wasm/`，随前端嵌入主程序。CSP 保持 `default-src 'self'`，字体本地打包。`connect-src` 为更新提醒放行 GitHub 上的正式版清单和 GitHub API（§9）。
 
 ## 1. 设计原则
 
@@ -228,9 +228,10 @@ Inter，本地打包的 woff2（OFL），可变字重 400–600。标题与重�
 
 最近查到的正式版高于当前版本时，启动页列表标题右侧显示铃铛和版本号。铃铛只作提示，点击不会跳转。「设置 → 关于」提供 [GitHub 项目主页](https://github.com/AquaStoneLZS/mania-replay-renderer)链接，程序内没有下载按钮（[architecture.md](architecture.md) D18）。
 
-- 启动检查默认开启。上次检查成功后 12 小时内、失败后 30 分钟内，启动时复用本机记录。关闭开关后，启动时不发更新请求。手动检查不受开关和间隔限制。程序运行期间没有定时检查任务。
-- 先请求 GitHub API 的 `releases/latest`，读取 `tag_name`。只有请求失败、超时或返回内容无效时，才读取固定的 [备用文件](https://raw.githubusercontent.com/AquaStoneLZS/mania-replay-renderer/main/version.json)中的 `version`。两次请求各限 5 秒，不使用第三方镜像。
-- 只接受三段数字的正式版号（如 `v1.3.1` 或 `1.3.1`），与程序版本（`tauri.conf.json` 的 `version`）逐段按数字比较。忽略草稿和预发布版。两个来源都失败时保留上次查到的版本和已有提示，自动检查失败不弹窗。
+- 启动检查默认开启。上次检查成功后 12 小时内、失败后 30 分钟内，启动时复用本机记录。关闭开关后，启动时不发更新请求。手动检查可随时重新请求清单。程序运行期间没有定时检查任务。
+- 先读取 [正式版清单](https://raw.githubusercontent.com/AquaStoneLZS/mania-replay-renderer/main/version.json) 的 `version`，让 HTTP 缓存按 ETag 重新验证。清单请求失败、超时、内容无效或版本低于本机上次记录时，回退到 GitHub API 的 `releases/latest` 并读取 `tag_name`。两次请求各限 5 秒。
+- GitHub API 返回 `403` 或 `429` 后，按 `Retry-After` 或额度重置时间暂停 API 回退。响应头不可用时暂停 30 分钟，这期间仍可检查正式版清单。
+- 只接受三段数字的正式版号（如 `v1.3.1` 或 `1.3.1`），与程序版本（`tauri.conf.json` 的 `version`）逐段按数字比较。忽略草稿和预发布版。只有 GitHub API 确认后才调低已记录的版本号，以区分清单缓存延迟和正式版撤回。检查失败时保留上次版本和已有提示，自动检查失败不弹窗。
 
 ### 叠层
 

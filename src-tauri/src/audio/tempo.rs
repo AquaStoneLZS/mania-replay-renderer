@@ -18,7 +18,9 @@ pub struct Tempo {
     produced: usize,
     length: usize,
     hop: usize,
+    overlap: usize,
     search: usize,
+    match_samples: Vec<[f32; 2]>,
     previous: usize,
     grain: usize,
 }
@@ -39,6 +41,17 @@ impl Tempo {
             (frames, ((start as f64 / frequency).round() as usize).min(frames))
         };
         let rate = speed / frequency;
+        // osu.Framework/Audio/Track/TrackBass.cs sets a 30 ms source sequence
+        // with 4 ms of overlap. Convert those source times to resampled frames.
+        let frames_per_ms = f64::from(audio.sample_rate()) / (frequency * 1000.0);
+        let sequence = (30.0 * frames_per_ms).round().max(2.0) as usize;
+        let min_overlap = (4.0 * frames_per_ms).round().max(1.0) as usize;
+        // After silence the next grain starts at its nominal target. Keep
+        // that step within the sequence so it cannot skip an entire attack.
+        let max_hop = (sequence as f64 / rate).floor() as usize;
+        let hop = (sequence - min_overlap).min(max_hop).max(1);
+        let overlap = sequence - hop;
+        let search = (14.0 * frames_per_ms).round() as usize;
         Self {
             start,
             rate,
@@ -46,8 +59,10 @@ impl Tempo {
             frames,
             length: ((frames - start) as f64 / rate).round() as usize,
             produced: 0,
-            hop: (audio.sample_rate() as usize * 12 / 1000).max(1),
-            search: audio.sample_rate() as usize * 6 / 1000,
+            hop,
+            overlap,
+            search,
+            match_samples: Vec::new(),
             previous: start,
             grain: start,
         }
@@ -81,30 +96,44 @@ impl Tempo {
             let target = self.start + (index as f64 * self.rate).round() as usize;
             self.grain = self.match_grain(audio, target);
         }
-        let a = self.read(audio, self.previous + self.hop + phase);
         let b = self.read(audio, self.grain + phase);
-        let blend = (phase + 1) as f32 / (self.hop + 1) as f32;
+        if phase >= self.overlap {
+            return Some(b);
+        }
+        let a = self.read(audio, self.previous + self.hop + phase);
+        let blend = (phase + 1) as f32 / (self.overlap + 1) as f32;
         Some(std::array::from_fn(|c| a[c] + (b[c] - a[c]) * blend))
     }
 
-    fn match_grain<A: Pcm + ?Sized>(&self, audio: &A, target: usize) -> usize {
+    fn match_grain<A: Pcm + ?Sized>(&mut self, audio: &A, target: usize) -> usize {
         let low = target.saturating_sub(self.search).max(self.start);
         let high = (target + self.search).min(self.frames.saturating_sub(1));
+        if low > high {
+            return target;
+        }
         let tail = self.previous + self.hop;
-        let old_power: f64 = (0..self.hop).step_by(12)
-            .map(|i| {
-                let [l, r] = self.read(audio, tail + i);
-                f64::from(l).powi(2) + f64::from(r).powi(2)
-            })
+        let window_start = low.min(tail);
+        let window_end = high.max(tail) + self.overlap;
+        // Neighbouring candidates share almost all their frames. Read them
+        // once so a wider search stays cheap when pitch also needs resampling.
+        self.match_samples.clear();
+        for frame in window_start..window_end {
+            let sample = self.read(audio, frame);
+            self.match_samples.push(sample);
+        }
+        let tail = tail - window_start;
+        let reference = &self.match_samples[tail..tail + self.overlap];
+        let old_power: f64 = reference.iter().step_by(3)
+            .map(|&[l, r]| f64::from(l).powi(2) + f64::from(r).powi(2))
             .sum();
         if old_power < 1e-9 {
             return target;
         }
         let compare = |candidate: usize, best: &mut usize, best_score: &mut f64| {
+            let start = candidate - window_start;
+            let samples = &self.match_samples[start..start + self.overlap];
             let (mut dot, mut power) = (0.0, 0.0);
-            for i in (0..self.hop).step_by(12) {
-                let a = self.read(audio, tail + i);
-                let b = self.read(audio, candidate + i);
+            for (a, b) in reference.iter().zip(samples).step_by(3) {
                 for c in 0..2 {
                     let x = f64::from(a[c]);
                     let y = f64::from(b[c]);
@@ -119,9 +148,9 @@ impl Tempo {
             }
         };
         // A coarse sweep and one small refinement keep real-time cost bounded.
-        let mut best = target;
+        let mut best = target.min(high);
         let mut best_score = -2.0;
-        compare(target, &mut best, &mut best_score);
+        compare(best, &mut best, &mut best_score);
         for candidate in (low..=high).step_by(6) {
             compare(candidate, &mut best, &mut best_score);
         }
@@ -209,5 +238,57 @@ mod tests {
         let nightcore = play(Tempo::adjusted(&audio, 0, 1.3, 1.5), &audio);
         assert_eq!(nightcore.len(), ((2.0 * f64::from(rate) / 1.5).floor() / (1.3 / 1.5)).round() as usize);
         assert!((frequency_of(&nightcore, rate) - 660.0).abs() < 4.0);
+    }
+
+    #[test]
+    fn double_time_keeps_short_attacks_after_silence() {
+        for sr in [44_100, 48_000] {
+            let start = sr as usize / 2;
+            let width = sr as usize * 6 / 1000;
+            let mut audio = DecodedAudio {
+                sample_rate: sr, channels: 1, frames: sr as usize, samples: vec![0.0; sr as usize],
+            };
+            for (i, sample) in audio.samples[start..start + width].iter_mut().enumerate() {
+                let phase = std::f64::consts::PI * i as f64;
+                *sample = ((2000.0 * phase / f64::from(sr)).sin() * (phase / width as f64).sin().powi(2)) as f32;
+            }
+            let output = play(Tempo::new(&audio, 0, 1.5), &audio);
+            assert_eq!(output.len(), (f64::from(sr) / 1.5).round() as usize);
+            let peak = output.iter().map(|s| s[0].abs()).fold(0.0, f32::max);
+            assert!(peak > 0.25, "{sr} Hz: attack peak {peak}");
+        }
+    }
+
+    #[test]
+    fn custom_daycore_concentrates_energy_at_the_shifted_tones() {
+        let sample_rate = 48_000;
+        let frequencies = [160.0, 440.0, 2204.0, 4604.0];
+        let mut audio = tone(sample_rate as usize * 2, sample_rate, frequencies[0]);
+        for hz in &frequencies[1..] {
+            let component = tone(audio.frames, sample_rate, *hz);
+            for (sample, value) in audio.samples.iter_mut().zip(component.samples) {
+                *sample += value;
+            }
+        }
+        for sample in &mut audio.samples {
+            *sample *= 0.25;
+        }
+        let output = play(Tempo::adjusted(&audio, 0, 0.7, 0.75), &audio);
+        assert_eq!(output.len(), (audio.frames as f64 / 0.7).round() as usize);
+        // One interior second puts all the expected tones on distinct Fourier bins.
+        let span = &output[24_000..72_000];
+        let total: f64 = span.iter().map(|sample| f64::from(sample[0]).powi(2)).sum();
+        let on_tones: f64 = frequencies.iter().map(|&hz| {
+            let [mut sin, mut cos] = [0.0, 0.0];
+            for (i, sample) in span.iter().enumerate() {
+                let phase = std::f64::consts::TAU * hz * 0.75 * i as f64 / f64::from(sample_rate);
+                let (s, c) = phase.sin_cos();
+                sin += f64::from(sample[0]) * s;
+                cos += f64::from(sample[0]) * c;
+            }
+            2.0 * (sin * sin + cos * cos) / span.len() as f64
+        }).sum();
+        let unwanted = 1.0 - on_tones / total;
+        assert!(unwanted < 0.25, "0.7× Daycore: {:.1}% of energy outside the expected tones", unwanted * 100.0);
     }
 }
