@@ -8,6 +8,16 @@ export function replaceTop(stack, id) {
   return id === null ? stack.slice(1) : [id, ...stack.slice(1).filter(x => x !== id)];
 }
 
+// The enabled stack and collapsed picker have no separate source column.
+// Put the source first for collisions so it survives name truncation.
+export function skinLabel(entries, id) {
+  const entry = entries.find(e => e.id === id);
+  if (!entry) return id;
+  const name = entry.name.toLowerCase();
+  const duplicate = entries.some(e => e.group !== entry.group && e.name.toLowerCase() === name);
+  return duplicate && entry.group ? t('skins.group.' + entry.group) + ' · ' + entry.name : entry.name;
+}
+
 function readHistory(mode) {
   try {
     const ids = JSON.parse(localStorage.getItem(historyKey(mode)));

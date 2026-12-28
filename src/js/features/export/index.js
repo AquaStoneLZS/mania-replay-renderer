@@ -467,7 +467,7 @@ async function startExport() {
     export_full_power: settings.fullPower,
   }).catch(() => { /* defaults next time */ });
   const s = { ...ctx.store.get() };
-  const skinNames = ctx.skins.currentStack();
+  const skinNames = [...s.skinStack];
   let path;
   startBtn.disabled = true;
   try {

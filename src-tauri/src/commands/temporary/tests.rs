@@ -227,6 +227,40 @@ fn local_replay_without_clients() {
         let Next::Job(item, _) = queue.next() else {
             panic!("missing export")
         };
+        let mut layers = Vec::new();
+        if let Some(osk) = std::env::var_os("MRR_TEST_OSK") {
+            use crate::shell::import::{inspect_skin_packs, install_skin_packs};
+            let paths = [PathBuf::from(osk)];
+            let bytes = fs::read(&paths[0]).unwrap();
+            let expected = inspect_skin_packs(&paths).unwrap();
+            let library = dir.join("skins");
+            assert!(!library.exists());
+            let install = || install_skin_packs(&paths, &library, true, &expected).unwrap();
+            let ids = install();
+            assert_eq!(ids, install());
+            assert_eq!(fs::read_dir(&library).unwrap().count(), ids.len());
+            let stable = dir.join("client/Skins");
+            assert_eq!(ids, install_skin_packs(&paths, &stable, false, &expected).unwrap());
+            assert_eq!(fs::read(&paths[0]).unwrap(), bytes);
+            layers.extend(ids.iter().map(|id| library.join(id)));
+            let stack = crate::skin::SkinStack::new(&layers);
+            assert_eq!(stack.layers(), ids.len() + 1);
+            assert!(stack.read("skin0/skin.ini").is_some());
+
+            // A traditional skin enabled in lazer mode gets its own copy.
+            use crate::lazer::skin::import as lazer_import;
+            let store = dir.join("lazer-skins");
+            let copy = || {
+                let entries = lazer_import::folder_entries(&layers[0]).unwrap();
+                lazer_import::import(&ids[0], entries, &store).unwrap()
+            };
+            let first = copy();
+            assert!(!first.reused);
+            let again = copy();
+            assert!(again.reused);
+            assert_eq!(again.skin.id, first.skin.id);
+            assert_eq!(lazer_import::list(&store), [first.skin]);
+        }
         let load = |path| {
             let source = export::Source::Replay {
                 osr: osr.clone(),
@@ -235,7 +269,7 @@ fn local_replay_without_clients() {
             export::open(
                 &source,
                 None,
-                &[],
+                &layers,
                 replay.native_score_mode(),
                 &Default::default(),
                 &Default::default(),

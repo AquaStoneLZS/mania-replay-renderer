@@ -1042,7 +1042,7 @@ export default {
   },
   onState(s) {
     // Any session load (drop, dock picker, a pick here) ends the overlay.
-    if (overlayOpen && (!s.open || isLoading())) hideOverlay();
+    if (overlayOpen && (!s.open || isLoading() || s.drawerOpen)) hideOverlay();
     if (s.open !== lastOpen) {
       lastOpen = s.open;
       dockBtn.disabled = !s.open;

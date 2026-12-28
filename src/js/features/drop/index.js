@@ -149,7 +149,7 @@ function clockSeconds() {
 // `recent`: the recent-replays entry this open came from (features/recent),
 // kept in store.recentReplay for the export file name; any other open clears
 // it, except a settings rebuild of the same replay (keepSettings).
-async function openReplay(osrPath, keepSettings = false, recent = null, paths = []) {
+async function openReplay(osrPath, keepSettings = false, recent = null, paths = [], skins = null) {
   let candidateId = null;
   // begin 与 try 之间必须零语句：transport.stop/setStatus 会同步广播
   // store，监听器一旦抛异常 finally 不达、闸永久卡死。
@@ -164,14 +164,26 @@ async function openReplay(osrPath, keepSettings = false, recent = null, paths = 
     store.setStatus(window.I18N.t('status.loading'));
     // Resolve and unpack once, outside the texture preference retry loop.
     let { replayChartPath, tempId } = store.get();
+    let imported;
+    let targetMode;
     if (!keepSettings) {
       const prepared = unwrap(await invoke('prepare_replay', { osrPath, paths }));
       replayChartPath = prepared.chartPath;
       tempId = candidateId = prepared.tempId ?? null;
+      if (skins?.length) {
+        targetMode = prepared.scoreMode === 'lazer' && store.get().lazerInstalled ? 'lazer' : 'stable';
+        imported = await ctx.import.runSkins(skins, targetMode);
+        if (!imported) {
+          failLoading();
+          return;
+        }
+      }
     }
     await ensureWasm();
     await warmSceneFonts();
-    const skinStack = ctx.skins.currentStack();
+    const selectedStack = imported?.selected ? ctx.skins.stackForOpen(targetMode, imported.selected) : null;
+    const skinStack = selectedStack && targetMode === 'stable' ? selectedStack : ctx.skins.currentStack();
+    const lazerStack = targetMode === 'lazer' ? selectedStack : null;
     stepLoading(0.1, 'load.stage.read');
     const { data, loadedSkin } = await loadPreviewData(ctx, { osrPath, replayChartPath, tempId }, skinStack);
     stepLoading(0.6, 'load.stage.session');
@@ -194,6 +206,7 @@ async function openReplay(osrPath, keepSettings = false, recent = null, paths = 
     const wasGpu = store.get().pipeline === 'gpu';
     commitPreview(next, data, loadedSkin, skinStack, {
       tempId, tempSaved: keepSettings && current.tempSaved, renderMode,
+      ...(lazerStack ? { lazerSkinStack: lazerStack } : {}),
       osuGlobalOffsetMs: data.global_offset_ms ?? null,
       lazerOffsets: keepSettings ? current.lazerOffsets : null,
       osuLocalOffsetMs: Number.isInteger(data.local_offset_ms)
@@ -212,6 +225,7 @@ async function openReplay(osrPath, keepSettings = false, recent = null, paths = 
       recentReplay: recent
         ?? (keepSettings && current.recentReplay?.replayPath === osrPath ? current.recentReplay : null),
     });
+    if (imported?.selected) ctx.skins.syncDraftTop(targetMode, imported.selected);
     ctx.transport.render(ctx.store.get().nowMs); // 游玩首帧（游玩段起点）
     // 分批加载：缓冲门背景 + 结算/选曲家族后台分片热更新。
     setBufferBackground(`data:image/png;base64,${data.images['__bg__.png'] || ''}`);
@@ -221,7 +235,11 @@ async function openReplay(osrPath, keepSettings = false, recent = null, paths = 
     await firstFrameAndGpu(wasGpu);
     finishLoading();
     if (data.audio_missing) store.setStatus(window.I18N.t('match.audioMissing'));
-    await saveConfig({ skin_stack: skinStack });
+    if (imported && !imported.selected) {
+      ctx.skins.showImported(imported.ids);
+      if (!data.audio_missing) store.setStatus(window.I18N.t('import.skinChoose', { n: imported.ids.length }));
+    }
+    await saveConfig({ skin_stack: skinStack, ...(lazerStack ? { lazer_skin_stack: lazerStack } : {}) });
     return 'opened';
   } catch (e) {
     failLoading();

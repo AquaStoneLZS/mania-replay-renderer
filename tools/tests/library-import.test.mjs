@@ -37,7 +37,7 @@ function setup(report) {
   };
   window.__TAURI__.core.invoke = async (cmd, args) => {
     assert.equal(cmd, 'import_package');
-    assert.equal(args.osuPath, '');
+    assert.ok(args.path);
     return { data: report };
   };
   store.set({ osuPath: null, exporting: false });
@@ -60,8 +60,46 @@ test('a failed Auto load keeps the error, and a skin import only refreshes skins
   await ui.import.runFile('one.osz');
   assert.equal(store.get().status, 'preview failed');
   const skin = setup({ kind: 'skin', lazerId: 'lazer' });
+  store.set({ renderMode: 'lazer' });
   await skin.ui.import.runFile('skin.osk');
   assert.deepEqual(skin.calls, ['skins', 'lazer']);
+});
+
+test('traditional packs ask once before writing, support cancellation and default to local without stable', async () => {
+  const { ui, calls } = setup({});
+  const modal = {
+    showModal() { calls.push('choose'); },
+    addEventListener(_, close) { this.close = close; },
+  };
+  globalThis.document = { getElementById: () => modal };
+  ui.skins.useStableSkin = id => calls.push(id);
+  ui.skins.showImported = ids => calls.push(ids);
+  for (const destination of [null, '', 'stable', 'renderer']) {
+    calls.length = 0;
+    store.set({ renderMode: 'stable', osuPath: destination === null ? null : 'client' });
+    const names = destination === null ? ['Blue'] : ['Blue', 'Blue'];
+    const ids = destination === 'stable' ? ['Blue', 'Blue (1)'] : names.map((_, i) => 'local:Blue' + i);
+    window.__TAURI__.core.invoke = async (cmd, args) => {
+      calls.push(cmd);
+      if (cmd === 'inspect_skin_import') return { data: { names, stable: !!args.osuPath } };
+      calls.push(args.destination, args.expected);
+      return { data: { ids } };
+    };
+    const pending = ui.import.runFile('skin.osk');
+    if (destination !== null) {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(calls, ['inspect_skin_import', 'choose']);
+      assert.equal(modal.returnValue, '');
+      assert.equal(modal.textContent, 'Blue · Blue');
+      modal.returnValue = destination;
+      modal.close();
+    }
+    await pending;
+    assert.equal(ui.import.isRunning(), false);
+    if (destination === '') assert.equal(calls.length, 2);
+    else assert.deepEqual(calls.slice(-5), ['install_skin_import', destination || 'renderer', names, 'skins',
+      ids.length === 1 ? ids[0] : ids]);
+  }
 });
 
 test('saving a pack stays in the preview, allows retry and ignores stale completion', async () => {
@@ -94,4 +132,20 @@ test('saving a pack stays in the preview, allows retry and ignores stale complet
   assert.equal(store.get().nowMs, session.nowMs);
   await ui.import.saveBeatmap();
   assert.deepEqual(calls, ['counts', 'invalidate', 'counts', 'invalidate']);
+});
+
+test('joint lazer imports copy only the selected traditional folder and leave activation to the opener', async () => {
+  const { ui, calls } = setup({});
+  store.set({ renderMode: 'stable' });
+  const events = [];
+  window.__TAURI__.core.invoke = async (cmd, args) => {
+    events.push([cmd, args]);
+    if (cmd === 'inspect_skin_import') return { data: { names: ['Blue'], stable: false } };
+    if (cmd === 'install_skin_import') return { data: { ids: ['local:Blue'] } };
+    return { data: { id: 'import:copy' } };
+  };
+  const result = await ui.import.runSkins(['blue.osk'], 'lazer');
+  assert.deepEqual(result, { ids: ['local:Blue'], selected: 'import:copy' });
+  assert.deepEqual(events.at(-1), ['lazer_skin_import_folder', { osuPath: '', folder: 'local:Blue' }]);
+  assert.deepEqual(calls, ['skins']);
 });

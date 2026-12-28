@@ -132,6 +132,8 @@ pub fn run() {
             commands::storage::library_info,
             commands::storage::library_change,
             commands::library::scores_list,
+            commands::skins::inspect_skin_import,
+            commands::skins::install_skin_import,
             commands::skins::import_package,
             commands::skins::lazer_skins_list,
             commands::skins::lazer_skin_import_folder,

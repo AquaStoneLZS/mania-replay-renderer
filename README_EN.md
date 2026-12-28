@@ -20,6 +20,8 @@ An offline replay renderer for osu!mania, built entirely by AI: drop in a `.osr`
 
 **Drop one `.osr` and its beatmap together** or select multiple files in the file picker. You can include several `.osu`, `.osz` or beatmap `.zip` files, or drop a beatmap folder. The renderer looks for the exact difficulty and version used in the replay. Use stable mode and the built-in skin to export.
 
+You can include **traditional `.osk` skins** in the same drop. One skin replaces only the top layer for the replay’s display mode. Multiple skins are all imported and highlighted at the top of **Settings → Skins** for you to choose from. Without osu!stable, the renderer saves skins in its own library and keeps them available after restart.
+
 - Open a replay alone to search local libraries first. If the map is missing, supply files or a folder in the dialog. You can retry a mismatch or cancel to return to the previous preview at its paused position.
 - Packages opened with a replay or supplied in the dialog are temporary. To keep the set, open **Details → Save to library** in the upper left. Playback position and queued exports stay unchanged.
 - Loose charts and folders are read in place. Keep the replay and source files in place until export finishes. If the song audio is missing, only preview is available.
@@ -106,7 +108,7 @@ Run `export-replay --help` for the full list. Progress is printed in the termina
 - The app only contacts GitHub to check for updates. By default, it checks at startup and reuses recent results stored on your device. Turn off automatic checks in **Settings → About** to check only when you choose. The app shows a notice and never downloads or installs updates.
 - Logs are kept in the `logs` folder of the app's data folder (the newest 5 only) and are never uploaded either.
 - The app opens osu!stable's `osu!.db` and `Data/r` and osu!lazer's `client.realm` and resource files in read-only mode.
-- In stable mode, the app extracts skin packs to osu!stable's `Skins` folder. The app stores skins imported in lazer mode and all imported fonts in its own data folder.
+- When osu!stable is detected, choose between the renderer’s skin library and the game’s `Skins` folder before importing traditional skins. Only the second option writes to the game folder. The renderer keeps copies for lazer mode and imported fonts in its own data folder.
 
 ## Building from source
 You need Windows x64, Rust (stable-x86_64-pc-windows-msvc), [wasm-pack](https://rustwasm.github.io/wasm-pack/) and the WebView2 runtime; Node.js and tauri-cli are not required.

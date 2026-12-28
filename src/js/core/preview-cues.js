@@ -33,9 +33,9 @@ function loadSkinSound(sample, skinNames) {
   const { osuPath } = store.get();
   const key = JSON.stringify([osuPath, skinNames, sample]);
   return loadCachedSound(key, async () => {
-    if (!osuPath) return null;
+    if (!osuPath && !skinNames?.length) return null;
     const res = unwrap(await invoke('skin_sound_read', {
-      osuPath,
+      osuPath: osuPath || '',
       skinNames,
       names: ['wav', 'mp3', 'ogg'].map((ext) => `${sample}.${ext}`),
     }));

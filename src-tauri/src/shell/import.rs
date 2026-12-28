@@ -2,8 +2,8 @@
 //! plain ZIP archives. Chart packs extract into the app's OWN library
 //! directory (never touching osu!'s Songs) and get MD5-indexed so .osr
 //! pairing and the song-select library treat imported charts exactly like
-//! Songs ones; skin packs extract into the osu! Skins directory so the
-//! existing scanner lists them. .7z is explicitly unsupported (UI hint).
+//! Songs ones; traditional skins can be staged for the renderer's own
+//! library or a stable Skins folder. .7z is explicitly unsupported (UI hint).
 //!
 //! Every extraction path is sanitized (no absolute/parent components) and
 //! bounded (per-file + total byte caps) before it touches the filesystem.
@@ -12,6 +12,8 @@ use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+
+mod owned_skin;
 
 /// Per-file extraction cap (256 MB) and total cap (2 GB) — zip-bomb guard.
 const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
@@ -196,9 +198,23 @@ fn extract_zip<R: Read + std::io::Seek>(
 /// A temporary import consumes one nested package at a time and charges
 /// its contents to the same extraction budget as the outer ZIP.
 pub(crate) fn extract_into<R: Read + std::io::Seek>(
-    mut archive: zip::ZipArchive<R>,
+    archive: zip::ZipArchive<R>,
     dest: &Path,
     remaining: &mut u64,
+    mut nested: impl FnMut(String, Vec<u8>, &mut u64) -> Result<(), String>,
+) -> Result<(Vec<PathBuf>, bool), String> {
+    visit_zip(archive, Some(dest), remaining, |_, _| {}, |name, bytes, budget| {
+        nested(name.to_lowercase(), bytes, budget)
+    })
+}
+
+/// A read-only skin inspection needs the same sanitized member list as
+/// installation, but only has to inflate metadata and nested skin archives.
+fn visit_zip<R: Read + std::io::Seek>(
+    mut archive: zip::ZipArchive<R>,
+    dest: Option<&Path>,
+    remaining: &mut u64,
+    mut ini: impl FnMut(&Path, &[u8]),
     mut nested: impl FnMut(String, Vec<u8>, &mut u64) -> Result<(), String>,
 ) -> Result<(Vec<PathBuf>, bool), String> {
     let mut files = Vec::new();
@@ -219,6 +235,15 @@ pub(crate) fn extract_into<R: Read + std::io::Seek>(
         if member.size() > limit {
             return Err("package too large".to_string());
         }
+        let name = rel.to_string_lossy().replace('\\', "/");
+        let ext = rel.extension().unwrap_or_default();
+        let package = ext.eq_ignore_ascii_case("osz") || ext.eq_ignore_ascii_case("osk");
+        let skin_ini = rel.file_name().is_some_and(|n| n.eq_ignore_ascii_case("skin.ini"));
+        if dest.is_none() && !skin_ini && !package {
+            *remaining -= member.size();
+            files.push(rel);
+            continue;
+        }
         let mut bytes = Vec::with_capacity(member.size().min(MAX_FILE_BYTES) as usize);
         member
             .take(limit + 1)
@@ -229,20 +254,22 @@ pub(crate) fn extract_into<R: Read + std::io::Seek>(
         }
         *remaining -= bytes.len() as u64;
 
-        let name_lower = rel.to_string_lossy().replace('\\', "/").to_lowercase();
-        if name_lower.ends_with(".osz") || name_lower.ends_with(".osk") {
-            nested(name_lower, bytes, remaining)?;
+        if package {
+            nested(name, bytes, remaining)?;
             continue;
         }
-        if name_lower.ends_with("skin.ini") {
+        if skin_ini {
             has_skin_ini = true;
+            ini(&rel, &bytes);
         }
-        check_destination(dest, &rel)?;
-        let out_path = dest.join(&rel);
-        if let Some(parent) = out_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
+        if let Some(dest) = dest {
+            check_destination(dest, &rel)?;
+            let out_path = dest.join(&rel);
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
+            }
+            std::fs::write(&out_path, &bytes).map_err(|e| format!("write {}: {e}", rel.display()))?;
         }
-        std::fs::write(&out_path, &bytes).map_err(|e| format!("write {}: {e}", rel.display()))?;
         files.push(rel);
     }
     Ok((files, has_skin_ini))
@@ -347,22 +374,59 @@ fn walk_osu(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The stable Skins folder a skin pack extracts into. Only skin packs need
-/// the osu! folder; chart packs go to the app's own library.
-pub fn stable_skins_root(osu_path: &str) -> Result<PathBuf, String> {
-    if osu_path.is_empty() {
-        return Err("osu! installation not found — set it in settings first".to_string());
-    }
-    Ok(Path::new(osu_path).join("Skins"))
-}
-
-/// Import a skin pack (.osk) into `<skins_root>/<skin name>` — the name
-/// comes from skin.ini [General] Name when present, else the pack stem.
+/// Compatibility entry point for callers that require conflicts to fail.
 pub fn import_skin_pack(
     bytes: &[u8],
     skins_root: &Path,
     pack_name: &str,
 ) -> Result<ImportReport, String> {
+    owned_skin::check_root(skins_root, false)?;
+    let mut has_ini = false;
+    let names = install_skins(skins_root, false, |stage| {
+        let mut skins = Vec::new();
+        let mut budget = MAX_TOTAL_BYTES;
+        owned_skin::read_pack(std::io::Cursor::new(bytes), Some(stage), pack_name, 0, &mut skins, &mut budget)?;
+        has_ini = skins.iter().any(|skin| skin.has_ini);
+        Ok(skins)
+    })?;
+    Ok(ImportReport { skin: has_ini, dest: skins_root.join(&names[0]), ..Default::default() })
+}
+
+/// Preserve input order and archive order, including duplicate skin names.
+pub fn inspect_skin_packs(paths: &[PathBuf]) -> Result<Vec<String>, String> {
+    Ok(owned_skin::read_packs(paths, None)?.into_iter()
+        .map(|skin| skin.name.to_string_lossy().into_owned()).collect())
+}
+
+pub fn install_skin_packs(
+    paths: &[PathBuf],
+    root: &Path,
+    owned: bool,
+    expected: &[String],
+) -> Result<Vec<String>, String> {
+    owned_skin::check_root(root, owned)?;
+    install_skins(root, true, |stage| {
+        let skins = owned_skin::read_packs(paths, Some(stage))?;
+        if skins.len() != expected.len() || skins.iter().zip(expected)
+            .any(|(skin, name)| skin.name.to_str() != Some(name.as_str()))
+        {
+            return Err("skin selection changed".into());
+        }
+        Ok(skins)
+    })
+}
+
+struct StagedSkin {
+    source: PathBuf,
+    name: PathBuf,
+    has_ini: bool,
+}
+
+fn install_skins(
+    skins_root: &Path,
+    reuse: bool,
+    prepare: impl FnOnce(&Path) -> Result<Vec<StagedSkin>, String>,
+) -> Result<Vec<String>, String> {
     static STAGE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static PUBLISH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     use std::io::ErrorKind;
@@ -381,91 +445,51 @@ pub fn import_skin_pack(
         }
     };
     let result = (|| {
-        let mut skins = Vec::new();
-        stage_skin_pack(bytes, &stage, pack_name, 0, &mut skins)?;
-        let Some((first, _)) = skins.first() else {
+        let skins = prepare(&stage)?;
+        if skins.is_empty() {
             return Err("empty skin package".to_string());
-        };
+        }
         let _guard = PUBLISH_LOCK.lock().map_err(|e| format!("skin import lock: {e}"))?;
-        for (name, _) in &skins {
-            match std::fs::symlink_metadata(root.join(name)) {
-                Ok(_) => return Err(format!("skin already exists: {}", name.display())),
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("skin destination: {e}")),
-            }
-        }
-        for (index, (name, _)) in skins.iter().enumerate() {
-            if let Err(e) = std::fs::rename(stage.join(name), root.join(name)) {
-                for (published, _) in skins[..index].iter().rev() {
-                    if let Err(rollback) = std::fs::rename(root.join(published), stage.join(published)) {
-                        return Err(format!("skin install: {e}; skin rollback: {rollback}"));
-                    }
-                }
-                return Err(format!("skin install: {e}"));
-            }
-        }
-        Ok(ImportReport {
-            charts: 0,
-            skin: skins.iter().any(|(_, has_ini)| *has_ini),
-            dest: skins_root.join(first),
-            ..Default::default()
-        })
+        publish_skins(&root, &skins, reuse)
     })();
     let _ = std::fs::remove_dir_all(&stage);
     result
 }
 
-fn stage_skin_pack(
-    bytes: &[u8],
-    stage: &Path,
-    pack_name: &str,
-    depth: usize,
-    skins: &mut Vec<(PathBuf, bool)>,
-) -> Result<(), String> {
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
-        .map_err(|e| format!("zip open: {e}"))?;
-    let mut skin_name = String::new();
-    for i in 0..archive.len() {
-        let member = archive.by_index(i).map_err(|e| format!("zip entry: {e}"))?;
-        if member.name().eq_ignore_ascii_case("skin.ini") {
-            if member.size() > MAX_FILE_BYTES {
-                return Err("package too large".to_string());
-            }
-            let mut text = String::new();
-            if member.take(MAX_FILE_BYTES + 1).read_to_string(&mut text).is_ok() {
-                for line in text.lines() {
-                    let line = line.trim();
-                    if let Some(rest) = line.strip_prefix("Name:") {
-                        skin_name = rest.trim().to_string();
-                        break;
-                    }
+fn publish_skins(root: &Path, skins: &[StagedSkin], reuse: bool) -> Result<Vec<String>, String> {
+    let mut names = Vec::with_capacity(skins.len());
+    let mut published = Vec::new();
+    let result = (|| {
+        for skin in skins {
+            let (name, reused) = if reuse {
+                owned_skin::destination(root, skin)?
+            } else {
+                match std::fs::symlink_metadata(root.join(&skin.name)) {
+                    Ok(_) => return Err(format!("skin already exists: {}", skin.name.display())),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (skin.name.clone(), false),
+                    Err(e) => return Err(format!("skin destination: {e}")),
                 }
+            };
+            if !reused {
+                let dest = root.join(&name);
+                std::fs::rename(&skin.source, &dest).map_err(|e| format!("skin install: {e}"))?;
+                published.push((dest, &skin.source));
             }
-            break;
+            names.push(name.to_string_lossy().into_owned());
+        }
+        Ok(names)
+    })();
+    if let Err(e) = &result {
+        // Existing identical skins never enter this rollback list.
+        for (dest, source) in published.into_iter().rev() {
+            if let Err(rollback) = std::fs::rename(dest, source) {
+                return Err(format!("{e}; skin rollback: {rollback}"));
+            }
         }
     }
-    drop(archive);
-    if skin_name.is_empty() {
-        skin_name = pack_name.to_string();
-    }
-    let name = sanitize_rel(&skin_name)
-        .filter(|p| p.components().count() == 1)
-        .ok_or_else(|| "bad skin name".to_string())?;
-    let dest = stage.join(&name);
-    std::fs::create_dir(&dest).map_err(|e| format!("skin staging directory: {e}"))?;
-    let (files, _, has_skin_ini, nested) = extract_zip(std::io::Cursor::new(bytes), &dest, depth)?;
-    if files.is_empty() {
-        std::fs::remove_dir(&dest).map_err(|e| format!("skin staging directory: {e}"))?;
-    } else {
-        skins.push((name, has_skin_ini));
-    }
-    for (name, inner) in nested {
-        if let Some(stem) = name.rsplit('/').next().and_then(|name| name.strip_suffix(".osk")) {
-            stage_skin_pack(&inner, stage, stem, depth + 1, skins)?;
-        }
-    }
-    Ok(())
+    result
 }
+
 
 fn index_path(library_root: &Path) -> PathBuf {
     library_root.join("index.json")
@@ -612,18 +636,6 @@ mod tests {
         assert!(index.iter().any(|e| Some(&e.md5) == report.focus_md5.as_ref() && e.version != "4K Normal"));
         assert_eq!(index.iter().map(|e| e.files.len()).sum::<usize>(), 4);
         std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn only_skin_packs_need_the_osu_folder() {
-        // Chart packs import into the app library with no osu! folder at all.
-        let root = temp_root("no-osu-chart");
-        let (report, index) = import_chart_pack(&make_osz("Test.osu", SAMPLE_OSU), &root, "pack").unwrap();
-        assert_eq!((report.charts, index.len()), (1, 1));
-        let _ = std::fs::remove_dir_all(&root);
-        // Skin packs are refused without one, with the wording the UI translates.
-        assert!(stable_skins_root("").unwrap_err().starts_with("osu! installation not found"));
-        assert_eq!(stable_skins_root("X:\\osu!").unwrap(), Path::new("X:\\osu!").join("Skins"));
     }
 
     #[test]

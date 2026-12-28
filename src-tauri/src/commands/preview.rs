@@ -6,7 +6,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{json, Value};
 use tauri::AppHandle;
 
-use super::{library, run_blocking, settings::font_choice, skins::{lazer_skin_store, skin_stack}, temporary};
+use super::{library, run_blocking, settings::font_choice, skins::{Folders, lazer_skin_store, stable_root}, temporary};
 use crate::{
     beatmap_resources::{self, BeatmapResources},
     content_cache, fonts, intro, judge, lazer, lazer_play, osr, osu,
@@ -19,8 +19,8 @@ mod matching;
 #[tauri::command]
 pub(crate) async fn prepare_replay(app: AppHandle, osr_path: String, paths: Vec<String>) -> Value {
     run_blocking(move || {
-        let md5 = match matching::read_replay(&osr_path) {
-            Ok((_, replay)) => replay.beatmap_md5,
+        let (md5, score_mode) = match matching::read_replay(&osr_path) {
+            Ok((_, replay)) => (replay.beatmap_md5.clone(), replay.native_score_mode()),
             Err(e) => return wrap_err(&e),
         };
         let result = if paths.is_empty() {
@@ -31,7 +31,7 @@ pub(crate) async fn prepare_replay(app: AppHandle, osr_path: String, paths: Vec<
             })
         };
         match result {
-            Ok((path, id)) => wrap_ok(json!({ "chartPath": path.to_string_lossy(), "tempId": id })),
+            Ok((path, id)) => wrap_ok(json!({ "chartPath": path.to_string_lossy(), "tempId": id, "scoreMode": score_mode })),
             Err(error) => error,
         }
     }).await
@@ -124,7 +124,7 @@ fn preview_load_bytes_blocking(
     }
     let resources = beatmap_resources::collect(chart_text, &files);
 
-    let osu_root = osu_path.as_deref().map(Path::new);
+    let osu_root = osu_path.as_deref().and_then(stable_root);
     let entries = osu_root.and_then(|root| library::charts(&app, root).ok()).unwrap_or_default();
     let entry = osu_db::find(&entries, chart_md5);
     let (ss_entries, ss_folder) = play_input::chart_set(&entries, chart_md5, &chart_path, &files, osu_root);
@@ -143,7 +143,7 @@ fn preview_load_bytes_blocking(
     );
     let date_text = play_input::replay_date_text(&replay);
     let assets = match load_assets(
-        osu_path.as_deref(), &skin_names, texture_mode, stable_skin_source,
+        &app, osu_root, &skin_names, texture_mode, stable_skin_source,
         &chart, &resources, Some(&replay), held, &font_choice(&app, &config), &songselect,
     ) {
         Ok(assets) => assets,
@@ -222,7 +222,7 @@ fn preview_load_chart_blocking(
         Err(e) => return wrap_err(&e),
     };
     let resources = beatmap_resources::collect(chart_text, &files);
-    let osu_root = osu_path.as_deref().map(Path::new);
+    let osu_root = osu_path.as_deref().and_then(stable_root);
     let db = osu_root.and_then(|root| library::charts(&app, root).ok()).unwrap_or_default();
     let (entries, folder) = play_input::chart_set(&db, &chart_md5, chart_path, &files, osu_root);
     let songselect = songselect_data::build(
@@ -240,7 +240,7 @@ fn preview_load_chart_blocking(
         rate,
     );
     let assets = match load_assets(
-        osu_path.as_deref(), &skin_names, texture_mode, stable_skin_source,
+        &app, osu_root, &skin_names, texture_mode, stable_skin_source,
         &chart, &resources, None, held, &font_choice(&app, &config), &songselect,
     ) {
         Ok(assets) => assets,
@@ -288,7 +288,8 @@ impl PreviewAssets {
 /// Resolve the stack first. Shipping every image from large skins can
 /// exceed the IPC limit, so only selected files travel to WASM.
 fn load_assets(
-    osu_path: Option<&str>,
+    app: &AppHandle,
+    osu_root: Option<&Path>,
     skin_names: &[String],
     texture_mode: skin::TextureMode,
     stable_skin_source: skin::StableSkinSource,
@@ -299,13 +300,11 @@ fn load_assets(
     fonts: &fonts::Choice,
     songselect: &songselect_data::SongSelect,
 ) -> Result<PreviewAssets, String> {
-    let stack = match osu_path {
-        Some(path) => skin_stack(path, skin_names)
-            .with_texture_mode(texture_mode)
-            .with_stable_effects(Path::new(path))
-            .with_default_source(Path::new(path), stable_skin_source),
-        None => skin::SkinStack::new(&[]),
-    };
+    let dirs = Folders::new(app, osu_root).stack(skin_names)?;
+    let mut stack = skin::SkinStack::new(&dirs).with_texture_mode(texture_mode);
+    if let Some(root) = osu_root {
+        stack = stack.with_stable_effects(root).with_default_source(root, stable_skin_source);
+    }
     let mut assets = load_skin_payload(&stack, chart, resources, replay, held, songselect)?;
     if let Some(bg_ref) = &resources.background {
         match std::fs::read(&bg_ref.path) {

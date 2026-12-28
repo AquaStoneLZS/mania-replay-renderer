@@ -18,7 +18,12 @@ test('one replay claims all candidates regardless of order, standalone packages 
   assert.deepEqual(routeFiles(['x.osz']), { pkg: 'x.osz' });
   assert.deepEqual(routeFiles(['x.OSU']), { chart: 'x.OSU' });
   assert.equal(routeFiles(['a.osr', 'b.osr']).error, 'drop.multiReplay');
-  assert.equal(routeFiles(['a.osr', 'b.osk']).error, 'drop.skin');
+  const skins = ['b.osk', 'a.OSK'];
+  const replay = { osrPath: 'a.osr', recent: null, skins };
+  assert.deepEqual(routeFiles([...skins, 'a.osr', 'a.osz']), { replay, paths: ['a.osz'] });
+  assert.deepEqual(routeFiles(['a.osu'], replay), { replay, paths: ['a.osu'] });
+  assert.deepEqual(routeFiles(skins), { skins });
+  assert.equal(routeFiles(['a.osu', 'b.osk']).error, 'drop.single');
   assert.equal(routeFiles(['x.7z'], pending).error, 'import.sevenz');
 });
 
@@ -61,7 +66,7 @@ const hooks = registerHooks({
     if (!url.endsWith('/core/loop.js')) return next(url, context);
     return { format: 'module', shortCircuit: true, source: `
       export const loadPreviewData = globalThis.load;
-      export const createAutoPreview = () => ({ meta: () => ({}) });
+      export const createAutoPreview = () => ({ meta: () => ({}), setRenderMode() {}, setBgBrightness() {} });
       export const createReplayPreview = createAutoPreview;
       export function ensureWasm() {}
       export function warmSceneFonts() {}
@@ -219,6 +224,43 @@ test('recent replay, Auto and back share the matched source; retirement waits fo
   assert.equal(store.get().tempId, null);
   assert.equal(store.get().tempSaved, false);
   assert.deepEqual(args('release_beatmap').at(-1), { tempId: 'live' });
+});
+
+test('skin import waits for a match, cancel retires the pack, and only a single skin replaces the top', async () => {
+  calls.length = 0;
+  store.set({ osrPath: 'old', tempId: 'old-pack', renderMode: 'stable', lazerInstalled: true });
+  let result = null;
+  ctx.import.runSkins = (paths, mode) => { calls.push({ cmd: 'skins', args: [paths, mode] }); return result; };
+  ctx.skins.currentStack = () => ['top', 'lower'];
+  ctx.skins.stackForOpen = (mode, id) => [id, 'lower'];
+  ctx.skins.syncDraftTop = (...args) => calls.push({ cmd: 'draft', args });
+  ctx.skins.showImported = ids => calls.push({ cmd: 'show', args: ids });
+  prepare = () => retry('mismatch');
+  await send('r.osr', 'case.osk', 'wrong.osu');
+  assert.deepEqual(args('skins'), []);
+  prepare = () => ({ data: { chartPath: 'match.osu', tempId: 'candidate', scoreMode: 'lazer' } });
+  await send('ok.osz');
+  assert.deepEqual(args('skins'), [[['case.osk'], 'lazer']]);
+  assert.deepEqual(args('release_beatmap'), [{ tempId: 'candidate' }]);
+  assert.equal(store.get().osrPath, 'old');
+  assert.equal(store.get().tempId, 'old-pack');
+  assert.equal(sessionRebuildActive(), false);
+  load = () => ({ data: { images: {}, score_mode: 'lazer' } });
+  result = { ids: ['local:blue'], selected: 'import:blue' };
+  await send('r.osr', 'case.osk', 'ok.osz');
+  assert.equal(store.get().renderMode, 'lazer');
+  assert.deepEqual(store.get().lazerSkinStack, ['import:blue', 'lower']);
+  assert.deepEqual(args('config_save').at(-1).patch.lazer_skin_stack, ['import:blue', 'lower']);
+  store.set({ lazerInstalled: false });
+  result.selected = 'local:blue';
+  await send('r.osr', 'case.osk');
+  assert.deepEqual(args('skins').at(-1), [['case.osk'], 'stable']);
+  assert.deepEqual(store.get().skinStack, ['local:blue', 'lower']);
+  result = { ids: ['local:blue', 'red'], selected: null };
+  await send('r.osr', 'case.osk', 'red.osk');
+  assert.deepEqual(store.get().skinStack, ['top', 'lower']);
+  assert.deepEqual(args('show'), [result.ids]);
+  assert.deepEqual(args('draft'), [['lazer', 'import:blue'], ['stable', 'local:blue']]);
 });
 
 test('drag, matching and save cues follow the sound and reduced motion settings', async () => {

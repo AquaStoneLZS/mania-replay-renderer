@@ -12,9 +12,13 @@ export function routeFiles(paths, pending) {
   if (paths.some(path => /\.7z$/i.test(path))) return { error: 'import.sevenz' };
   const replay = replays.length ? { osrPath: replays[0], recent: null } : pending;
   if (replay) {
-    if (paths.some(path => /\.osk$/i.test(path))) return { error: 'drop.skin' };
-    return { replay, paths: replays.length ? paths.filter(path => path !== replay.osrPath) : paths };
+    const skins = paths.filter(path => /\.osk$/i.test(path));
+    return {
+      replay: skins.length ? { ...replay, skins } : replay,
+      paths: paths.filter(path => path !== replay.osrPath && !/\.osk$/i.test(path)),
+    };
   }
+  if (paths.length > 1 && paths.every(path => /\.osk$/i.test(path))) return { skins: paths };
   if (paths.length !== 1) return { error: 'drop.single' };
   const [path] = paths;
   if (/\.(osz|osk|zip)$/i.test(path)) return { pkg: path };
@@ -67,15 +71,16 @@ export function initFiles(ctx, openReplay, openAutoSession) {
     if (ctx.library.isChanging()) return notify(t('library.busy'));
     if (ctx.import.isRunning()) return notify(t('status.importing'));
     if (sessionRebuildActive()) return notify(t('drop.busy'));
+    if (route.skins) return ctx.import.runSkins(route.skins);
     if (route.pkg) return ctx.import.runFile(route.pkg);
     if (route.chart) return openAutoSession(route.chart, false, 1.0);
 
     const retrying = dialog.open;
     clearPending();
-    const { osrPath, recent } = route.replay;
-    const code = await openReplay(osrPath, false, recent, route.paths);
+    const { osrPath, recent, skins } = route.replay;
+    const code = await openReplay(osrPath, false, recent, route.paths, skins);
     if (code === 'opened') {
-      if (retrying || route.paths.length) playSound('SongSelect/confirm-selection');
+      if (retrying || skins || route.paths.length) playSound('SongSelect/confirm-selection');
       return;
     }
     if (!code) return;
@@ -99,7 +104,7 @@ export function initFiles(ctx, openReplay, openAutoSession) {
         if (path && request === generation) await dispatch({ replay: pending, paths: [path] }, request);
         return;
       }
-      const paths = await pickFiles([{ name: 'osu!', extensions: pending ? charts : all }]);
+      const paths = await pickFiles([{ name: 'osu!', extensions: pending ? [...charts, 'osk'] : all }]);
       if (paths?.length && request === generation) await dispatch(routeFiles(paths, pending), request);
     } catch (e) {
       if (request === generation) notify(errorMessage(e));
@@ -114,7 +119,7 @@ export function initFiles(ctx, openReplay, openAutoSession) {
   dialog.addEventListener('mousedown', e => e.stopPropagation());
   // Let the native dialog handle Esc/Tab/Enter before app-wide shortcuts.
   window.addEventListener('keydown', e => {
-    if (dialog.open) e.stopImmediatePropagation();
+    if (dialog.open || $('skin-destination').open) e.stopImmediatePropagation();
   }, true);
 
   $('open-replay-btn').addEventListener('click', () => void pick());
@@ -124,6 +129,7 @@ export function initFiles(ctx, openReplay, openAutoSession) {
   });
   const webview = window.__TAURI__.webview.getCurrentWebview();
   webview.onDragDropEvent(({ payload }) => {
+    if ($('skin-destination').open) return;
     const over = payload.type === 'enter' || payload.type === 'over';
     if (over && !dragging) playSound('UI/default-hover', 0.02);
     dragging = over;

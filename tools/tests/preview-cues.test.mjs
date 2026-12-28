@@ -279,3 +279,24 @@ test('a cancelled live refresh cannot replace the resumed queue when its decode 
   tick(2);
   assert.deepEqual(played, ['first', 'current']);
 });
+
+test('stable playback without a client asks the renderer library for skin sounds', async () => {
+  const { loadPlaybackCues } = await import('../../src/js/core/preview-cues.js');
+  await open();
+  const previous = window.__TAURI__.core.invoke;
+  const calls = [];
+  window.__TAURI__.core.invoke = async (cmd, args) => {
+    calls.push({ cmd, args });
+    return { data: { b64: args.names.includes('tone.wav') ? btoa('library') : null } };
+  };
+  try {
+    store.set({ osuPath: null, renderMode: 'stable', skinStack: ['local:Blue'] });
+    const queue = await loadPlaybackCues(store.get());
+    assert.deepEqual(calls.at(-1), { cmd: 'skin_sound_read', args: {
+      osuPath: '', skinNames: ['local:Blue'], names: ['tone.wav', 'tone.mp3', 'tone.ogg'],
+    } });
+    assert.deepEqual(queue.gameplay.map(cue => cue.buffer.name), ['library']);
+  } finally {
+    window.__TAURI__.core.invoke = previous;
+  }
+});

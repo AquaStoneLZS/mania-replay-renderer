@@ -54,13 +54,19 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 pub fn scan_skins(osu_path: &str) -> Vec<SkinInfo> {
-    let skins_dir = crate::shell::osu_path::get_skins_path(osu_path);
+    scan_dir(&crate::shell::osu_path::get_skins_path(osu_path))
+}
+
+pub(crate) fn scan_dir(skins_dir: &std::path::Path) -> Vec<SkinInfo> {
     let mut out: Vec<SkinInfo> = Vec::new();
-    let Ok(rd) = std::fs::read_dir(&skins_dir) else { return out };
+    if !skins_dir.is_absolute() {
+        return out;
+    }
+    let Ok(rd) = std::fs::read_dir(skins_dir) else { return out };
     for entry in rd.flatten() {
         let ft = match entry.file_type() { Ok(t) => t, Err(_) => continue };
         if !ft.is_dir() { continue; }
-        let name = entry.file_name().to_string_lossy().to_string();
+        let Ok(name) = entry.file_name().into_string() else { continue };
         let dir = entry.path();
         let has_skin_ini = dir.join("skin.ini").exists();
         let path = dir.to_string_lossy().to_string();

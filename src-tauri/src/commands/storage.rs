@@ -86,7 +86,10 @@ impl Locations {
             self.external.retain(|p| !same(p, &path));
         }
         let cache = self.default.with_file_name("cache").join("beatmaps");
-        if overlaps(&path, &cache) || std::iter::once(&self.root).chain(&self.external).any(|p| overlaps(&path, p)) {
+        if overlaps(&path, &cache)
+            || overlaps(&path, &self.default.with_file_name("skins"))
+            || std::iter::once(&self.root).chain(&self.external).any(|p| overlaps(&path, p))
+        {
             return Err(OVERLAP.into());
         }
         if action == "add" {

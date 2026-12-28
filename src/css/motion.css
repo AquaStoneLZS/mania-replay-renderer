@@ -154,8 +154,8 @@
 }
 
 /* Replay matching uses a native backdrop. Keep closing elements inert. */
-#match-dialog,
-#match-dialog::backdrop {
+:is(#match-dialog, #skin-destination),
+:is(#match-dialog, #skin-destination)::backdrop {
   transition:
     opacity var(--dur-out) var(--ease-out),
     scale var(--dur-in) var(--ease-out),
@@ -163,25 +163,25 @@
     overlay var(--dur-out) allow-discrete;
 }
 
-#match-dialog:not([open]),
-#match-dialog:not([open])::backdrop {
+:is(#match-dialog, #skin-destination):not([open]),
+:is(#match-dialog, #skin-destination):not([open])::backdrop {
   opacity: 0;
   pointer-events: none;
 }
 
-#match-dialog:not([open]) {
+:is(#match-dialog, #skin-destination):not([open]) {
   scale: 0.95;
   transition-duration: var(--dur-out);
 }
 
 @starting-style {
-  #match-dialog[open],
-  #match-dialog[open]::backdrop { opacity: 0; }
-  #match-dialog[open] { scale: 0.95; }
+  :is(#match-dialog, #skin-destination)[open],
+  :is(#match-dialog, #skin-destination)[open]::backdrop { opacity: 0; }
+  :is(#match-dialog, #skin-destination)[open] { scale: 0.95; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #match-dialog::backdrop { transition: none; }
+  :is(#match-dialog, #skin-destination)::backdrop { transition: none; }
 }
 
 .match-target {

@@ -361,9 +361,11 @@ export default {
     importBtn.addEventListener('click', async () => {
       importBtn.blur(); // keep Space = play/pause (docs/dev/frontend.md §14)
       try {
-        const picked = await pickFile([{ name: 'osu! packages', extensions: ['osz', 'osk', 'zip'] }]);
-        if (!picked) return;
-        await ctx.import.runFile(picked);
+        const picked = await pickFiles([{ name: 'osu! packages', extensions: ['osz', 'osk', 'zip'] }]);
+        if (!picked?.length) return;
+        if (picked.length === 1) await ctx.import.runFile(picked[0]);
+        else if (picked.every(path => /\.osk$/i.test(path))) await ctx.import.runSkins(picked);
+        else ctx.store.setStatus(window.I18N.t('drop.single'));
       } catch (e) {
         ctx.store.setStatus(errorMessage(e));
       }

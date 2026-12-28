@@ -1124,6 +1124,15 @@ input[type="range"].dock-slider:disabled {
   color: var(--osu-accent);
 }
 
+.skin-item.is-imported .skin-item-name {
+  color: var(--osu-accent);
+  font-weight: 600;
+}
+
+.skin-item.is-imported:not(.is-active):not(:hover) {
+  background: color-mix(in srgb, var(--osu-accent) 8%, transparent);
+}
+
 .skin-item-name {
   flex: 1;
   min-width: 0;
@@ -1132,7 +1141,7 @@ input[type="range"].dock-slider:disabled {
   white-space: nowrap;
 }
 
-/* lazer mode: where an available skin comes from. */
+/* Source of an available skin. */
 .skin-item-meta {
   flex-shrink: 0;
   font-size: 11px;
@@ -1999,7 +2008,7 @@ input[type="range"].dock-slider:disabled {
 #library-folders .library-line { padding: 6px 0; border-top: 1px solid var(--osu-border); }
 #library-status { color: var(--osu-rank-s); overflow-wrap: anywhere; }
 
-#library-dialog {
+:is(#library-dialog, #skin-destination) {
   margin: auto;
   padding: 24px;
   width: min(470px, 90vw);
@@ -2011,12 +2020,14 @@ input[type="range"].dock-slider:disabled {
   box-shadow: 0 18px 70px #0008;
 }
 
-#library-dialog::backdrop { background: #100b0ecc; }
-#library-title { font-size: 19px; font-weight: 500; margin: 0; }
-#library-target { margin: 8px 0 18px; overflow-wrap: anywhere; font-size: 13px; color: var(--lz-light1); }
-#library-dialog form:not([hidden]) { display: grid; gap: 8px; }
-#library-dialog button[value=""] { margin-top: 6px; justify-self: end; }
-#library-dialog button:not(.qs-btn) {
+:is(#library-dialog, #skin-destination)::backdrop { background: #100b0ecc; }
+#library-title, #skin-found { font-size: 19px; font-weight: 500; margin: 0; }
+body:has(#skin-destination[open]) #load-card { visibility: hidden; }
+#skin-found-names { max-height: 5em; overflow: auto; }
+#library-target, #skin-found-names { margin: 8px 0 18px; overflow-wrap: anywhere; font-size: 13px; color: var(--lz-light1); }
+:is(#library-dialog, #skin-destination) form:not([hidden]) { display: grid; gap: 8px; }
+:is(#library-dialog, #skin-destination) button[value=""] { margin-top: 6px; justify-self: end; }
+:is(#library-dialog, #skin-destination) button:not(.qs-btn) {
   display: grid;
   gap: 4px;
   padding: 12px 15px;
@@ -2028,7 +2039,7 @@ input[type="range"].dock-slider:disabled {
   font: inherit;
   cursor: pointer;
 }
-#library-dialog button:not(.qs-btn):is(:hover, :focus-visible) { border-color: var(--osu-accent); }
-#library-dialog strong { font-size: 14px; font-weight: 500; }
-#library-dialog button[value="migrate"] strong { color: var(--osu-accent); }
-#library-dialog span { color: var(--osu-text-muted); font-size: 12px; line-height: 1.5; }
+:is(#library-dialog, #skin-destination) button:not(.qs-btn):is(:hover, :focus-visible) { border-color: var(--osu-accent); }
+:is(#library-dialog, #skin-destination) strong { font-size: 14px; font-weight: 500; }
+:is(#library-dialog, #skin-destination) button:is([value="migrate"], [value="renderer"]) strong { color: var(--osu-accent); }
+:is(#library-dialog, #skin-destination) span { color: var(--osu-text-muted); font-size: 12px; line-height: 1.5; }

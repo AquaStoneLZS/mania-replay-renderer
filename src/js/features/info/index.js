@@ -72,7 +72,7 @@ const BUSY_KEYS = ['status.importing', 'skins.importingFolder'];
 // WARN: warnings and failures that do not come through errorMessage().
 // Matched as a prefix: some carry a reason after them ("…: <reason>").
 const WARN_KEYS = [
-  'match.audioMissing', 'drop.multiReplay', 'drop.skin', 'drop.single', 'drop.unsupported',
+  'match.audioMissing', 'drop.multiReplay', 'drop.single', 'drop.unsupported',
   'gpu.initFailed', 'gpu.unavailable', 'error.songAudio', 'status.noOsuPath',
   'renderMode.lazerFallback', 'renderMode.hudUnsupported', 'import.refreshFailed',
 ];

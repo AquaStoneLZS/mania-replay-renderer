@@ -63,7 +63,7 @@ GPU 在场景变化后的首次绘制时，对照上次实际上传的内容和�
 
 ## 4. 一次播放的路径
 
-1. **打开**：`prepare_replay` 解析回放并校验按键帧。只给回放时按 stable、自有库、lazer、外部只读目录查找，索引命中后复核原始字节的 MD5，过期或不可用时继续查。显式提供素材时只在这些素材中查找，依次尝试单张谱面、文件夹中的谱面、曲包。原始字节包含 BOM 和换行符。
+1. **打开**：`prepare_replay` 解析回放并校验按键帧。只给回放时按 stable、自有库、lazer、外部只读目录查找，索引命中后复核原始字节的 MD5，过期或不可用时继续查。显式提供素材时只在这些素材中查找，依次尝试单张谱面、文件夹中的谱面、曲包。原始字节包含 BOM 和换行符。随附的 `.osk` 单独保留，匹配成功后按返回的 `scoreMode` 和本机 lazer 可用性决定目标画面。皮肤的检查、安装和来源标识见 [skin.md](skin.md) §1。
 2. **装配**：会话（`session`）把谱面、皮肤栈、倍率和按键流装成一次播放，两个宿主共用这份状态。
 3. **判定**：按键流过判定器（`judge`），得到逐物件的判定事件；HUD 上的分数、连击、血量由 `hub` 从事件流算出。
 4. **绘制**：预览走 WASM 模块，导出走原生离屏渲染，画出来的是同一帧。
@@ -120,7 +120,7 @@ GPU 在场景变化后的首次绘制时，对照上次实际上传的内容和�
 | 组 | 命令 |
 |---|---|
 | 环境 | `osu_detect_path` `osu_resolve_path` `lazer_installed` `osu_global_offset` `game_aspect_ratio` |
-| 库与资源 | `skins_list` `skin_ini_read` `skin_sound_read` `library_info` `library_change` `songs_list` `song_thumb` `song_diffs` `scores_list` `fonts_list` `fonts_import` `lazer_skins_list` `lazer_skin_import_folder` `lazer_sample_read` `lazer_ui_samples` `import_package` |
+| 库与资源 | `skins_list` `skin_ini_read` `skin_sound_read` `library_info` `library_change` `songs_list` `song_thumb` `song_diffs` `scores_list` `fonts_list` `fonts_import` `lazer_skins_list` `lazer_skin_import_folder` `lazer_sample_read` `lazer_ui_samples` `inspect_skin_import` `install_skin_import` `import_package` |
 | 预览会话 | `prepare_replay` `release_beatmap` `save_beatmap` `preview_load_bytes` `preview_load_chart` `scene_fonts` `lazer_play_scene` |
 | 导出 | `export_start` `export_cancel`（进度经 Tauri channel 流式推送） |
 | 最近回放 | `recent_replays_list` `recent_replays_poll` `recent_replay_thumb` |

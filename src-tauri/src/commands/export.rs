@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
-use super::{settings::font_choice, skins::lazer_skin_store};
+use super::{settings::font_choice, skins::{Folders, lazer_skin_store, stable_root}};
 use crate::{export, session::settings::RenderSettings, shell, wrap_err, wrap_ok};
 
 pub(crate) struct QueuedExport {
@@ -65,21 +65,16 @@ impl ExportRequest {
     fn into_job(self, app: &AppHandle) -> Result<export::job::ExportJob, String> {
         let video = self.video_settings()?;
         let config = shell::config_store::load(app);
-        // A lazer-only installation can export with the built-in skin.
         let osu_path = config.osu_path.clone().or_else(shell::osu_path::auto_detect);
-        let skin_dirs = osu_path.as_ref().map_or_else(Vec::new, |root| {
-            self.skin_names.iter()
-                .filter(|name| !name.is_empty())
-                .map(|name| shell::osu_path::get_skin_path(root, name))
-                .collect()
-        });
+        let osu_root = osu_path.as_deref().and_then(stable_root);
+        let skin_dirs = Folders::new(app, osu_root).stack(&self.skin_names)?;
         Ok(export::job::ExportJob {
             source: self.source,
             skin_dirs,
             texture_mode: self.texture_mode,
             stable_skin_source: self.stable_skin_source,
             output: self.out_path,
-            osu_root: osu_path.map(PathBuf::from),
+            osu_root: osu_root.map(PathBuf::from),
             ffmpeg: None,
             render: self.render,
             playback: self.playback,

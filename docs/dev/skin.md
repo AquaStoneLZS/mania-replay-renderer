@@ -4,6 +4,14 @@
 
 ## 1. 加载
 
+传统皮肤分两处保存。渲染器皮肤库位于应用本地数据目录的 `skins` 下，标识为 `local:<目录名>`。osu!stable 的 `Skins` 沿用裸目录名。配置只存标识，`commands/skins/folders.rs` 在预览、音效和导出时解析同一份栈。没有 stable 时跳过该来源，两个库的同名皮肤各自独立。更改谱面库位置不会迁移皮肤库。
+
+`inspect_skin_import` 只读检查，按文件顺序列出皮肤，支持一层内嵌 `.osk`。优先使用 `skin.ini` 的合法名称，否则取包名。混有谱面或曲包的皮肤包会被拒绝。`install_skin_import` 重新核对数量与名称顺序，在目标卷临时解包后发布。同名目录按相对路径和文件内容比对，相同就复用，有差异就追加编号。发布失败时回滚本批新增目录。
+
+lazer 列表中两处传统皮肤分别为 `stable:local:<目录名>` 和 `stable:<目录名>`。启用时按已有导入流程复制到 `lazer-skins`，栈中保存 `import:<id>`。在 lazer 画面单独导入根目录含 `skininfo.json` 的原生包时，沿用原生导入流程。
+
+真实样本测试 `local_replay_without_clients` 需要用 `MRR_TEST_OSR` 和 `MRR_TEST_OSZ` 指向真实回放和配套曲包。可选的 `MRR_TEST_OSK` 指向一份带 `skin.ini` 的传统皮肤包，额外覆盖两种保存位置、重复导入、lazer 副本和导出读取。测试在隔离目录运行。
+
 一个皮肤目录加载成一份 `LoadedSkin`：该键数的 `[Mania]` 布局、每个元素的图片路径、一份缺失报告。
 
 - 没有 `skin.ini`，或没有该键数的 `[Mania]` 段：用默认布局，元素全部按默认名解析——和 stable 回退到默认皮肤一致。
