@@ -305,6 +305,28 @@ impl RenderSession {
         self.gpu_draw_list.len() as u32
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn resource_stats(&self, surface: Option<&crate::gpu::pipeline::SurfaceRenderer>) -> String {
+        let skin = &self.gpu_skin;
+        let gpu = surface.map(|surface| {
+            let mut groups = skin.texture_groups();
+            if let Some(scene) = &self.lazer.scene {
+                scene.classify_textures(&mut groups);
+            }
+            surface.snapshot(&groups)
+        });
+        // One buffer can be held by multiple slots and both caches.
+        let mut seen = std::collections::HashSet::new();
+        let mut unique = |pm: &std::sync::Arc<tiny_skia::Pixmap>| {
+            if seen.insert(pm.data().as_ptr()) { pm.data().len() as u64 } else { 0 }
+        };
+        let pixels = skin.uploads().iter().chain(skin.lazer.active.values())
+            .map(|(_, pm)| unique(pm)).sum::<u64>();
+        let mut cached = skin.pending_rank_pixels().map(&mut unique).sum::<u64>();
+        crate::content_cache::preview::visit_pixels(|pm| cached += unique(pm));
+        serde_json::json!({ "gpu": gpu, "pixels": pixels, "cached": cached }).to_string()
+    }
+
     pub fn prepare_gpu(&mut self, frame: SceneFrame) {
         self.lazer.cancel_tiles();
         self.lazer.drawn = false;

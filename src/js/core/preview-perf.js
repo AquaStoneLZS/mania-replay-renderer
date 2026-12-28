@@ -66,3 +66,30 @@ export function perfLines(s, p) {
     `${t(gpu ? 'hud.collect' : 'hud.wasm')} ${format(p.wasmMs)} · ${t(gpu ? 'hud.gpu' : 'hud.blit')} ${format(p.blitMs)}`,
   ];
 }
+
+// The same path-free summary appears in the drawer and the copied report.
+export function resourceLines(s, report) {
+  const t = key => window.I18N.t('resources.' + key);
+  if (!report) return [t('empty')];
+  const mib = value => (value / 1048576).toFixed(2) + ' MiB';
+  const { gpu, wasm, pixels, cached } = report;
+  const lines = [
+    `${s.renderMode} · ${s.pipeline === 'gpu' ? s.gpuBackend : 'CPU'} · ${s.textureMode}`,
+    `${t('wasm')}  ${mib(wasm)}`,
+    `${t('pixels')}  ${mib(pixels)}`,
+    `${t('cached')}  ${mib(cached)}`,
+  ];
+  if (!gpu) return lines;
+  lines.push('', `${gpu.backend} · ${gpu.width}×${gpu.height} · ${t('limit')} ${gpu.limit}`,
+    `${t('total')}  ${mib(gpu.total)}`, `${t('unused')}  ${mib(gpu.unused)}`,
+    `${t('peak')}  ${mib(gpu.peak)}`, `${t('released')}  ${mib(gpu.released)}`, '');
+  for (const [group, bytes] of Object.entries(gpu.groups).sort((a, b) => b[1] - a[1])) {
+    if (bytes) lines.push(`${t(group)}  ${mib(bytes)}`);
+  }
+  lines.push('', `${t('top')} (${gpu.top.length}/${gpu.count}) · RGBA8`);
+  for (const [size, slot, group, w, h, levels, drawn] of gpu.top) {
+    lines.push(`#${slot} ${t(group)} · ${mib(size)}`,
+      `  ${w}×${h} · mip ×${levels}${drawn ? '' : ' · ' + t('pending')}`);
+  }
+  return lines;
+}

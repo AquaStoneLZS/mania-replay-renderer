@@ -172,17 +172,25 @@ pub struct SongSelect {
 }
 
 impl SongSelect {
-    // Silver badges may contain screen-sized artwork. Only transfer and
-    // decode the variants actually used by the expanded difficulties.
+    // Small badges may contain screen-sized artwork. The local board uses
+    // ordinary grades, including the current replay. A silver difficulty
+    // still needs its ordinary fallback if the silver image fails to decode.
     pub(crate) fn needs_texture(&self, kind: &crate::skin::ElementKind) -> bool {
+        use crate::gpu::songselect_draw::c::LB_ROWS;
         use crate::skin::{ElementKind, SelectExtra};
-        let rank = match kind {
-            ElementKind::SelectExtra(SelectExtra::SilverX) => 0,
-            ElementKind::SelectExtra(SelectExtra::SilverS) => 1,
+        let (rank, silver) = match kind {
+            ElementKind::RankingGradeSmall { grade } => (*grade, false),
+            ElementKind::SelectExtra(SelectExtra::SilverX) => (0, true),
+            ElementKind::SelectExtra(SelectExtra::SilverS) => (1, true),
             _ => return true,
         };
+        if !silver && self.payload["scores"].as_array().is_some_and(|scores| {
+            scores.iter().take(LB_ROWS).any(|s| s["grade"].as_u64().is_some_and(|g| g.min(5) == rank as u64))
+        }) {
+            return true;
+        }
         self.payload["diffs"].as_array().is_some_and(|diffs| {
-            diffs.iter().any(|d| d["silver"] == true && d["rank"] == rank)
+            diffs.iter().any(|d| d["rank"] == rank && (!silver || d["silver"] == true))
         })
     }
 }
@@ -655,6 +663,30 @@ mod tests {
         assert_eq!(grade(1), Some(1));
         assert_eq!((2..8).map(grade).collect::<Vec<_>>(), (0..6).map(Some).collect::<Vec<_>>());
         assert_eq!([8, 9, 255].map(grade), [None; 3]);
+    }
+
+    #[test]
+    fn small_badges_follow_visible_scores_difficulties_and_silver_fallbacks() {
+        use crate::gpu::songselect_draw::c::LB_ROWS;
+        use crate::skin::{ElementKind::*, SelectExtra::{SilverS, SilverX}};
+        let mut scores = vec![json!({ "grade": 2 }); LB_ROWS];
+        scores[0] = json!({ "grade": 0, "current": true });
+        scores.push(json!({ "grade": 5 }));
+        let select = SongSelect {
+            payload: json!({
+                "scores": scores,
+                "diffs": [{ "rank": 1, "silver": true }, { "rank": 4 }, { "rank": null }, {}],
+            }),
+            ..Default::default()
+        };
+        let badge = |grade| RankingGradeSmall { grade };
+        for grade in 0..6 {
+            assert_eq!(select.needs_texture(&badge(grade)), matches!(grade, 0 | 1 | 2 | 4));
+            assert!(!SongSelect::default().needs_texture(&badge(grade)));
+        }
+        assert!(select.needs_texture(&SelectExtra(SilverS)));
+        assert!(!select.needs_texture(&SelectExtra(SilverX)));
+        assert!(select.needs_texture(&RankingGrade { grade: 5, silver: false }));
     }
 
     #[test]

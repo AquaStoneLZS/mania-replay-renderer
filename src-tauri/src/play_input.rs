@@ -13,14 +13,23 @@ pub(crate) fn chart_files(chart_path: &Path, chart_md5: &str) -> Result<SetFiles
     Ok(SetFiles::Folder(chart_path.parent().unwrap_or(Path::new(".")).to_path_buf()))
 }
 
-/// Hand every file the stacked skin load needs to `consume`: each layer's
-/// skin.ini (kind `None`) and every resolved element file.
+/// Hand every file the stacked skin load needs to `consume`: the manifest
+/// and each layer's skin.ini (kind `None`), then the required elements.
 pub(crate) fn read_skin_files(
     stack: &skin::SkinStack,
     loaded: skin::LoadedSkin,
     songselect: &crate::songselect_data::SongSelect,
     mut consume: impl FnMut(Option<skin::ElementKind>, String, Vec<u8>),
 ) -> Result<(), String> {
+    let mut unused = 0u8;
+    for grade in 0..6 {
+        if !songselect.needs_texture(&skin::ElementKind::RankingGradeSmall { grade }) {
+            unused |= 1 << grade;
+        }
+    }
+    if unused != 0 {
+        consume(None, skin::UNUSED_SMALL_GRADES.into(), vec![unused]);
+    }
     for layer in 0..stack.layers() {
         let key = skin::layer_key(layer, "skin.ini");
         let bytes = stack.read(&key).unwrap_or_default();

@@ -396,6 +396,11 @@ impl WasmPreview {
         self.session.gpu_sprite_count()
     }
 
+    #[wasm_bindgen(js_name = resourceStats)]
+    pub fn resource_stats(&self) -> String {
+        self.session.resource_stats(self.gpu_renderer.as_ref())
+    }
+
     #[wasm_bindgen(js_name = renderState)]
     pub fn render_state(&self) -> String {
         self.session.render_state().to_string()

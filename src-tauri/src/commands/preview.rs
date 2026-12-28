@@ -360,18 +360,21 @@ fn load_skin_payload(
         let encoded = Value::String(STANDARD.encode(bytes));
         match kind.as_ref().map(crate::skin::family_of) {
             Some(1) => {
-                def_results.insert(name.clone(), encoded);
-                def_names.push(name);
+                def_results.insert(name, encoded);
             }
             Some(2) => {
-                def_select.insert(name.clone(), encoded);
-                def_names.push(name);
+                def_select.insert(name, encoded);
             }
             _ => {
                 images.insert(name, encoded);
             }
         };
     })?;
+    // A single file can supply several kinds. Resolve every slot in the
+    // earliest batch only, avoiding duplicate transfers and replacements.
+    def_select.retain(|name, _| !images.contains_key(name));
+    def_results.retain(|name, _| !images.contains_key(name) && !def_select.contains_key(name));
+    def_names.extend(def_select.keys().chain(def_results.keys()).cloned());
     Ok(PreviewAssets {
         stable_defaults: stack.has_stable_defaults(),
         images,
@@ -536,6 +539,60 @@ mod tests {
             assert_eq!(skin.path_of(&skin::ElementKind::RankingPanel), Some(Path::new(&panel)));
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unused_small_badges_stay_out_of_preview_and_export_even_when_a_note_shares_the_file() {
+        use skin::ElementKind::{Note, RankingGradeSmall};
+        use std::{collections::HashMap, fs};
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../temp")
+            .join(format!("badge-handover-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("skin.ini"), "[Mania]\nKeys: 4\nNoteImage0: ranking-x-small\n").unwrap();
+        let shared = "skin0/ranking-x-small.png";
+        let png = tiny_skia::Pixmap::new(4, 1).unwrap().encode_png().unwrap();
+        fs::write(root.join("ranking-x-small.png"), &png).unwrap();
+        let stack = skin::SkinStack::new(std::slice::from_ref(&root));
+        let select = songselect_data::SongSelect {
+            payload: json!({ "diffs": [{ "rank": 1, "silver": true }], "scores": [{ "grade": 2 }] }),
+            ..Default::default()
+        };
+        let (chart, text) = intro::tests::chart(1000, 0);
+        let resources = beatmap_resources::collect(&text, &SetFiles::Folder(PathBuf::new()));
+        let assets = load_skin_payload(&stack, &chart, &resources, None, &Default::default(), &select).unwrap();
+        let mut export = HashMap::new();
+        play_input::read_skin_files(&stack, stack.load(4), &select, |_, name, bytes| {
+            export.insert(name, bytes);
+        }).unwrap();
+        fs::remove_dir_all(root).unwrap();
+
+        assert_eq!(export[shared], png);
+        for name in assets.images.keys() {
+            assert!(assets.deferred["select"].get(name).is_none());
+            assert!(assets.deferred["results"].get(name).is_none());
+        }
+        assert!(assets.images.contains_key(shared));
+        assert!(assets.deferred["select"].get(shared).is_none());
+        let preview = skin::load_stack(&|name| {
+            assets.images.get(name).map(|v| STANDARD.decode(v.as_str().unwrap()).unwrap())
+                .or_else(|| assets.deferred_names.iter().any(|n| n == name).then(Vec::new))
+        }, 4);
+        for resolved in [preview, skin::load_stack(&|name| export.get(name).cloned(), 4)] {
+            assert_eq!(resolved.path_of(&Note { column: 0 }), Some(Path::new(shared)));
+            for grade in 0..6 {
+                let badge = RankingGradeSmall { grade };
+                let needed = matches!(grade, 1 | 2);
+                assert_eq!(resolved.path_of(&badge).is_some(), needed);
+                assert_eq!(resolved.from_base.contains(&badge), needed);
+                assert!(!resolved.missing.iter().any(|(kind, _)| *kind == badge));
+            }
+        }
+        for (grade, needed) in [("s", true), ("a", true), ("b", false), ("c", false), ("d", false)] {
+            let file = format!("skin1/ranking-{grade}-small@2x.png");
+            assert_eq!(assets.deferred["select"].get(&file).is_some(), needed);
+            assert_eq!(export.contains_key(&file), needed);
+        }
     }
 
     #[test]

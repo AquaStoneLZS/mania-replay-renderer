@@ -5,7 +5,7 @@ import { $ } from '../../core/dom.js';
 import { errorMessage, saveConfig } from '../../core/ipc.js';
 import { applyProgressBar, applyScoreboard, applyScoreMeter, applySkip, applyStageLayout, STAGE_PAN_LIMIT } from '../../core/loop.js';
 import background from '../settings/background.js';
-import { perfLines } from '../../core/preview-perf.js';
+import { perfLines, resourceLines } from '../../core/preview-perf.js';
 import { play as playSound } from '../../core/sfx.js';
 
 let ctx = null;
@@ -17,6 +17,7 @@ let currentTab = null;
 let bottomTarget = null;
 let beforeSearch = null;
 let performanceDetails;
+let resourceDetails;
 let body = null;
 let searchInput = null;
 
@@ -187,12 +188,22 @@ function escape() {
 // --- Diagnostics --------------------------------------------------------------------
 
 // Do not sample or sort timing data for a collapsed or off-screen disclosure.
-function renderDebug() {
-  if (!store_open() || !performanceDetails.open) return;
-  const box = performanceDetails.getBoundingClientRect();
+function visibleDetails(details) {
+  if (!details.open || details.classList.contains('is-filtered-out')) return false;
+  const box = details.getBoundingClientRect();
   const viewport = body.getBoundingClientRect();
-  if (box.bottom <= viewport.top || box.top >= viewport.bottom) return;
+  return box.bottom > viewport.top && box.top < viewport.bottom;
+}
+
+function renderDebug() {
+  if (!store_open()) return;
   const s = ctx.store.get();
+  if (visibleDetails(resourceDetails)) {
+    const node = $('resource-stats');
+    const text = resourceLines(s, ctx.perf.resources()).join('\n');
+    if (text !== node.textContent) node.textContent = text;
+  }
+  if (!visibleDetails(performanceDetails)) return;
   const p = ctx.perf.stats();
   const t = (key) => window.I18N.t(key);
   const lines = [
@@ -334,6 +345,8 @@ export default {
     debugStats = $('debug-stats');
     performanceDetails = $('performance');
     performanceDetails.addEventListener('toggle', renderDebug);
+    resourceDetails = $('resources');
+    resourceDetails.addEventListener('toggle', renderDebug);
     body.addEventListener('scroll', syncLocation, { passive: true });
     for (const name of ['wheel', 'touchstart', 'pointerdown']) {
       body.addEventListener(name, () => { bottomTarget = null; }, { passive: true });

@@ -403,7 +403,8 @@ impl RenderSession {
         let beat = (play_end + r * rate - preview) / rate;
         let lazer = &mut self.lazer;
         lazer.quads.clear();
-        if let Some(scene) = lazer.scene.as_ref() {
+        if let Some(scene) = lazer.scene.as_mut() {
+            self.gpu_skin.load_lazer_rank(fin.rank, scene.assets_mut());
             scene.draw_results(
                 &mut lazer.quads, &mut lazer.blur_layers, crate::gpu::SLOT_WHITE, lazer.hud_canvas, &fin, r, toolbar, beat, player,
             );

@@ -258,9 +258,11 @@ pub fn select_spec(
     if let Some(own) = details.iter().find(|d| d.item == selected - low) {
         loader.stars = own.stars;
     }
+    let results_start = assets.texture_count();
     let results = results::resolve(
         realm, &library, beatmap, loader.stars, settings, replay, replay_overlay, culture, unicode, &tr, assets, dll, username,
     );
+    assets.results = results_start..assets.texture_count();
     // The logo's visualiser runs on through the loader.
     let (chrome, preview_ms) = chrome::resolve(
         &library, beatmap, &presented, &dir, chart, replay, rate, replay_overlay, settings, &tr, assets, dll, loader.push(), username, avatar_path,

@@ -662,6 +662,11 @@
               <summary data-i18n="settings.performance">性能统计</summary>
               <pre id="debug-stats" class="debug-stats"></pre>
             </details>
+            <details id="resources">
+              <summary data-i18n="resources.title">预览显存与内存</summary>
+              <pre id="resource-stats" class="debug-stats"></pre>
+              <span class="profile-title" data-i18n="resources.hint">仅估算预览资源，不含窗口合成、驱动缓存和导出。图片内存已包含在 WASM 容量中。</span>
+            </details>
             <button id="diagnostics-copy" class="qs-btn" data-i18n="diagnostics.copy">复制诊断信息</button>
             <button id="open-log-folder" type="button" class="qs-btn" data-i18n="diagnostics.folder">打开日志文件夹</button>
           </section>

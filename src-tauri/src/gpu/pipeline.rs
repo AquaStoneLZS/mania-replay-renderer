@@ -21,7 +21,10 @@
 //!   failure to an automatic CPU fallback + status hint, never a blank
 //!   canvas.
 
-use std::{borrow::Cow, collections::HashMap};
+use std::{borrow::Cow, collections::HashMap, sync::{Arc, Weak}};
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod usage;
 
 use crate::gpu::{
     pad_rgba_rows, padded_bytes_per_row,
@@ -179,21 +182,29 @@ pub struct GpuFrame<'a> {
 }
 
 struct UploadedTexture {
+    #[cfg(target_arch = "wasm32")]
+    drawn: std::cell::Cell<bool>,
     bind_group: wgpu::BindGroup,
     size: [f32; 2],
     /// The texture this renderer uploaded (None for a blur layer, whose
-    /// framebuffers belong to its `LayerTarget`): destroyed when the slot
-    /// is replaced or the session changes, so its GPU memory is released
-    /// at once instead of when the browser collects the object.
+    /// framebuffers belong to its `LayerTarget`). Multiple independent
+    /// slots can reference one upload until the last owner goes away.
     texture: Option<wgpu::Texture>,
 }
 
-impl UploadedTexture {
-    fn release(self) {
-        if let Some(texture) = self.texture {
+impl Drop for UploadedTexture {
+    fn drop(&mut self) {
+        if let Some(texture) = &self.texture {
             texture.destroy();
         }
     }
+}
+
+// The weak pixel reference prevents reuse of the Arc address while indexed.
+// Neither the pixels nor their GPU allocation are kept alive by this index.
+struct SharedUpload {
+    source: Weak<tiny_skia::Pixmap>,
+    upload: Weak<UploadedTexture>,
 }
 
 /// A blur layer's ping-pong framebuffers (the views keep the textures).
@@ -223,7 +234,10 @@ pub(crate) struct GpuRenderer {
     format: wgpu::TextureFormat,
     tex_bind_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    textures: HashMap<u32, UploadedTexture>,
+    textures: HashMap<u32, Arc<UploadedTexture>>,
+    by_pixels: HashMap<usize, SharedUpload>,
+    #[cfg(target_arch = "wasm32")]
+    usage: usage::Totals,
     instance_buf: wgpu::Buffer,
     instance_cap: usize,
     /// Uploaded static-layer identity (slot SLOT_STATIC is re-uploaded when
@@ -535,6 +549,9 @@ impl GpuRenderer {
             tex_bind_layout,
             sampler,
             textures: HashMap::new(),
+            by_pixels: HashMap::new(),
+            #[cfg(target_arch = "wasm32")]
+            usage: usage::Totals::default(),
             instance_buf,
             instance_cap: 256,
             static_uploaded: None,
@@ -614,6 +631,8 @@ impl GpuRenderer {
             let Some(texture) = self.textures.get(&quad.tex) else {
                 return Err(format!("no texture uploaded for slot {}", quad.tex));
             };
+            #[cfg(target_arch = "wasm32")]
+            texture.drawn.set(true);
             pass.set_bind_group(0, &texture.bind_group, &[]);
             let instance = (first + i) as u32;
             pass.draw(0..6, instance..instance + 1);
@@ -687,10 +706,12 @@ impl GpuRenderer {
                 current = 1 - current;
             }
             let bind_group = target.bind_groups[current].clone();
-            let layer_tex = UploadedTexture { bind_group, size: [size.0 as f32, size.1 as f32], texture: None };
-            if let Some(old) = self.textures.insert(layer.slot, layer_tex) {
-                old.release();
-            }
+            let layer_tex = UploadedTexture {
+                bind_group, size: [size.0 as f32, size.1 as f32], texture: None,
+                #[cfg(target_arch = "wasm32")]
+                drawn: Default::default(),
+            };
+            self.bind_slot(layer.slot, Arc::new(layer_tex));
         }
         Ok(())
     }
@@ -713,14 +734,31 @@ impl GpuRenderer {
         })
     }
 
-    fn upload_pixmap(&mut self, slot: u32, pm: &tiny_skia::Pixmap) -> Result<(), String> {
+    fn bind_slot(&mut self, slot: u32, texture: Arc<UploadedTexture>) {
+        if let Some(old) = self.textures.insert(slot, texture) {
+            #[cfg(target_arch = "wasm32")]
+            self.usage.release(&old);
+            drop(old);
+        }
+    }
+
+    fn upload_pixmap(&mut self, slot: u32, pm: &Arc<tiny_skia::Pixmap>) -> Result<(), String> {
+        let key = Arc::as_ptr(pm) as usize;
+        if let Some(upload) = self.by_pixels.get(&key).and_then(|entry| entry.upload.upgrade()) {
+            self.bind_slot(slot, upload);
+            return Ok(());
+        }
         let (w, h) = (pm.width(), pm.height());
         if w.max(h) > self.max_texture_size {
             let (w, h, bytes) = fit_to_max(w, h, pm.data().to_vec(), self.max_texture_size);
-            self.upload_texture(slot, w, h, &bytes)
+            self.upload_texture(slot, w, h, &bytes)?;
         } else {
-            self.upload_texture(slot, w, h, pm.data())
+            self.upload_texture(slot, w, h, pm.data())?;
         }
+        self.by_pixels.insert(key, SharedUpload {
+            source: Arc::downgrade(pm), upload: Arc::downgrade(&self.textures[&slot]),
+        });
+        Ok(())
     }
 
     /// Create + upload one rgba8unorm texture and cache its bind group.
@@ -764,9 +802,14 @@ impl GpuRenderer {
                 },
             ],
         });
-        if let Some(old) = self.textures.insert(slot, UploadedTexture { bind_group: bind, size, texture: Some(texture) }) {
-            old.release();
-        }
+        #[cfg(target_arch = "wasm32")]
+        self.usage.upload(usage::bytes(&texture));
+        let uploaded = UploadedTexture {
+            bind_group: bind, size, texture: Some(texture),
+            #[cfg(target_arch = "wasm32")]
+            drawn: Default::default(),
+        };
+        self.bind_slot(slot, Arc::new(uploaded));
         Ok(())
     }
 
@@ -836,9 +879,12 @@ impl GpuRenderer {
             let textures = &mut self.textures;
             skin.lazer.retire(&mut self.lazer_uploaded, |slot| {
                 if let Some(old) = textures.remove(&slot) {
-                    old.release();
+                    #[cfg(target_arch = "wasm32")]
+                    self.usage.release(&old);
+                    drop(old);
                 }
             });
+            self.by_pixels.retain(|_, entry| entry.source.strong_count() != 0 && entry.upload.strong_count() != 0);
             for (key, (slot, pm)) in &skin.lazer.active {
                 if !self.lazer_uploaded.contains_key(key) {
                     self.upload_pixmap(*slot, pm)?;
@@ -967,6 +1013,8 @@ impl GpuRenderer {
                                 sp.tex
                             ));
                         };
+                        #[cfg(target_arch = "wasm32")]
+                        texture.drawn.set(true);
                         pass.set_bind_group(0, &texture.bind_group, &[]);
                         pass.draw(0..6, i as u32..i as u32 + 1);
                     }
@@ -1017,16 +1065,15 @@ impl SurfaceRenderer {
     /// texture uploaded at creation (`SLOT_WHITE`) belongs to the renderer
     /// and stays.
     pub fn reset_textures(&mut self) {
-        let slots: Vec<u32> = self.gpu.textures.keys().copied().filter(|slot| *slot != SLOT_WHITE).collect();
-        for slot in slots {
-            if let Some(old) = self.gpu.textures.remove(&slot) {
-                old.release();
-            }
-        }
+        self.gpu.textures.retain(|slot, _| *slot == SLOT_WHITE);
+        self.gpu.by_pixels.clear();
         self.gpu.uploaded = 0;
         self.gpu.lazer_revision = 0;
         self.gpu.lazer_uploaded.clear();
         self.gpu.static_uploaded = None;
+        self.gpu.usage = usage::Totals::default();
+        self.gpu.usage.upload(4); // The resident 1x1 white pixel.
+        self.gpu.textures[&SLOT_WHITE].drawn.set(false);
         self.dumped_tier = None;
     }
 
@@ -1052,6 +1099,7 @@ impl SurfaceRenderer {
         let view = surface_frame.texture.create_view(&Default::default());
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.gpu.record(&mut encoder, &view, frame)?;
+        self.gpu.usage.frame(self.gpu.target_bytes() + self.gpu.buffer_bytes());
         self.gpu.queue.submit([encoder.finish()]);
         self.gpu.queue.present(surface_frame);
         Ok(())
@@ -1142,6 +1190,29 @@ fn fit_to_max(w: u32, h: u32, bytes: Vec<u8>, max: u32) -> (u32, u32, Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::half_size_rgba;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn shared_upload_survives_independent_slot_replacement() {
+        use std::sync::Arc;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else { return };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let mut gpu = super::GpuRenderer::new(device, queue, wgpu::TextureFormat::Rgba8Unorm, 8192, 1, 1.0).unwrap();
+        let a = Arc::new(tiny_skia::Pixmap::new(4, 4).unwrap());
+        let b = Arc::new(tiny_skia::Pixmap::new(2, 2).unwrap());
+        gpu.upload_pixmap(2, &a).unwrap();
+        gpu.upload_pixmap(3, &a).unwrap();
+        assert!(Arc::ptr_eq(&gpu.textures[&2], &gpu.textures[&3]));
+        let original = Arc::downgrade(&gpu.textures[&2]);
+        gpu.upload_pixmap(2, &b).unwrap();
+        assert_eq!(gpu.textures[&2].size, [2.0; 2]);
+        assert_eq!(gpu.textures[&3].size, [4.0; 2]);
+        assert_eq!(original.strong_count(), 1);
+        gpu.upload_pixmap(3, &b).unwrap();
+        assert!(original.upgrade().is_none());
+        assert!(Arc::ptr_eq(&gpu.textures[&2], &gpu.textures[&3]));
+    }
 
     #[test]
     fn mip_averages_premultiplied_color_and_alpha_together() {

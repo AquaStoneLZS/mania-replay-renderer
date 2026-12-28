@@ -5,6 +5,7 @@ import { el, $ } from '../../core/dom.js';
 import { pickDirectory, pickFile, pickFiles, errorMessage, saveConfig, invoke, unwrap } from '../../core/ipc.js';
 import { applyOffsets, applyRenderMode } from '../../core/loop.js';
 import { playbackOffsets, RENDER_MODES } from '../../core/store.js';
+import { resourceLines } from '../../core/preview-perf.js';
 
 let ctx = null;
 let dirBtn = null;
@@ -246,7 +247,8 @@ async function copyDiagnostics() {
     const { text } = unwrap(await invoke('diagnostics_text'));
     const { open, pipeline, gpuBackend } = ctx.store.get();
     const preview = !open ? 'no session' : pipeline === 'gpu' ? `GPU (${gpuBackend ?? '?'})` : 'CPU';
-    await copyText(`${navigator.userAgent}\npreview pipeline: ${preview}\n${text}`);
+    const usage = resourceLines(ctx.store.get(), ctx.perf.resources()).join('\n');
+    await copyText(`${navigator.userAgent}\npreview pipeline: ${preview}\n${usage}\n${text}`);
     ctx.store.setStatus(window.I18N.t('diagnostics.copied'));
   } catch (e) {
     ctx.store.setStatus(errorMessage(e));

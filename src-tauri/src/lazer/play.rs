@@ -4,7 +4,7 @@
 //! `client.realm`).
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -351,6 +351,7 @@ pub fn scene_spec_with_profile(
     // Song select, at the replay's rate (lazer applies mods to the
     // track there too).
     spec.beatmap_offset = beatmap_offset(&md5);
+    let select_start = assets.textures.len();
     spec.select = super::select::select_spec(
         install::data_root().as_deref(), &mut assets, &spec.settings, &md5, &chart, &set_files(&files), parsed.as_ref(), auto_rate, &spec.culture, resources.as_deref(), spec.replay.as_ref(),
         spec.beatmap_offset, super::select::epilepsy_warning(chart_text), username, profile.avatar.as_deref(),
@@ -363,6 +364,10 @@ pub fn scene_spec_with_profile(
         }
         let requests: Vec<_> = requests.iter().map(|(usage, text)| (*usage, text.as_str())).collect();
         spec.fonts.text = assets.text_fonts(dll, framework.as_ref(), &requests);
+    }
+    spec.texture_boundaries = [select_start, assets.results.start, assets.results.end];
+    if let Some(results) = spec.select.as_mut().and_then(|select| select.results.as_mut()) {
+        results.deferred_ranks = results.ranks.map(|i| i.is_some_and(|i| assets.exclusive_texture(i)));
     }
     spec.sounds = sounds(&mut assets, &chart, chart_text, spec.settings.beatmap_hitsounds);
     (spec.textures, spec.files, spec.sounds.files) = assets.finish();
@@ -747,9 +752,11 @@ fn legacy_stage(assets: &mut Assets<'_>) -> LegacyStage {
 /// Collects the textures a scene draws and the bytes of their files.
 pub struct Assets<'a> {
     pub chain: &'a SkinChain,
+    pub(super) results: std::ops::Range<usize>,
     textures: Vec<TextureRef>,
     files: BTreeMap<String, Vec<u8>>,
     index: HashMap<(String, u32), usize>,
+    shared_files: HashSet<String>,
     sounds: Vec<String>,
 }
 
@@ -762,7 +769,14 @@ fn file_key(file: &Stored) -> String {
 
 impl<'a> Assets<'a> {
     pub fn new(chain: &'a SkinChain) -> Self {
-        Assets { chain, textures: Vec::new(), files: BTreeMap::new(), index: HashMap::new(), sounds: Vec::new() }
+        Assets {
+            chain, results: 0..0, textures: Vec::new(), files: BTreeMap::new(),
+            index: HashMap::new(), shared_files: HashSet::new(), sounds: Vec::new(),
+        }
+    }
+
+    pub(super) fn texture_count(&self) -> usize {
+        self.textures.len()
     }
 
     pub fn finish(self) -> (Vec<TextureRef>, BTreeMap<String, Vec<u8>>, Vec<String>) {
@@ -794,12 +808,19 @@ impl<'a> Assets<'a> {
         Some(self.sounds.len() - 1)
     }
 
+    // A rank file may also supply another sprite, even at a different scale.
+    fn exclusive_texture(&self, index: usize) -> bool {
+        !self.shared_files.contains(&self.textures[index].file)
+    }
+
     pub(super) fn add(&mut self, key: String, scale: f32, read: impl FnOnce() -> Option<Vec<u8>>) -> Option<usize> {
+        if self.files.contains_key(&key) {
+            self.shared_files.insert(key.clone());
+        } else {
+            self.files.insert(key.clone(), read()?);
+        }
         if let Some(&i) = self.index.get(&(key.clone(), scale.to_bits())) {
             return Some(i);
-        }
-        if !self.files.contains_key(&key) {
-            self.files.insert(key.clone(), read()?);
         }
         let i = self.textures.len();
         self.textures.push(TextureRef { file: key.clone(), scale });
@@ -944,6 +965,20 @@ pub fn stage_spec(chain: &SkinChain) -> StageSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rank_files_shared_with_other_elements_must_stay_eager() {
+        let chain = SkinChain::new(4, None, Vec::new(), None);
+        let mut assets = Assets::new(&chain);
+        for scale in [1.0, 2.0] {
+            let key = format!("sprite-{scale}");
+            let rank = assets.add(key.clone(), 2.0, || Some(vec![0])).unwrap();
+            assert!(assets.exclusive_texture(rank));
+            let other = assets.add(key, scale, || unreachable!()).unwrap();
+            assert!(!assets.exclusive_texture(rank));
+            assert!(!assets.exclusive_texture(other));
+        }
+    }
 
     #[test]
     fn replay_display_name_does_not_change_the_stored_identity_or_require_song_select() {

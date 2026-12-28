@@ -390,6 +390,41 @@ test('only expanded, visible diagnostics read timing data on entry, language cha
   ui.drawer.close();
 });
 
+test('resource estimates poll only while visible and include retained GPU allocations on CPU', async t => {
+  const { ui, poll } = await setupDrawer(t);
+  let reads = 0;
+  const report = {
+    wasm: 10485760, pixels: 1048576, cached: 0,
+    gpu: { backend: 'WebGL2', width: 1280, height: 720, limit: 8192, total: 2097152,
+      peak: 3145728, released: 1048576, unused: 2097152, count: 1, groups: { fonts: 2097152 },
+      top: [[2097152, 9, 'fonts', 512, 1024, 1, false]] },
+  };
+  ui.perf.resources = () => { reads++; return report; };
+  const details = document.getElementById('resources');
+  const stats = document.getElementById('resource-stats');
+  ui.drawer.toggle();
+  ui.drawer.openTab('advanced');
+  poll();
+  assert.equal(reads, 0);
+  details.open = true;
+  details.dispatchEvent(new Event('toggle'));
+  assert.match(stats.textContent, /lazer 字体 +2\.00 MiB/);
+  assert.match(stats.textContent, /512×1024 .*未绘制/);
+  assert.equal(reads, 1);
+  window.I18N.locale = 'en';
+  store.set({ locale: 'en', pipeline: 'cpu' });
+  poll();
+  assert.match(stats.textContent, /CPU[\s\S]*WebGL2[\s\S]*Not drawn/);
+  report.gpu = null;
+  poll();
+  assert.doesNotMatch(stats.textContent, /WebGL2/);
+  details.getBoundingClientRect = () => ({ top: 420, bottom: 600 });
+  const before = reads;
+  poll();
+  assert.equal(reads, before);
+  ui.drawer.close();
+});
+
 test('lazer HUD controls follow the render mode and preserve stable settings', async t => {
   await setupDrawer(t);
   const meter = document.getElementById('score-meter');

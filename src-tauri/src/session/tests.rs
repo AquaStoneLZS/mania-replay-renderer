@@ -569,6 +569,39 @@ fn lazer_cpu_waits_for_the_scene_and_freezes_at_lazer_boundaries() {
 }
 
 #[test]
+fn lazer_results_seek_only_uploads_the_judged_rank_once() {
+    use crate::lazer_play::{SceneSpec, select::{SelectSpec, results::{ResultsLayout, ResultsSpec}}, spec::{StageSpec, TextureRef}};
+    for layout in [ResultsLayout::Argon, ResultsLayout::Legacy] {
+        let mut s = replay_session();
+        s.set_render_mode(RenderMode::Lazer);
+        let mut spec = SceneSpec::new(StageSpec::unskinned(4), Default::default());
+        let mut results = ResultsSpec { layout, ..Default::default() };
+        results.legacy = (layout == ResultsLayout::Legacy).then(Default::default);
+        for i in 0..8 {
+            let file = format!("rank-{i}");
+            let png = tiny_skia::Pixmap::new(i as u32 + 1, 1).unwrap().encode_png().unwrap();
+            spec.files.insert(file.clone(), png);
+            spec.textures.push(TextureRef { file, scale: 1.0 });
+            results.ranks[i] = Some(i);
+            results.deferred_ranks[i] = true;
+        }
+        spec.select = Some(SelectSpec { results: Some(results), rate: f64::from(s.rate), ..Default::default() });
+        s.set_lazer_scene(spec).unwrap();
+        s.ui_audio();
+        assert!(s.gpu_skin.lazer.active.is_empty());
+        let rev = s.gpu_skin.lazer.revision;
+        for _ in 0..2 {
+            s.prepare_gpu(SceneFrame::Results(4600.0));
+            let rank = s.lazer_final().rank;
+            assert_eq!(s.gpu_skin.lazer.active.len(), 1);
+            assert_eq!(s.gpu_skin.lazer.active.values().next().unwrap().1.width(), rank as u32 + 1);
+            assert_eq!(s.gpu_skin.lazer.revision, rev + 1);
+            s.prepare_gpu(SceneFrame::Play(15000.0));
+        }
+    }
+}
+
+#[test]
 fn lazer_results_fade_restores_the_player_hud_after_ui_audio() {
     use crate::lazer_play::{SceneSpec, select::{SelectSpec, results::{ResultsLayout, ResultsSpec}}, spec::StageSpec};
 
@@ -703,6 +736,34 @@ fn v2_rewinds_reuse_storage_and_match_forward_playback() {
 mod skin_loading_tests {
     use super::{RenderSession, SceneFrame};
     use crate::skin::ElementKind::*;
+
+    #[test]
+    fn session_shares_skin_frames_and_background_but_rotates_the_gpu_scorebar() {
+        use std::sync::Arc;
+        let (_, chart) = crate::intro::tests::chart(9602, 1);
+        let mut pm = tiny_skia::Pixmap::new(2, 1).unwrap();
+        pm.data_mut().copy_from_slice(&[1, 2, 3, 255, 4, 5, 6, 255]);
+        let png = pm.encode_png().unwrap();
+        let images = ["mania-stage-left", "play-skip-0", "play-skip-1", "__bg__", "scorebar-bg"]
+            .into_iter().map(|name| (format!("{name}.png"), png.clone())).collect();
+        let s = RenderSession::from_auto(&chart, images, 1.0, "").unwrap();
+        let skin = &s.gpu_skin;
+        let uploaded = |slot| &skin.uploads().iter().find(|(id, _)| *id == slot).unwrap().1;
+        let shared = [
+            uploaded(skin.meta(&StageLeft).unwrap().slot),
+            uploaded(skin.meta_anim(&PlaySkip, 0.0).unwrap().slot),
+            uploaded(skin.meta_dynamic("__bg__").unwrap().slot),
+        ];
+        let owners = shared.map(Arc::strong_count);
+        drop(s.renderer);
+        for (image, before) in shared.into_iter().zip(owners) {
+            assert_eq!(Arc::strong_count(image) + 1, before);
+            assert_eq!(image.data(), pm.data());
+        }
+        let rotated = uploaded(skin.meta(&ScorebarBg).unwrap().slot);
+        assert_eq!((rotated.width(), rotated.height()), (1, 2));
+        assert_eq!(rotated.data(), [4, 5, 6, 255, 1, 2, 3, 255]);
+    }
 
     fn session(first: i32, countdown: i32) -> RenderSession {
         let (_, chart) = crate::intro::tests::chart(first, countdown);

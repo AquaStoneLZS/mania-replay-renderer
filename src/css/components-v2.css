@@ -987,12 +987,12 @@ input[type="range"].dock-slider:disabled {
   align-self: flex-end;
 }
 
-#performance summary {
+#performance summary, #resources summary {
   cursor: pointer;
   padding: 6px 0;
 }
 
-#performance summary::marker {
+#performance summary::marker, #resources summary::marker {
   color: var(--osu-accent);
 }
 

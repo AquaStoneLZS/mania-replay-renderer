@@ -247,6 +247,20 @@ pub mod preview {
         PIXMAPS.with(|c| c.borrow_mut().insert(key, pixmap, generation()));
     }
 
+    /// Count only cache allocations not already owned by live upload slots.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn visit_pixels(mut visit: impl FnMut(&Arc<Pixmap>)) {
+        PIXMAPS.with(|c| {
+            for (pm, _, _) in c.borrow().entries.values() {
+                visit(pm);
+            }
+        });
+        LAZER.with(|c| {
+            let cache = c.borrow();
+            cache.active.values().chain(cache.recent.values()).for_each(visit);
+        });
+    }
+
     pub fn face(key: &str) -> Option<Arc<crate::text::Face>> {
         FACES.with(|c| c.borrow_mut().get(key, generation()))
     }

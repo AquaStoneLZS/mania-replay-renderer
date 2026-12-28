@@ -94,6 +94,8 @@ pub struct ResultsSpec {
     pub buttons: [String; 5],
     pub mods_label: String,
     pub ranks: [Option<usize>; 8],
+    /// Only files with no other consumers can wait for the final judgement.
+    pub deferred_ranks: [bool; 8],
     pub perfect_star: Option<usize>,
     pub perfect_sparkle: Option<usize>,
     pub perfect_text: Option<usize>,
