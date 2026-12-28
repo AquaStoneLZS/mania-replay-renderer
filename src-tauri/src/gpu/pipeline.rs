@@ -23,6 +23,7 @@
 
 use std::{borrow::Cow, collections::HashMap, sync::{Arc, Weak}};
 
+mod badge;
 #[cfg(any(target_arch = "wasm32", test))]
 mod usage;
 
@@ -182,6 +183,7 @@ pub struct GpuFrame<'a> {
 }
 
 struct UploadedTexture {
+    badge_uv: Option<[f32; 4]>,
     single_channel: bool,
     #[cfg(target_arch = "wasm32")]
     drawn: std::cell::Cell<bool>,
@@ -236,7 +238,7 @@ pub(crate) struct GpuRenderer {
     tex_bind_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     textures: HashMap<u32, Arc<UploadedTexture>>,
-    by_pixels: HashMap<usize, SharedUpload>,
+    by_pixels: HashMap<(usize, Option<u32>), SharedUpload>,
     #[cfg(target_arch = "wasm32")]
     usage: usage::Totals,
     instance_buf: wgpu::Buffer,
@@ -567,7 +569,7 @@ impl GpuRenderer {
         // 1×1 opaque white (solid-colour sprites tint this), then every
         // decodable skin texture (decoded premultiplied RGBA8).
         let white = vec![255u8; 4];
-        renderer.upload_texture(SLOT_WHITE, 1, 1, &white)?;
+        renderer.upload_texture(SLOT_WHITE, 1, 1, &white, None)?;
         Ok(renderer)
     }
 
@@ -708,6 +710,7 @@ impl GpuRenderer {
             }
             let bind_group = target.bind_groups[current].clone();
             let layer_tex = UploadedTexture {
+                badge_uv: None,
                 single_channel: false,
                 bind_group, size: [size.0 as f32, size.1 as f32], texture: None,
                 #[cfg(target_arch = "wasm32")]
@@ -744,8 +747,9 @@ impl GpuRenderer {
         }
     }
 
-    fn upload_pixmap(&mut self, slot: u32, pm: &Arc<tiny_skia::Pixmap>) -> Result<(), String> {
-        let key = Arc::as_ptr(pm) as usize;
+    fn upload_pixmap(&mut self, slot: u32, pm: &Arc<tiny_skia::Pixmap>, badge_last: Option<u32>) -> Result<(), String> {
+        // A note or lazer quad using the same art still needs the entire image.
+        let key = (Arc::as_ptr(pm) as usize, badge_last);
         if let Some(upload) = self.by_pixels.get(&key).and_then(|entry| entry.upload.upgrade()) {
             self.bind_slot(slot, upload);
             return Ok(());
@@ -753,9 +757,14 @@ impl GpuRenderer {
         let (w, h) = (pm.width(), pm.height());
         if w.max(h) > self.max_texture_size {
             let (w, h, bytes) = fit_to_max(w, h, pm.data().to_vec(), self.max_texture_size);
-            self.upload_texture(slot, w, h, &bytes)?;
+            self.upload_texture(slot, w, h, &bytes, badge_last)?;
+        } else if badge_last.is_some_and(|last| last >= 2) && w % 2 == 0 && h % 2 == 0 {
+            // Above two texels per pixel the full-size level is never sampled.
+            // Halving both axes exactly shifts the sprite shader's LOD by one.
+            let mip = half_size_rgba(pm.data(), w as usize, h as usize);
+            self.upload_texture(slot, w / 2, h / 2, &mip, None)?;
         } else {
-            self.upload_texture(slot, w, h, pm.data())?;
+            self.upload_texture(slot, w, h, pm.data(), badge_last)?;
         }
         self.by_pixels.insert(key, SharedUpload {
             source: Arc::downgrade(pm), upload: Arc::downgrade(&self.textures[&slot]),
@@ -764,12 +773,17 @@ impl GpuRenderer {
     }
 
     /// Upload a premultiplied image, storing just coverage when lossless.
-    fn upload_texture(&mut self, slot: u32, w: u32, h: u32, rgba: &[u8]) -> Result<(), String> {
-        let (mut w, mut h) = (w.max(1), h.max(1));
+    fn upload_texture(&mut self, slot: u32, w: u32, h: u32, rgba: &[u8], badge_last: Option<u32>) -> Result<(), String> {
+        let crop = badge_last.and_then(|last| badge::crop(w, h, rgba, last));
+        let (mut w, mut h, rgba) = match &crop {
+            Some(c) => (c.width, c.height, c.pixels.as_slice()),
+            None => (w.max(1), h.max(1), rgba),
+        };
         let size = [w as f32, h as f32];
         // The static stage is canvas-sized and drawn 1:1. A brightness or
         // layout change replaces it, so it needs no extra levels.
-        let mip_level_count = if slot == SLOT_STATIC { 1 } else { w.max(h).ilog2() + 1 };
+        let last = w.max(h).ilog2();
+        let mip_level_count = if slot == SLOT_STATIC { 1 } else { badge_last.unwrap_or(last).min(last) + 1 };
         let single_channel = !matches!(slot, SLOT_STATIC | SLOT_WHITE) && is_white_mask(rgba);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(&format!("tex{slot}")),
@@ -808,6 +822,7 @@ impl GpuRenderer {
         #[cfg(target_arch = "wasm32")]
         self.usage.upload(usage::bytes(&texture));
         let uploaded = UploadedTexture {
+            badge_uv: crop.as_ref().map(|c| c.uv),
             single_channel,
             bind_group: bind, size, texture: Some(texture),
             #[cfg(target_arch = "wasm32")]
@@ -879,7 +894,7 @@ impl GpuRenderer {
         };
         let blur_layers: &[BlurLayer] = &blur_layers;
         for (slot, pm) in &skin.uploads()[self.uploaded..] {
-            self.upload_pixmap(*slot, pm)?;
+            self.upload_pixmap(*slot, pm, badge::last_level(skin, *slot, scale))?;
             self.uploaded += 1;
         }
         if self.lazer_revision != skin.lazer.revision {
@@ -894,7 +909,7 @@ impl GpuRenderer {
             self.by_pixels.retain(|_, entry| entry.source.strong_count() != 0 && entry.upload.strong_count() != 0);
             for (key, (slot, pm)) in &skin.lazer.active {
                 if !self.lazer_uploaded.contains_key(key) {
-                    self.upload_pixmap(*slot, pm)?;
+                    self.upload_pixmap(*slot, pm, None)?;
                     self.lazer_uploaded.insert(key.clone(), *slot);
                 }
             }
@@ -903,7 +918,7 @@ impl GpuRenderer {
         let (static_rgba, static_w, static_h, static_version) = static_layer;
         let canvas_width = (static_w as f32 / scale).round();
         if self.static_uploaded != Some((static_w, static_h, static_version)) {
-            self.upload_texture(SLOT_STATIC, static_w, static_h, static_rgba)?;
+            self.upload_texture(SLOT_STATIC, static_w, static_h, static_rgba, None)?;
             self.static_uploaded = Some((static_w, static_h, static_version));
         }
 
@@ -917,6 +932,10 @@ impl GpuRenderer {
             f[4..8].copy_from_slice(&[sp.uv[0] * u, sp.uv[1] * v, sp.uv[2] * u, sp.uv[3] * v]);
             f[8..12].copy_from_slice(&sp.tint);
             let texture = self.textures.get(&sp.tex);
+            if let Some(uv) = texture.and_then(|tex| tex.badge_uv) {
+                debug_assert_eq!(sp.uv, [0.0, 0.0, 1.0, 1.0]);
+                f[4..8].copy_from_slice(&uv);
+            }
             let size = texture.map_or([1.0; 2], |tex| tex.size);
             f[12..14].copy_from_slice(&size);
             f[14] = self.anisotropy;
@@ -1281,11 +1300,15 @@ mod tests {
         let mut coloured = tiny_skia::Pixmap::new(2, 2).unwrap();
         coloured.data_mut()[..4].copy_from_slice(&[0, 1, 0, 1]);
         let b = Arc::new(coloured);
-        gpu.upload_pixmap(2, &a).unwrap();
-        gpu.upload_pixmap(3, &a).unwrap();
+        gpu.upload_pixmap(2, &a, None).unwrap();
+        gpu.upload_pixmap(3, &a, None).unwrap();
         assert!(Arc::ptr_eq(&gpu.textures[&2], &gpu.textures[&3]));
+        gpu.upload_pixmap(4, &a, Some(2)).unwrap();
+        assert_eq!(gpu.textures[&4].size, [2.0; 2]);
+        assert_eq!(gpu.textures[&2].size, [4.0; 2]);
+        assert!(!Arc::ptr_eq(&gpu.textures[&4], &gpu.textures[&2]));
         let original = Arc::downgrade(&gpu.textures[&2]);
-        gpu.upload_pixmap(2, &b).unwrap();
+        gpu.upload_pixmap(2, &b, None).unwrap();
         assert_eq!(gpu.textures[&2].size, [2.0; 2]);
         assert_eq!(gpu.textures[&3].size, [4.0; 2]);
         let colour = gpu.textures[&2].texture.as_ref().unwrap();
@@ -1295,7 +1318,7 @@ mod tests {
         assert_eq!(super::usage::bytes(colour), (4 + 1) * 4);
         assert_eq!(super::usage::bytes(mask), 16 + 4 + 1);
         assert_eq!(original.strong_count(), 1);
-        gpu.upload_pixmap(3, &b).unwrap();
+        gpu.upload_pixmap(3, &b, None).unwrap();
         assert!(original.upgrade().is_none());
         assert!(Arc::ptr_eq(&gpu.textures[&2], &gpu.textures[&3]));
     }
