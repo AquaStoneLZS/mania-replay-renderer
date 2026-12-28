@@ -440,6 +440,60 @@ fn lazer_tiles_preserve_gameplay_hud_and_discard_abandoned_frames() {
 }
 
 #[test]
+fn leaving_lazer_retires_scene_pixels_and_preserves_scoring_on_reentry() {
+    use crate::{content_cache::{key, marker, preview}, lazer_play::{SceneSpec, spec::{StageSpec, TextureRef}}};
+    use std::sync::Arc;
+
+    let mut s = replay_session();
+    s.set_score_mode("v2").unwrap();
+    let png = |width| tiny_skia::Pixmap::new(width, 1).unwrap().encode_png().unwrap();
+    let shared = Arc::new(tiny_skia::Pixmap::new(21, 1).unwrap());
+    let stable = key(&png(21));
+    preview::store_pixmap(stable.clone(), shared.clone());
+    let scene = |width| {
+        let mut scene = SceneSpec::new(StageSpec::unskinned(4), Default::default());
+        for (file, bytes) in [("stable", marker(&stable)), ("only", png(width))] {
+            scene.textures.push(TextureRef { file: file.into(), scale: 1.0 });
+            scene.files.insert(file.into(), bytes);
+        }
+        scene
+    };
+    s.set_render_mode(RenderMode::Lazer);
+    s.set_lazer_scene(scene(22)).unwrap();
+    let old = Arc::downgrade(&s.gpu_skin.lazer.active[&key(&png(22))].1);
+    s.set_lazer_scene(scene(23)).unwrap();
+    let live = Arc::downgrade(&s.gpu_skin.lazer.active[&key(&png(23))].1);
+    assert!(old.upgrade().is_some());
+    assert!(Arc::ptr_eq(&shared, &s.gpu_skin.lazer.active[&stable].1));
+    let mut slots: Vec<_> = s.gpu_skin.lazer.active.values().map(|v| v.0).collect();
+    slots.sort_unstable();
+    let now = SceneFrame::Play(15_000.0);
+    s.prepare_gpu(now);
+    let state = s.render_state();
+    let quads = s.lazer.quads.clone();
+    for _ in 0..3 {
+        s.set_render_mode(RenderMode::Stable);
+        s.release_lazer_preview();
+        assert!(s.lazer.scene.is_none() && s.lazer.quads.is_empty() && s.lazer.blur_layers.is_empty());
+        assert!(s.gpu_skin.lazer.active.is_empty());
+        assert!(old.upgrade().is_none() && live.upgrade().is_none());
+        assert!(preview::held_keys().iter().all(|k| !k.starts_with("lazer:")));
+        assert!(Arc::ptr_eq(&preview::pixmap(&stable).unwrap(), &shared));
+        s.prepare_gpu(SceneFrame::Play(15_000.0));
+        assert!(s.gpu_frame().unwrap().quads.is_empty());
+        s.set_render_mode(RenderMode::Lazer);
+        s.set_lazer_scene(scene(23)).unwrap();
+        let mut reused: Vec<_> = s.gpu_skin.lazer.active.values().map(|v| v.0).collect();
+        reused.sort_unstable();
+        assert_eq!(slots, reused);
+        s.prepare_gpu(SceneFrame::Play(15_000.0));
+        assert_eq!(s.score.mode, crate::hub::ScoreMode::V2);
+        assert_eq!(s.render_state(), state);
+        assert_eq!(s.lazer.quads, quads);
+    }
+}
+
+#[test]
 fn lazer_cpu_tracks_skin_changes_and_reuses_the_canvas_across_modes() {
     use crate::lazer_play::{SceneSpec, spec::StageSpec};
 

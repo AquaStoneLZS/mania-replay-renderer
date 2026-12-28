@@ -174,6 +174,51 @@ test('a late scene cannot install after switching back to stable', async () => {
   assert.deepEqual(played, []);
 });
 
+test('mode exit drops the scene, ignores an obsolete reply and only plays the reloaded sounds', async () => {
+  const reads = await open('first');
+  const delayed = Promise.withResolvers();
+  scene = delayed.promise;
+  const stale = applyLazerScene();
+  store.set({ renderMode: 'stable', scoreMode: 'v2' });
+  applyRenderMode();
+  assert.equal(store.get().lazerSceneRevision, 0);
+  assert.equal(store.get().lazerDimLevel, null);
+  scene = skin('current');
+  store.set({ renderMode: 'lazer' });
+  applyRenderMode();
+  await flush();
+  delayed.resolve(skin('late'));
+  await stale;
+  assert.ok(store.get().lazerSceneRevision > 0);
+  assert.equal(store.get().scoreMode, 'v2');
+  assert.equal(reads.scenes, 2);
+  await play();
+  assert.deepEqual(played, ['current']);
+});
+
+test('a failed refresh keeps its scene but a failed re-entry falls back without stale sounds', async t => {
+  const reads = await open('valid');
+  window.I18N = { t: (key, vars) => vars?.message ?? key };
+  t.after(() => { delete window.I18N; });
+  scene = Promise.reject(new Error('refresh failed'));
+  await applyLazerScene();
+  assert.equal(store.get().renderMode, 'lazer');
+  assert.match(store.get().status, /refresh failed/);
+  await play();
+  transport.stop();
+  store.set({ renderMode: 'stable' });
+  applyRenderMode();
+  scene = Promise.reject(new Error('reload failed'));
+  store.set({ renderMode: 'lazer' });
+  applyRenderMode();
+  await flush();
+  assert.equal(store.get().renderMode, 'stable');
+  assert.match(store.get().status, /reload failed/);
+  assert.equal(reads.scenes, 1);
+  await play();
+  assert.deepEqual(played, ['valid']);
+});
+
 test('UI-only samples still use the full file list when gameplay has no cues', async () => {
   const reads = await open('result', []);
   await play();

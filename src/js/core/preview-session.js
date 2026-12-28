@@ -148,7 +148,9 @@ export function replaceSession(next, scrollOverride) {
   preview = next;
   if (old !== next) {
     // Replay auto-detection can change the render mode after construction.
-    if (store.get().lazerDimLevel !== null) store.set({ lazerDimLevel: null });
+    if (store.get().lazerDimLevel !== null || store.get().lazerSceneRevision) {
+      store.set({ lazerDimLevel: null, lazerSceneRevision: 0 });
+    }
     next.setBgBrightness(effectiveBgBrightness(store.get()));
     const { laneColours } = store.get();
     if (laneColours.mode !== 'skin') next.setLaneColours(JSON.stringify(laneColours));

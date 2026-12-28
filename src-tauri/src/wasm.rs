@@ -375,6 +375,12 @@ impl WasmPreview {
     pub fn set_render_mode(&mut self, mode: &str) -> Result<(), JsValue> {
         let mode = crate::session::RenderMode::parse(mode).map_err(|e| JsValue::from_str(&e))?;
         self.session.set_render_mode(mode);
+        if mode == crate::session::RenderMode::Stable {
+            self.session.release_lazer_preview();
+            if let Some(renderer) = self.gpu_renderer.as_mut() {
+                renderer.release_lazer();
+            }
+        }
         Ok(())
     }
 

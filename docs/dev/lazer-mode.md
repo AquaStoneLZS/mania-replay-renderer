@@ -26,6 +26,10 @@
 
 没装 lazer 时 lazer 模式不可用：启动回退 stable 并提示；已存的配置保留，装好后恢复。
 
+预览切回 stable 时，即使处于 CPU 管线，也立即撤销 lazer 场景的纹理槽和模糊目标，释放独占解码图片、待用评级、换肤缓存及场景音效。stable 仍引用的像素和纹理继续使用。WASM 已扩大的线性内存可供后续解码复用，容量不随场景释放而减小。
+
+再次切入 lazer 时，按当前皮肤栈重新请求场景，恢复片头动作，不改变计分模式。切换前尚未完成的请求不可覆盖当前画面。加载失败时，换肤沿用仍有效的场景；没有有效场景则提示并切回 stable，保留已保存的画面偏好。
+
 [本机谱面库测试](../../src-tauri/tests/lazer_realm.rs)按谱包的 `Files` 核对音频。谱面写有音频名但包内未列出时，应解析为空。已列出的音频必须解析到正确的存储路径且文件存在。回放按存储哈希核对路径，文件确实缺失时检查最近列表已排除该条目。其他读取错误、解析失败和谱面 MD5 不符仍会报错。依据为 lazer 源码 `osu.Game/Beatmaps/BeatmapSetInfoExtensions.cs`、`osu.Game/Extensions/ModelExtensions.cs` 和 `osu.Game/Scoring/ScoreInfo.cs`。
 
 ## 3. 皮肤链

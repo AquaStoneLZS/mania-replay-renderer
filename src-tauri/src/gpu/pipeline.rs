@@ -1060,16 +1060,34 @@ impl SurfaceRenderer {
         &self.backend
     }
 
+    // A CPU preview can still own the GPU device. Do not wait for another
+    // GPU draw to retire the last scene's bindings and blur framebuffers.
+    pub(crate) fn release_lazer(&mut self) {
+        let gpu = &mut self.gpu;
+        for (_, slot) in gpu.lazer_uploaded.drain() {
+            if let Some(old) = gpu.textures.remove(&slot) {
+                gpu.usage.release(&old);
+            }
+        }
+        gpu.lazer_revision = 0;
+        gpu.by_pixels.retain(|_, entry| entry.source.strong_count() != 0 && entry.upload.strong_count() != 0);
+        gpu.textures.retain(|_, upload| upload.texture.is_some());
+        for target in gpu.layer_targets.drain(..) {
+            for view in target.views {
+                view.texture().destroy();
+            }
+        }
+    }
+
     /// Forget the textures of the session this renderer served: the next
     /// frame uploads the new session's skin from its first slot. The white
     /// texture uploaded at creation (`SLOT_WHITE`) belongs to the renderer
     /// and stays.
     pub fn reset_textures(&mut self) {
+        self.release_lazer();
         self.gpu.textures.retain(|slot, _| *slot == SLOT_WHITE);
         self.gpu.by_pixels.clear();
         self.gpu.uploaded = 0;
-        self.gpu.lazer_revision = 0;
-        self.gpu.lazer_uploaded.clear();
         self.gpu.static_uploaded = None;
         self.gpu.usage = usage::Totals::default();
         self.gpu.usage.upload(4); // The resident 1x1 white pixel.

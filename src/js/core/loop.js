@@ -125,8 +125,17 @@ async function loadLazerScene() {
     }
     scheduleSettingsRender();
   } catch (e) {
-    if (generation !== lazerSceneGeneration || preview !== session) return;
-    store.setStatus(errorMessage(e));
+    if (generation !== lazerSceneGeneration || preview !== session || s.renderMode !== 'lazer') return;
+    const message = errorMessage(e);
+    // A failed skin refresh keeps its previous scene. After a mode exit
+    // there is no scene to fall back to, so restore the usable stable view.
+    if (!s.lazerSceneRevision) {
+      store.set({ renderMode: 'stable' });
+      applyRenderMode();
+      store.setStatus(window.I18N.t('renderMode.sceneFallback', { message }));
+    } else {
+      store.setStatus(message);
+    }
   }
 }
 
@@ -183,7 +192,12 @@ export function applyBgBrightness() {
 
 export function applyRenderMode() {
   const s = store.get();
+  cancelCpuFrame();
   preview?.setRenderMode(s.renderMode);
+  if (s.renderMode === 'stable') {
+    resetSceneAudio();
+    store.set({ lazerSceneRevision: 0, lazerDimLevel: null });
+  }
   preview?.setBgBrightness(effectiveBgBrightness(s));
   // The music's pitch and offsets follow the render mode: restart the
   // playing source.

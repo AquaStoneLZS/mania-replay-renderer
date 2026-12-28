@@ -213,6 +213,11 @@ pub mod preview {
         session_pixmap(key).or_else(|| LAZER.with(|c| c.borrow().get(key)))
     }
 
+    // A mode exit also ends the hot skin-switch and session handover windows.
+    pub(crate) fn clear_lazer() {
+        LAZER.with(|c| *c.borrow_mut() = LazerCache::default());
+    }
+
     pub(crate) fn replace_lazer(mut active: HashMap<String, Arc<Pixmap>>) {
         // A late stable upload can have promoted even an older scene image.
         // Do not charge the history budget for pixels already held there.

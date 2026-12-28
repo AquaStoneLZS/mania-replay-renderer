@@ -197,6 +197,23 @@ fn row_at(notes: &crate::judge::NoteData, time: f32, k: usize, cell: crate::judg
 }
 
 impl RenderSession {
+    /// The preview requests a fresh scene on re-entry. Keep the chart,
+    /// replay and intro edits, but retire all scene-owned resources now.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn release_lazer_preview(&mut self) {
+        let lazer = &mut self.lazer;
+        lazer.scene = None;
+        lazer.select_cache = None;
+        lazer.pp_difficulty = None;
+        lazer.completed_at = None;
+        lazer.reset_judgements();
+        lazer.quads = Vec::new();
+        lazer.blur_layers = Vec::new();
+        lazer.stage = 0..0;
+        lazer.drawn = false;
+        self.gpu_skin.lazer.clear_preview();
+    }
+
     /// Sets the lazer gameplay scene (its skin and settings resolved by the
     /// native side).
     pub fn set_lazer_scene(&mut self, mut spec: crate::lazer_play::SceneSpec) -> Result<(), String> {

@@ -92,6 +92,14 @@ pub(crate) struct LazerTextures {
 }
 
 impl LazerTextures {
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn clear_preview(&mut self) {
+        self.ranks = Default::default();
+        self.spare.extend(self.active.drain().map(|(_, (slot, _))| slot));
+        self.revision += 1;
+        crate::content_cache::preview::clear_lazer();
+    }
+
     fn load(&mut self, spec: &mut crate::lazer_play::SceneSpec, next: &mut u32) -> crate::lazer_play::assets::Assets {
         use crate::content_cache;
         let results = spec.select.as_ref().and_then(|s| s.results.as_ref());
