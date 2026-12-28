@@ -11,6 +11,7 @@ An offline replay renderer for osu!mania, built entirely by AI: drop in a `.osr`
 - **stable render mode**: per-element skin fallback chain, multi-frame animations and lighting, SV changes, HUD, song-select intro and results screen.
 - **lazer render mode** uses assets from your local osu!lazer installation for song select, loading, gameplay and results (experimental). Custom HUDs support scrolling keypress bars and both standard and Argon judgement counters. Previews and exports use the classic results screen even if you enable the new one in-game.
 - **Custom skins** can be loaded from folders or `.osk` files and stacked in any order. For missing textures, stable mode checks your local osu!stable installation first, then the built-in skin.
+- **Experimental tosu HUDs**. [Convert a compatible tosu v2 overlay](tools/tosu/README.md) and place it above your usual skin. In stable 4K mode, GPU preview and export follow replay input, accuracy, judgement counts and hit errors offline.
 - **What you preview is what you export**: preview and export share the same rendering code.
 - **Hardware-encoded export**: NVENC / AMF / QSV, with 16:9, 16:10 and 4:3 output at up to 240 fps.
 - **Export queue**: keep adding exports while one runs; they finish one by one. A beatmap without a replay can be exported as an Auto play.

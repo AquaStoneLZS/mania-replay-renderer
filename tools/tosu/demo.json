@@ -1,0 +1,15 @@
+{
+  "accuracy": "#acc",
+  "counts": {
+    "geki": "#max", "300": "#great", "katu": "#good",
+    "100": "#ok", "50": "#meh", "0": "#miss"
+  },
+  "keyRect": [1532, 689, 264, 66],
+  "hideCombo": true,
+  "hideLeaderboard": true,
+  "meter": {
+    "centre": [960, 274], "size": [6, 36], "pixelsPerMs": 1.5,
+    "windows": [17, 40, 70, 100, 125],
+    "colours": [[245,250,255],[128,228,210],[130,181,250],[255,201,112],[235,152,213],[255,112,119]]
+  }
+}

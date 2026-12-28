@@ -21,6 +21,23 @@ pub(crate) fn read_skin_files(
     songselect: &crate::songselect_data::SongSelect,
     mut consume: impl FnMut(Option<skin::ElementKind>, String, Vec<u8>),
 ) -> Result<(), String> {
+    // A converted HUD is opt-in and atomic. Never mix files across layers.
+    if let Some(dir) = stack.tosu_hud.as_ref().filter(|_| loaded.layout.keys == 4) {
+        use crate::gpu::tosu::{ATLAS, LAYOUT, MAX_JSON, MAX_PNG};
+        use std::io::Read;
+        let read = |name: &str, limit: usize| -> Result<Vec<u8>, String> {
+            let mut bytes = Vec::new();
+            std::fs::File::open(dir.join(name))
+                .and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut bytes))
+                .map_err(|e| format!("{name}: {e}"))?;
+            Ok(bytes)
+        };
+        let layout = read("tosu-hud.json", MAX_JSON)?;
+        let png = read("tosu-hud.png", MAX_PNG)?;
+        crate::gpu::tosu::check_size(&layout, &png)?;
+        consume(None, LAYOUT.to_owned(), layout);
+        consume(None, ATLAS.to_owned(), png);
+    }
     for layer in 0..stack.layers() {
         let key = skin::layer_key(layer, "skin.ini");
         let bytes = stack.read(&key).unwrap_or_default();

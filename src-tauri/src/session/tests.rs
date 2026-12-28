@@ -8,6 +8,45 @@ fn replay_session() -> RenderSession {
     replay_session_with_images(HashMap::new())
 }
 
+#[test]
+fn tosu_follows_the_replay_after_rewind_and_only_draws_in_play() {
+    use crate::gpu::tosu::{ATLAS, LAYOUT};
+    let masks: Vec<_> = (0..16).map(|i| [i, 0, 1, 1]).collect();
+    let glyphs: Vec<_> = (0..11).map(|i| [i, 1, 1, 1]).collect();
+    let layout = serde_json::json!({
+        "version": 1, "background": [0, 0, 1920, 1080], "hideCombo": true,
+        "keys": { "at": [10, 15], "masks": masks },
+        "numbers": [{ "field": "play.hits.geki", "at": [64, 20], "glyphs": glyphs }]
+    });
+    let atlas = tiny_skia::Pixmap::new(1920, 1080).unwrap().encode_png().unwrap();
+    let mut s = replay_session_with_images(HashMap::from([
+        (LAYOUT.into(), layout.to_string().into_bytes()), (ATLAS.into(), atlas),
+    ]));
+    let slot = s.gpu_skin.meta_dynamic("__tosu__").unwrap().slot;
+    let (t, mask) = s.key_events.iter().copied()
+        .find(|&(t, m)| t > 15_000 && m.count_ones() > 1).unwrap();
+    let at = t as f32 + 0.25;
+    let sprites = |s: &RenderSession| s.gpu_draw_list.iter()
+        .filter(|sp| sp.tex == slot).cloned().collect::<Vec<_>>();
+    s.prepare_gpu(SceneFrame::Play(at));
+    let first = sprites(&s);
+    assert_eq!(first[1].uv[0], (mask & 15) as f32 / 1920.0);
+    let max = s.score.hub.snapshot().counts[0].to_string();
+    assert!(!max.is_empty() && max != "0");
+    assert_eq!(first[2..].iter().map(|s| (1920.0 * s.uv[0]).round() as u8 + b'0').collect::<Vec<_>>(), max.as_bytes());
+    s.prepare_gpu(SceneFrame::Play(at + 8_000.0));
+    s.prepare_gpu(SceneFrame::Play(at));
+    assert_eq!(sprites(&s), first);
+    let mut plain = replay_session();
+    plain.prepare_gpu(SceneFrame::Play(at));
+    assert_eq!(s.score.hub.snapshot().counts, plain.score.hub.snapshot().counts);
+    assert_eq!(s.score.hub.snapshot().max_combo, plain.score.hub.snapshot().max_combo);
+    for scene in [SceneFrame::Select(0.0), SceneFrame::Results(1_000.0)] {
+        s.prepare_gpu(scene);
+        assert!(sprites(&s).is_empty());
+    }
+}
+
 fn replay_session_with_images(images: HashMap<String, Vec<u8>>) -> RenderSession {
     let replay = include_bytes!(
         "../../tests/fixtures/Lylcaruis - Cardboard Box - He He He [SPEEEDDD!!!] (2023-09-29) OsuMania.osr"

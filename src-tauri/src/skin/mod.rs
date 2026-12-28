@@ -870,6 +870,7 @@ impl TextureMode {
 /// the [`layer_key`] namespace that [`load_stack`] probes.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct SkinStack {
+    pub(crate) tosu_hud: Option<PathBuf>,
     dirs: Vec<(PathBuf, std::collections::HashMap<String, PathBuf>)>,
     stable_effects: std::collections::HashMap<String, Vec<u8>>,
     stable_defaults: Option<stable_effects::StableDefaults>,
@@ -880,12 +881,22 @@ pub struct SkinStack {
 impl SkinStack {
     /// Directories that do not exist are skipped.
     pub fn new(dirs: &[PathBuf]) -> SkinStack {
+        // A generated HUD is a separate overlay. Its stub skin.ini must never
+        // override the real skin's results version, score prefix or spacing.
+        let mut tosu_hud = None;
+        let dirs = dirs.iter().filter(|d| d.is_dir()).enumerate().filter_map(|(i, d)| {
+            let index = file_index(d);
+            if index.contains_key("tosu-hud.json") {
+                if i == 0 {
+                    tosu_hud = Some(d.clone());
+                }
+                return None;
+            }
+            Some((d.clone(), index))
+        }).collect();
         SkinStack {
-            dirs: dirs
-                .iter()
-                .filter(|d| d.is_dir())
-                .map(|d| (d.clone(), file_index(d)))
-                .collect(),
+            tosu_hud,
+            dirs,
             stable_effects: Default::default(),
             stable_defaults: None,
             texture_mode: TextureMode::default(),

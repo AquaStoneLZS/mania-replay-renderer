@@ -146,6 +146,7 @@ pub struct GpuSkin {
     /// cache, the CPU renderer and the session being replaced.
     uploads: Vec<(u32, Arc<Pixmap>)>,
     pub(crate) lazer: LazerTextures,
+    pub(crate) tosu: Option<super::tosu::Hud>,
     /// 会话级动态纹理（场景 BG、栅格化文本等非皮肤元素），按名取用。
     dynamic: HashMap<String, GpuTextureMeta>,
     /// Next free GPU texture slot — the ONE slot counter for skin elements
@@ -231,6 +232,7 @@ impl GpuSkin {
             anims,
             uploads,
             lazer: LazerTextures::default(),
+            tosu: None,
             dynamic: HashMap::new(),
             next_slot,
             render_scale: crate::gpu::render_scale(),

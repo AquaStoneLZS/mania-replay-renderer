@@ -344,7 +344,7 @@ pub fn draw_hub(
                              scale_uniform: f32,
                              tint: [f32; 4],
                              blend: SpriteBlend| {
-        if alpha <= 0.0 || value <= 0 {
+        if alpha <= 0.0 || value <= 0 || skin.tosu.as_ref().is_some_and(|hud| hud.hide_combo) {
             return;
         }
         let text = value.to_string();

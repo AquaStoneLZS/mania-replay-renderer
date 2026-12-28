@@ -235,6 +235,7 @@ pub mod quad;
 pub mod triangles;
 pub mod results_draw;
 pub mod score_meter;
+pub(crate) mod tosu;
 pub mod scoreboard_draw;
 pub mod songselect_art;
 pub mod songselect_draw;

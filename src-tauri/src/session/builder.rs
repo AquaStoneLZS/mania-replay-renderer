@@ -104,6 +104,9 @@ impl RenderSession {
             hub_mod_multiplier,
         );
         let mut gpu_skin = crate::gpu::GpuSkin::build(&loaded, probe);
+        if keys == 4 {
+            gpu_skin.tosu = crate::gpu::tosu::load(images, &mut gpu_skin)?;
+        }
         let player_name = replay.map_or("osu!", |r| r.player_name.as_str());
         let info = super::selection::SceneInfo {
             chart: &chart,
