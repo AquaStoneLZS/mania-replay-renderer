@@ -29,6 +29,7 @@ pub(crate) struct SongQuery {
 
 pub(super) struct Location {
     pub source: &'static str,
+    pub stars: Option<f32>,
     pub path: PathBuf,
     /// Only the background references needed for thumbnails in lazer.
     pub stored: Option<Arc<SetFiles>>,
@@ -42,10 +43,10 @@ struct Chart {
 }
 
 impl Chart {
-    fn matches(&self, query: &SongQuery, terms: &[&str]) -> bool {
+    fn matches(&self, query: &SongQuery, terms: &recent::Query) -> bool {
         (query.keys == 0 || query.keys == self.meta.keys)
-            && self.locations.iter().any(|l| query.includes(l))
-            && terms.iter().all(|term| self.search.contains(term))
+            && terms.matches_text(&self.search)
+            && self.locations.iter().any(|l| query.includes(l) && terms.matches_rating(self.meta.keys, l.stars))
     }
 
     fn sources(&self) -> impl Iterator<Item = &'static str> + '_ {
@@ -138,8 +139,7 @@ fn sources(iter: impl Iterator<Item = &'static str>) -> Vec<&'static str> {
 
 impl Catalog {
     pub fn page(&self, query: &SongQuery) -> Value {
-        let text = query.search.to_lowercase();
-        let terms: Vec<_> = text.split_whitespace().collect();
+        let terms = recent::Query::parse(&query.search).unwrap_or_default();
         let mut rows: Vec<_> = self
             .sets
             .iter()
@@ -184,8 +184,7 @@ impl Catalog {
     }
 
     pub fn diffs(&self, folder: &str, query: &SongQuery) -> Value {
-        let text = query.search.to_lowercase();
-        let terms: Vec<_> = text.split_whitespace().collect();
+        let terms = recent::Query::parse(&query.search).unwrap_or_default();
         let diffs: Vec<_> = self
             .sets
             .get(folder)
@@ -195,9 +194,12 @@ impl Catalog {
             .filter_map(|c| {
                 // Delay the filesystem probes until expansion. A stale database
                 // record should not mask another installed copy of the chart.
-                let location = c.locations.iter().find(|l| query.includes(l) && l.path.is_file())?;
+                let location = c.locations.iter().find(|l| {
+                    query.includes(l) && terms.matches_rating(c.meta.keys, l.stars) && l.path.is_file()
+                })?;
                 Some(json!({
                     "md5": c.md5, "version": c.meta.version, "keys": c.meta.keys,
+                    "stars": location.stars,
                     "chart_path": location.path, "sources": sources(c.sources()),
                 }))
             })
@@ -241,6 +243,11 @@ mod tests {
             },
             Location {
                 source,
+                stars: match source {
+                    "stable" => Some(5.513),
+                    "lazer" => Some(6.01),
+                    _ => None,
+                },
                 path: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(if source == "stable" {
                     "Cargo.toml"
                 } else {
@@ -249,6 +256,33 @@ mod tests {
                 stored: None,
             },
         );
+    }
+
+    #[test]
+    fn rating_and_text_must_match_the_same_difficulty_and_source() {
+        let mut b = Builder::default();
+        add(&mut b, "stable", "first", 10, "Title", 4);
+        add(&mut b, "stable", "first", 11, "Title", 7);
+        add(&mut b, "lazer", "other", 10, "Title", 4);
+        add(&mut b, "imported", "copy", 10, "Title", 4);
+        let catalog = b.finish();
+        let mut query = SongQuery { search: "music 4K stars>6".into(), ..Default::default() };
+        let page = catalog.page(&query);
+        assert_eq!(page["sets"][0]["count"], 1);
+        let id = page["sets"][0]["folder"].as_str().unwrap();
+        let diffs = catalog.diffs(id, &query);
+        assert_eq!(diffs["diffs"].as_array().unwrap().len(), 1);
+        assert_eq!(diffs["diffs"][0]["stars"].as_f64().unwrap().round(), 6.0);
+        query.source = "stable".into();
+        assert_eq!(catalog.page(&query)["total"], 0);
+        query.search = "11 4k sr=5.51".into();
+        assert_eq!(catalog.page(&query)["total"], 0);
+        query.search = "10 keys=4 sr=5.51".into();
+        assert_eq!(catalog.page(&query)["total"], 1);
+        query.source = "imported".into();
+        assert_eq!(catalog.page(&query)["total"], 0);
+        query.search.push_str(" stars=?");
+        assert_eq!(catalog.page(&query)["total"], 1);
     }
 
     #[test]

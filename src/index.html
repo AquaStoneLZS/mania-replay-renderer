@@ -88,7 +88,26 @@
             <button id="recent-search-clear" type="button" class="icon-btn recent-search-clear" hidden>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
             </button>
+            <button id="chart-filter-toggle" type="button" class="icon-btn" aria-expanded="false" aria-controls="chart-filters">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h4m4 0h10M3 12h11m4 0h3M3 18h3m4 0h11"/><circle cx="9" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>
+            </button>
           </div>
+          <div id="chart-filters" class="chart-filters" hidden>
+            <select id="chart-keys" class="qs-select">
+              <option value="" data-i18n="songs.allKeys">全部键数</option>
+            </select>
+            <div class="chart-range">
+              <span data-i18n="recent.stars">星数</span>
+              <input id="chart-min" type="number" min="0" step="0.01" inputmode="decimal">
+              <span>–</span>
+              <input id="chart-max" type="number" min="0" step="0.01" inputmode="decimal">
+              <span class="recent-stars">★</span>
+            </div>
+            <label><input id="chart-unknown" type="checkbox"><span data-i18n="recent.unknownStars">包含未知星数</span></label>
+            <button id="chart-reset" class="link-btn" type="button" data-i18n="recent.reset">重置筛选</button>
+            <span id="chart-range-error" role="alert" hidden data-i18n="recent.rangeError"></span>
+          </div>
+          <div id="chart-chips" class="chart-chips" hidden></div>
           <div id="songs-tools" class="songs-tools" hidden>
             <select id="songs-source" class="qs-select">
               <option value="all" data-i18n="songs.allSources">全部来源</option>
@@ -96,9 +115,6 @@
               <option value="lazer" data-i18n="recent.filter.lazer">lazer</option>
               <option value="imported" data-i18n="recent.filter.imported">已导入</option>
               <option value="external" data-i18n="recent.filter.external">外部目录</option>
-            </select>
-            <select id="songs-keys" class="qs-select">
-              <option value="0" data-i18n="songs.allKeys">全部键数</option>
             </select>
             <select id="songs-sort" class="qs-select">
               <option value="title" data-i18n="songs.sort.title">按曲名</option>

@@ -29,6 +29,7 @@ import { isLoading } from '../../core/loading.js';
 import { MOD_TYPES } from '../info/index.js';
 import { play as playSound } from '../../core/sfx.js';
 import { createSongs } from './songs.js';
+import { createFilters } from './filters.js';
 
 const POLL_MS = 3000;
 const PAGE = 200;
@@ -56,6 +57,7 @@ let searchCount = null;
 let searchClear = null;
 let modes = null;
 let songs = null;
+let filters = null;
 let browsing = false;
 
 let data = null; // last recent_replays_list reply (replays normalised to an array)
@@ -336,9 +338,9 @@ async function fetchSearch() {
   }
 }
 
-function setQuery(text) {
+function setQuery() {
   clearTimeout(searchTimer);
-  const next = text.trim();
+  const next = filters.query();
   if (browsing) return songs.setSearch(next);
   if (next === query) return;
   query = next;
@@ -360,13 +362,13 @@ function setQuery(text) {
 function clearSearch() {
   searchInput.value = '';
   searchClear.hidden = true;
-  setQuery('');
+  setQuery();
 }
 
 function onSearchInput() {
   searchClear.hidden = !searchInput.value;
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => setQuery(searchInput.value), SEARCH_DEBOUNCE_MS);
+  searchTimer = setTimeout(setQuery, SEARCH_DEBOUNCE_MS);
 }
 
 // The start screen is on screen (no session, or the overlay over one).
@@ -389,7 +391,7 @@ function onKeyCapture(e) {
     if (overlayOpen) e.stopPropagation();
     return;
   }
-  if (e.key === 'Enter' && e.target === searchInput) setQuery(searchInput.value);
+  if (e.key === 'Enter' && e.target === searchInput) setQuery();
   const s = store.get();
   const shown = startScreenShown() && !s.drawerOpen && !s.exporting;
   if (shown) {
@@ -418,7 +420,12 @@ function onKeyCapture(e) {
       searchInput.focus();
       return;
     }
-    if (e.key === 'Escape' && (searchInput.value || (browsing ? songs.search : query))) {
+    if (e.key === 'Escape' && filters.close()) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (e.key === 'Escape' && searchInput.value) {
       e.preventDefault();
       e.stopPropagation();
       clearSearch();
@@ -451,7 +458,7 @@ function background(md5, id, folder) {
   const bg = el('div', { class: 'recent-card-bg', 'data-md5': md5, 'data-id': id, 'data-folder': folder });
   if (thumbUrls.has(md5)) paintThumb(bg, thumbUrls.get(md5));
   else thumbObserver.observe(bg);
-  return bg;
+  return el('div', { class: 'recent-card-art', 'aria-hidden': 'true' }, bg);
 }
 
 async function loadThumb(md5, id, folder) {
@@ -691,7 +698,7 @@ function render() {
       // conclude "no match".
       if (!available) nodes.push(emptyState('recent.unavailable'));
       else if (!query) nodes.push(emptyState('recent.empty'));
-      else if (currentFound()) nodes.push(emptyState('recent.noMatch', { query }));
+      else if (currentFound()) nodes.push(emptyState(query === searchInput.value.trim() ? 'recent.noMatch' : 'recent.filteredEmpty', { query }));
       else nodes.push(el('div', { class: 'recent-empty' }, el('p', { text: t('recent.searching') })));
     }
     for (const group of groups) {
@@ -817,16 +824,17 @@ function setMode(showSongs, focusMd5) {
     if (active) listEl.setAttribute('aria-labelledby', tab.id);
   }
   tabsEl.hidden = browsing;
-  searchInput.value = browsing ? (focusMd5 ? '' : songs.search) : query;
+  filters.switchTo(browsing, !!focusMd5);
   searchClear.hidden = !searchInput.value;
   setBusy();
   if (browsing) {
     moreObserver.disconnect();
-    return songs.show(focusMd5);
+    return songs.show(focusMd5, filters.query());
   }
   songs.hide();
   listEl.scrollTop = 0;
   alignFilter();
+  if (filters.query() !== query) return setQuery();
   render();
 }
 
@@ -957,6 +965,7 @@ function refreshLabels() {
   tabsEl.setAttribute('aria-label', t('recent.filterLabel'));
   modes.setAttribute('aria-label', label);
   songs.labels();
+  filters.labels();
   searchInput.placeholder = t('recent.searchPlaceholder');
   searchInput.setAttribute('aria-label', t('recent.searchPlaceholder'));
   const clear = t('recent.searchClear');
@@ -982,6 +991,7 @@ export default {
     searchInput = $('recent-search');
     searchCount = $('recent-search-count');
     searchClear = $('recent-search-clear');
+    filters = createFilters(searchInput, onSearchInput);
     thumbObserver = new IntersectionObserver(onThumbVisible, { root: listEl, rootMargin: '200px 0px' });
     songs = createSongs({
       list: listEl, notes: notesEl, count: searchCount, background, clearThumbs,

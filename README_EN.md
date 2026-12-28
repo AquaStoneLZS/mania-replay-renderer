@@ -18,7 +18,9 @@ An offline replay renderer for osu!mania, built entirely by AI: drop in a `.osr`
 
 ## Make a beatmap video without a replay
 
-Select **All beatmaps** on the start screen or open **Replays and beatmaps** from the playback bar. Browse native mania beatmaps from stable, lazer, imported sets and external folders. Search by title, artist, mapper or difficulty and filter by source or key count. Expand a set and click a difficulty to preview and export Auto play.
+Select **All beatmaps** on the start screen or open **Replays and beatmaps** from the playback bar. Browse native mania beatmaps from stable, lazer, imported sets and external folders. Expand a set and click a difficulty to preview and export Auto play.
+
+In both **Recent replays** and **All beatmaps**, search by title, artist, difficulty name or mapper. Use the filter button on the right of the search box to choose keys and a star range, or type `4K stars>=5 stars<6` to find 4K charts from 5 stars up to but excluding 6. Use `sr=5.51` to match the displayed 5.51★ rating. Plain numbers still match text. Ratings come from the local game libraries. Select **Include unrated** to keep charts with no recorded rating when filtering by stars.
 
 - Drop an `.osu` file to preview it in place. Dropping an `.osz` saves it to the renderer library. A single mania difficulty opens in Auto. For multiple difficulties, the app expands the imported set. Find it again under **All beatmaps → Imported**.
 - In **Settings → Library**, check disk usage, move the library to an empty folder, start a new library while keeping the old one as a read-only source, or switch to an existing renderer library. The default folder is `%LOCALAPPDATA%\com.osr.replay-renderer\library`.

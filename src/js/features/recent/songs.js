@@ -21,7 +21,6 @@ function message(text) {
 export function createSongs({ list, notes, count, background, clearThumbs, thumbObserver, foldAway, open }) {
   const tools = $('songs-tools');
   const source = $('songs-source');
-  const keys = $('songs-keys');
   const sort = $('songs-sort');
   const prev = $('songs-prev');
   const next = $('songs-next');
@@ -35,14 +34,13 @@ export function createSongs({ list, notes, count, background, clearThumbs, thumb
   let expanded = null;
   let dirty = false;
 
-  for (let k = 1; k <= 16; k++) keys.append(el('option', { value: k, text: `${k}K` }));
-  for (const control of [source, keys, sort]) control.addEventListener('change', () => load());
+  for (const control of [source, sort]) control.addEventListener('change', () => load());
   prev.addEventListener('click', () => load(offset - PAGE));
   next.addEventListener('click', () => load(offset + PAGE));
   reload.addEventListener('click', () => invalidate());
 
   function labels() {
-    for (const name of ['source', 'keys', 'sort', 'refresh', 'prev', 'next']) {
+    for (const name of ['source', 'sort', 'refresh', 'prev', 'next']) {
       const node = $(`songs-${name}`);
       node.title = t(`songs.${name}`);
       node.setAttribute('aria-label', node.title);
@@ -53,7 +51,7 @@ export function createSongs({ list, notes, count, background, clearThumbs, thumb
   function request() {
     return {
       osuPath: store.get().osuPath || '', search, source: source.value,
-      sort: sort.value, keys: Number(keys.value), offset, limit: PAGE, refresh: false,
+      sort: sort.value, offset, limit: PAGE, refresh: false,
     };
   }
 
@@ -67,6 +65,7 @@ export function createSongs({ list, notes, count, background, clearThumbs, thumb
       },
     }, [
       el('span', { class: 'keys-pill', text: `${diff.keys}K` }),
+      Number.isFinite(diff.stars) ? el('span', { class: 'recent-stars', text: `${diff.stars.toFixed(2)}★` }) : null,
       el('span', { class: 'songs-version', text: name }),
       el('span', { class: 'recent-row-spacer' }),
       sourceTags(diff.sources),
@@ -180,7 +179,7 @@ export function createSongs({ list, notes, count, background, clearThumbs, thumb
           text: t('songs.failed', { source: t(`recent.filter.${src}`) }) }));
       }
       if (!sets.length) {
-        const filtered = search || query.keys || query.source !== 'all';
+        const filtered = search || query.source !== 'all';
         list.replaceChildren(message(t(filtered ? 'songs.noMatch' : 'songs.empty')));
         return;
       }
@@ -205,22 +204,21 @@ export function createSongs({ list, notes, count, background, clearThumbs, thumb
 
   return {
     labels, invalidate,
-    get search() { return search; },
     setSearch(value) {
       if (search === value) return;
       search = value;
       return load();
     },
-    show(focusMd5) {
+    show(focusMd5, nextSearch = search) {
       tools.hidden = false;
       if (focusMd5) {
         dirty = true;
         clearThumbs();
         search = '';
         source.value = 'imported';
-        keys.value = '0';
         return load(0, focusMd5);
       }
+      if (nextSearch !== search) return this.setSearch(nextSearch);
       return load(offset);
     },
     hide() {

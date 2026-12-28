@@ -276,6 +276,87 @@
   display: none;
 }
 
+#chart-filter-toggle[aria-expanded="true"] {
+  background: var(--osu-surface-hover);
+  color: var(--osu-accent);
+}
+
+.chart-filters:not([hidden]),
+.chart-chips:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 0 22px 12px;
+  color: var(--lz-light1);
+  font-size: 13px;
+}
+
+.chart-filters {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--osu-surface);
+}
+
+.chart-range,
+.chart-filters label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.chart-filters label {
+  font-size: 12px;
+  cursor: pointer;
+  accent-color: var(--osu-accent);
+}
+
+.chart-filters .qs-select,
+.chart-range input {
+  height: 30px;
+}
+
+.chart-range input {
+  box-sizing: border-box;
+  width: 74px;
+  padding: 0 6px;
+  border: 1px solid var(--osu-border);
+  border-radius: 6px;
+  background: var(--osu-bg);
+  color: var(--osu-text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.chart-range input:focus {
+  outline: 1px solid var(--osu-accent);
+}
+
+#chart-reset {
+  align-self: center;
+  margin-left: auto;
+}
+
+#chart-range-error {
+  flex-basis: 100%;
+  color: var(--osu-accent);
+}
+
+.chart-chips button {
+  border: 1px solid var(--osu-accent-dim);
+  border-radius: var(--radius-chip);
+  background: var(--osu-surface);
+  color: var(--osu-accent);
+  padding: 3px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.chart-chips button:hover {
+  background: var(--osu-surface-hover);
+}
+
 /* --- beatmap browser ------------------------------------------------------- */
 
 .songs-tools {
@@ -459,22 +540,33 @@
   display: block;
   width: 100%;
   height: 78px;
-  padding: 0;
-  overflow: hidden;
-  border: 1px solid var(--osu-border);
-  border-radius: 8px;
-  background: var(--osu-surface);
+  padding: 1px;
+  border: 0;
+  background: transparent;
   color: var(--osu-text);
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transform: var(--lz-shear);
-  transition:
-    border-color var(--dur-fast) var(--ease-out),
-    background var(--dur-fast) var(--ease-out);
 }
 
-.recent-card:hover {
+/* Keep text out of transformed layers. Chromium can resample entire runs of
+   cards when expanding a group changes the scroll container's layers. */
+.recent-card-art,
+.recent-row::before {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform: var(--lz-shear);
+}
+
+.recent-card-art {
+  overflow: hidden;
+  border: 1px solid var(--osu-border);
+  border-radius: 8px;
+  background: var(--osu-surface);
+}
+
+.recent-card:hover .recent-card-art {
   border-color: var(--lz-bg2);
   background: var(--osu-surface-hover);
 }
@@ -484,7 +576,7 @@
   outline-offset: 2px;
 }
 
-.recent-group.is-expanded .recent-card {
+.recent-group.is-expanded .recent-card-art {
   border-color: var(--osu-accent);
 }
 
@@ -519,7 +611,6 @@
   gap: 3px;
   height: 100%;
   padding: 0 22px;
-  transform: var(--lz-unshear);
   min-width: 0;
 }
 
@@ -597,8 +688,8 @@
   to { box-shadow: 0 0 0 0 transparent, 0 0 0 transparent; }
 }
 
-.recent-card.is-flash,
-.recent-row.is-flash {
+.recent-card.is-flash .recent-card-art,
+.recent-row.is-flash::before {
   animation: recent-flash 2.4s var(--ease-out);
 }
 
@@ -612,6 +703,8 @@
 }
 
 .recent-row {
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -620,22 +713,23 @@
   padding: 0 16px;
   border: 0;
   border-radius: 6px;
-  background: var(--lz-panel);
+  background: transparent;
   color: var(--osu-text);
   font: inherit;
   font-size: 13px;
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
-  transform: var(--lz-shear);
-  transition: background var(--dur-fast) var(--ease-out);
 }
 
-.recent-row > * {
-  transform: var(--lz-unshear);
+.recent-row::before {
+  content: "";
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--lz-panel);
 }
 
-.recent-row:hover {
+.recent-row:hover::before {
   background: var(--osu-surface-hover);
 }
 
@@ -688,6 +782,11 @@
   padding: 0 5px;
   font-size: 11px;
   box-shadow: none;
+  transform: none;
+}
+
+.recent-mods .mod-tag > span {
+  transform: none;
 }
 
 .recent-row-player {

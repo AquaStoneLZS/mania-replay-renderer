@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSongs } from '../../src/js/features/recent/songs.js';
+import { chartQuery, createFilters } from '../../src/js/features/recent/filters.js';
 
 function element(value = '') {
   return {
@@ -16,8 +17,8 @@ function element(value = '') {
 }
 
 function setup() {
-  const controls = Object.fromEntries(['tools', 'source', 'keys', 'sort', 'refresh', 'prev', 'next', 'page'].map(key =>
-    [key, element({ source: 'all', keys: '0', sort: 'title' }[key])]));
+  const controls = Object.fromEntries(['tools', 'source', 'sort', 'refresh', 'prev', 'next', 'page'].map(key =>
+    [key, element({ source: 'all', sort: 'title' }[key])]));
   controls.tools.hidden = true;
   const calls = [];
   const ui = {
@@ -47,6 +48,53 @@ function setup() {
   return ui;
 }
 
+test('panel conditions compose with free text and preserve a zero rating', () => {
+  assert.equal(chartQuery({ text: ' 10 ', keys: '4', min: '0', max: '5.51', unknown: true }),
+    '10 keys=4 stars>=0 stars<=5.51 stars=?');
+  assert.equal(chartQuery({ text: ' SR>5 ', unknown: true }), 'SR>5');
+  assert.equal(chartQuery({ text: '', min: '5' }), 'stars>=5');
+});
+
+test('each tab retains its own filters, and import clears only the beatmap tab', () => {
+  const controls = new Map();
+  const get = id => {
+    if (!controls.has(id)) controls.set(id, element());
+    return controls.get(id);
+  };
+  globalThis.document = { getElementById: get, createElement: element };
+  globalThis.window = { I18N: { t: key => key } };
+  const input = element('Reform');
+  const panel = get('chart-filters');
+  const min = get('chart-min');
+  const max = get('chart-max');
+  const keys = get('chart-keys');
+  min.validity = max.validity = { valid: true };
+  const filters = createFilters(input, () => {});
+  keys.value = '4';
+  min.value = '5';
+  min.valueAsNumber = 5;
+  panel.input();
+  assert.equal(filters.query(), 'Reform keys=4 stars>=5');
+  max.value = '3';
+  max.valueAsNumber = 3;
+  panel.input();
+  assert.equal(get('chart-range-error').hidden, false);
+  assert.equal(filters.query(), 'Reform keys=4 stars>=5');
+  filters.switchTo(true);
+  assert.equal(filters.query(), '');
+  input.value = 'Regular';
+  keys.value = '7';
+  min.valueAsNumber = max.valueAsNumber = NaN;
+  panel.input();
+  assert.equal(filters.query(), 'Regular keys=7');
+  filters.switchTo(true, true);
+  assert.equal(filters.query(), '');
+  filters.switchTo(false);
+  assert.equal(filters.query(), 'Reform keys=4 stars>=5');
+  get('chart-reset').click();
+  assert.equal(filters.query(), 'Reform');
+});
+
 test('the library is lazy and requests only a page, filtering from page one', async () => {
   const { songs, controls, calls } = setup();
   songs.invalidate();
@@ -59,11 +107,10 @@ test('the library is lazy and requests only a page, filtering from page one', as
   assert.equal(calls.at(-1).query.offset, 50);
   assert.equal(controls.page.textContent, '2 / 3');
   controls.source.value = 'external';
-  controls.keys.value = '7';
   controls.sort.value = 'creator';
-  await songs.setSearch('wip');
-  const { source, keys, sort, search, offset, limit, refresh } = calls.at(-1).query;
-  assert.deepEqual([source, keys, sort, search, offset, limit, refresh], ['external', 7, 'creator', 'wip', 0, 50, false]);
+  await songs.setSearch(chartQuery({ text: 'wip', keys: '7' }));
+  const { source, sort, search, offset, limit, refresh } = calls.at(-1).query;
+  assert.deepEqual([source, sort, search, offset, limit, refresh], ['external', 'creator', 'wip keys=7', 0, 50, false]);
   assert.ok(calls.every(c => c.cmd === 'songs_list'));
 });
 
@@ -72,11 +119,10 @@ test('import clears unrelated filters, jumps to the correct page and opens the c
   const { songs, controls, calls, list } = ui;
   await songs.show();
   controls.source.value = 'lazer';
-  controls.keys.value = '9';
-  await songs.setSearch('other');
+  await songs.setSearch('other keys=9 stars>=6');
   await songs.show('new');
-  const { source, keys, search, focusMd5, refresh } = calls.at(-2).query;
-  assert.deepEqual([source, keys, search, focusMd5, refresh], ['imported', 0, '', 'new', true]);
+  const { source, search, focusMd5, refresh } = calls.at(-2).query;
+  assert.deepEqual([source, search, focusMd5, refresh], ['imported', '', 'new', true]);
   assert.equal(controls.page.textContent, '3 / 3');
   assert.equal(controls.next.disabled, true);
   assert.equal(calls.at(-1).cmd, 'song_diffs');

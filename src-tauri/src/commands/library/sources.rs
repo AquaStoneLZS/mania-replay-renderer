@@ -81,7 +81,7 @@ pub(super) fn load(app: &AppHandle, query: &SongQuery) -> Result<Arc<Catalog>, S
                         folder.clone(),
                         &e.md5,
                         recent::stable::meta(e),
-                        Location { source: "stable", path, stored: None },
+                        Location { source: "stable", stars: e.stars, path, stored: None },
                     );
                 }
             }
@@ -137,7 +137,7 @@ fn add_file(builder: &mut Builder, source: &'static str, entry: &IndexEntry, pat
         keys: entry.keys.max(1) as u32,
         stars: None,
     };
-    builder.add(entry.folder.clone(), &entry.md5, meta, Location { source, path, stored: None });
+    builder.add(entry.folder.clone(), &entry.md5, meta, Location { source, stars: None, path, stored: None });
 }
 
 struct LazerChart {
@@ -154,7 +154,7 @@ fn add_lazer(builder: &mut Builder, entries: &[LazerChart]) {
             e.folder.to_string(),
             &e.md5,
             e.meta.clone(),
-            Location { source: "lazer", path: e.path.clone(), stored: Some(Arc::clone(&e.backgrounds)) },
+            Location { source: "lazer", stars: e.meta.stars, path: e.path.clone(), stored: Some(Arc::clone(&e.backgrounds)) },
         );
     }
 }

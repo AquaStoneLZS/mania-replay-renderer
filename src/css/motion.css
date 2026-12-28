@@ -97,7 +97,7 @@
 }
 
 .recent-group.recent-enter {
-  animation: recent-enter var(--dur-in) var(--ease-out) both;
+  animation: recent-enter var(--dur-in) var(--ease-out) backwards;
   animation-delay: calc(var(--i, 0) * 28ms + var(--enter-shift, 0ms));
 }
 
@@ -145,7 +145,7 @@
 }
 
 .recent-rows.is-opening .recent-row {
-  animation: recent-row-in var(--dur-in) var(--ease-out) both;
+  animation: recent-row-in var(--dur-in) var(--ease-out) backwards;
   animation-delay: calc(var(--i, 0) * 30ms);
 }
 
@@ -328,14 +328,14 @@
     scale var(--dur-in) var(--ease-out);
 }
 
-.recent-card {
+.recent-card-art {
   transition:
     border-color var(--dur-fast) var(--ease-out),
     background var(--dur-fast) var(--ease-out),
     scale var(--dur-in) var(--ease-out);
 }
 
-.recent-row {
+.recent-row::before {
   transition:
     background var(--dur-fast) var(--ease-out),
     scale var(--dur-in) var(--ease-out);
@@ -352,6 +352,7 @@
   scale: 0.94;
 }
 
-:is(.recent-card, .recent-row):active {
+.recent-card:active .recent-card-art,
+.recent-row:active::before {
   scale: 0.985;
 }
