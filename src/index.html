@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="css/tokens.css">
   <link rel="stylesheet" href="css/layout-v2.css">
   <link rel="stylesheet" href="css/components-v2.css">
+  <link rel="stylesheet" href="css/quick-skins.css">
   <link rel="stylesheet" href="css/recent.css">
   <link rel="stylesheet" href="css/motion.css">
 </head>
@@ -106,81 +107,129 @@
 
     <!-- Beatmap info (docs/dev/frontend.md §4): top-left sheared
          panel, read-only; revealed by its hot zone (features/chrome). -->
-    <section id="info-wedge" class="info-wedge" aria-labelledby="info-title">
+    <section id="info-wedge" class="info-wedge" aria-labelledby="info-title" inert>
       <div class="info-wedge-card">
         <div class="info-wedge-body">
-          <div id="info-source" class="info-wedge-source"></div>
-          <div id="info-title" class="info-wedge-title"></div>
-          <div id="info-artist" class="info-wedge-artist"></div>
-          <div class="info-wedge-diff">
-            <span id="meta-keys" class="keys-pill"></span>
-            <span id="info-version" class="info-wedge-version"></span>
-            <span id="meta-bpm" class="info-wedge-bpm"></span>
-          </div>
+          <button id="info-toggle" class="info-wedge-toggle" type="button" aria-expanded="false" aria-controls="info-objects">
+            <span class="info-wedge-head">
+              <span id="info-source" class="info-wedge-source"></span>
+              <span class="info-wedge-details" data-i18n="info.details">详情</span>
+            </span>
+            <span id="info-title" class="info-wedge-title"></span>
+            <span id="info-artist" class="info-wedge-artist"></span>
+            <span class="info-wedge-diff">
+              <span id="meta-keys" class="keys-pill"></span>
+              <span id="info-version" class="info-wedge-version"></span>
+              <span id="meta-bpm" class="info-wedge-bpm"></span>
+            </span>
+          </button>
+          <dl id="info-objects" class="info-wedge-objects" hidden>
+            <div><dt data-i18n="info.note">Note</dt><dd id="info-taps"></dd></div>
+            <div><dt data-i18n="info.ln">LN</dt><dd id="info-holds"></dd></div>
+            <div><dt data-i18n="info.objects">总物件</dt><dd id="info-total"></dd></div>
+          </dl>
         </div>
       </div>
       <div id="mod-tags" class="mod-tags"></div>
     </section>
 
-    <!-- Replay panel: the settings tweaked while watching; revealed
+    <!-- Quick adjustments; revealed
          from the right edge, pinnable. -->
     <aside id="replay-panel" class="replay-panel" aria-labelledby="replay-panel-title">
       <div class="replay-panel-head">
-        <span id="replay-panel-title" data-i18n="panel.title">回放</span>
+        <span id="replay-panel-title" data-i18n="panel.title">快捷调整</span>
         <button id="panel-pin" type="button" class="icon-btn" aria-pressed="false">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 4.5l-4 4L7 10l-1.5 1.5 7 7L14 17l1.5-4 4-4"/><path d="M9 15l-4.5 4.5"/><path d="M14.5 4L20 9.5"/></svg>
         </button>
       </div>
-      <div class="panel-field">
+      <div class="panel-row" id="play-source" hidden>
+        <span id="source-label" data-i18n="panel.source">播放方式</span>
+        <div class="score-mode-group" role="group" aria-labelledby="source-label">
+          <button type="button" class="score-mode-btn" id="source-replay" data-i18n="panel.replay">回放</button>
+          <button type="button" class="score-mode-btn" id="source-auto">Auto</button>
+        </div>
+      </div>
+      <div class="panel-row" id="quick-render-row">
+        <span id="quick-render-label" data-i18n="renderMode.label">画面模式</span>
+        <div class="score-mode-group" role="group" aria-labelledby="quick-render-label">
+          <button type="button" class="score-mode-btn" id="quick-render-stable">stable</button>
+          <button type="button" class="score-mode-btn" id="quick-render-lazer">lazer</button>
+        </div>
+      </div>
+      <span id="quick-render-hint" class="profile-title" data-i18n="renderMode.lazerMissing" hidden></span>
+      <div class="panel-field" id="skin-picker">
+        <div class="panel-row">
+          <span id="skin-quick-label" data-i18n="meta.skin">皮肤</span>
+          <button id="skin-quick" type="button" class="panel-select skin-quick-btn" aria-expanded="false" aria-controls="skin-quick-menu" aria-labelledby="skin-quick-label skin-quick-name"><span id="skin-quick-name" class="skin-quick-name"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></button>
+        </div>
+        <div id="skin-quick-menu" hidden>
+          <span id="skin-quick-hint" class="skin-note" data-i18n="skins.replaceTop" hidden>替换最上层，保留下层皮肤</span>
+          <input id="skin-quick-search" class="skin-search" type="text" role="combobox" aria-autocomplete="list" aria-controls="skin-quick-list" aria-expanded="true" autocomplete="off" spellcheck="false">
+          <ul id="skin-quick-list" class="skin-list" role="listbox" aria-labelledby="skin-quick-label"></ul>
+          <button id="skin-quick-manage" type="button" class="link-btn" data-i18n="skins.open">打开皮肤设置</button>
+        </div>
+      </div>
+      <div class="panel-field" id="quick-scroll-row">
         <div class="rate-head">
           <label id="scroll-label" for="scroll-slider" data-i18n="meta.scroll">流速</label>
           <input id="scroll-value" class="rate-value scroll-value-input" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-labelledby="scroll-label" value="28">
+          <button id="scroll-reset" type="button" class="compact-reset" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v6h6M4 10a8.5 8.5 0 1 1 1 7"/></svg>
+          </button>
         </div>
         <input type="range" id="scroll-slider" class="dock-slider rate-slider" min="1" max="40" step="1" value="28">
-        <button id="scroll-reset" type="button" class="link-btn" data-i18n="scroll.reset" disabled>恢复默认流速</button>
       </div>
-      <div class="panel-field">
+      <div class="panel-field" id="quick-dim-row">
         <div class="rate-head">
           <label for="bg-dim-slider" data-i18n="background.dim">背景暗化</label>
           <span id="bg-dim-value" class="rate-value" aria-hidden="true">100%</span>
+          <button id="bg-dim-reset" type="button" class="compact-reset" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v6h6M4 10a8.5 8.5 0 1 1 1 7"/></svg>
+          </button>
         </div>
         <input type="range" id="bg-dim-slider" class="dock-slider rate-slider" min="0" max="100" step="1" value="100">
-        <button id="bg-dim-reset" type="button" class="link-btn" data-i18n="background.reset" hidden disabled>恢复跟随 lazer</button>
       </div>
-      <!-- Skin shortcut: shows the top skin; click opens Settings → 皮肤
-           (features/skins). The stack itself is edited only there. -->
-      <div class="panel-row">
-        <span data-i18n="meta.skin">皮肤</span>
-        <button id="skin-quick" type="button" class="panel-select skin-quick-btn"><span id="skin-quick-name" class="skin-quick-name"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg></button>
-      </div>
-      <!-- 计分模式：换规则重判——wasm 侧重建判定层+hub，
-           判定图/combo/血条/结算全链跟随。 -->
-      <div class="panel-row">
-        <span id="score-mode-label" data-i18n="scoremode.title">计分模式</span>
-        <div class="score-mode-group" id="score-mode-group" role="radiogroup" aria-labelledby="score-mode-label">
-          <button type="button" class="score-mode-btn" data-mode="v1">V1</button>
-          <button type="button" class="score-mode-btn" data-mode="v2">V2</button>
-          <button type="button" class="score-mode-btn" data-mode="lazer">V3</button>
+      <div class="panel-field" id="quick-offset-row">
+        <div class="rate-head">
+          <label for="quick-local-offset" data-i18n="offset.local">单曲偏移</label>
+          <output id="quick-local-offset-value" class="rate-value" for="quick-local-offset">0 ms</output>
+          <button id="quick-local-offset-reset" type="button" class="compact-reset" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v6h6M4 10a8.5 8.5 0 1 1 1 7"/></svg>
+          </button>
         </div>
+        <input type="range" id="quick-local-offset" class="dock-slider rate-slider" min="-1000" max="1000" step="1" value="0" disabled>
       </div>
-      <label class="panel-row" for="score-meter">
-        <span data-i18n="meter.title">判定条</span>
-        <select id="score-meter" class="qs-select panel-select">
-          <option value="error" data-i18n="meter.error">UR 条</option>
-          <option value="colour" data-i18n="meter.colour">判定色条</option>
-          <option value="off" data-i18n="meter.off">关闭</option>
-        </select>
-      </label>
-      <label class="panel-row" for="progress-bar">
-        <span data-i18n="progress.title">进度条</span>
-        <select id="progress-bar" class="qs-select panel-select">
-          <option value="pie" data-i18n="progress.pie">饼状</option>
-          <option value="topright" data-i18n="progress.topright">右上横条</option>
-          <option value="bottomright" data-i18n="progress.bottomright">右下横条</option>
-          <option value="bottom" data-i18n="progress.bottom">底部横条</option>
-        </select>
-      </label>
-      <span id="lazer-hud-hint" class="profile-title" data-i18n="meter.lazerHud" hidden>判定条和进度条跟随 lazer 的 HUD 布局。</span>
+      <div class="settings-block" id="quick-skip" hidden>
+        <div class="panel-row">
+          <label for="skip-mode" data-i18n="skip.title">跳过前奏</label>
+          <select id="skip-mode" class="qs-select panel-select">
+            <option value="follow" data-i18n="skip.follow">跟随回放</option>
+            <option value="at" data-i18n="skip.at">自定义时刻</option>
+            <option value="off" data-i18n="skip.off">不跳过</option>
+          </select>
+        </div>
+        <div class="rate-block" id="skip-time" hidden>
+          <div class="rate-head">
+            <label for="skip-at" data-i18n="skip.atLabel">游玩开始后第几秒点击</label>
+            <output id="skip-at-value" class="rate-value" for="skip-at">0.0 s</output>
+          </div>
+          <input type="range" id="skip-at" class="dock-slider rate-slider" min="0" max="10" step="0.1" value="0">
+        </div>
+        <span id="skip-hint" class="profile-title"></span>
+      </div>
+      <details id="quick-more" hidden>
+        <summary data-i18n="panel.more">更多回放选项</summary>
+        <div class="panel-row">
+          <span id="score-mode-label" data-i18n="scoremode.title">计分模式</span>
+          <div class="score-mode-group" id="score-mode-group" role="group" aria-labelledby="score-mode-label">
+            <button type="button" class="score-mode-btn" data-mode="v1">V1</button>
+            <button type="button" class="score-mode-btn" data-mode="v2">V2</button>
+            <button type="button" class="score-mode-btn" data-mode="lazer">lazer</button>
+          </div>
+        </div>
+        <button type="button" class="link-btn" id="score-mode-reset" data-i18n="scoremode.reset" disabled>恢复原规则</button>
+      </details>
+      <button id="quick-settings" type="button" class="qs-btn" data-i18n="panel.settings">详细设置</button>
     </aside>
 
     <!-- Playback dock: full-width bottom bar — the three-segment
@@ -228,7 +277,7 @@
         <button id="dock-recent-btn" type="button" class="dock-btn" title="回放列表">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
         </button>
-        <!-- ⚙ opens the settings panel: the ONLY settings entry.
+        <!-- ⚙ opens the settings panel.
              id kept: features/drawer wires it; pipeline G-key binding reads
              #pipeline-btn inside the panel (core/loop.js). -->
         <button id="drawer-toggle" type="button" class="dock-btn" aria-haspopup="true" aria-expanded="false" title="设置">
@@ -251,13 +300,13 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2h4l.7 2.6 2 .9 2.4-1.3 2.1 3.6-2 1.9.2 2.3-.2 2.3 2 1.9-2.1 3.6-2.4-1.3-2 .9L14 22h-4l-.7-2.6-2-.9-2.4 1.3-2.1-3.6 2-1.9-.2-2.3.2-2.3-2-1.9 2.1-3.6 2.4 1.3 2-.9Z"/><circle cx="12" cy="12" r="3.5"/></svg>
           <span data-i18n="drawer.tab.general">常规</span>
         </button>
-        <button type="button" class="drawer-tab" data-tab="play" aria-controls="settings-play">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="m10 8 6 4-6 4Z"/></svg>
-          <span data-i18n="drawer.nav.play">播放</span>
+        <button type="button" class="drawer-tab" data-tab="library" aria-controls="settings-library">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18"/></svg>
+          <span data-i18n="drawer.tab.library">资源库</span>
         </button>
         <button type="button" class="drawer-tab" data-tab="display" aria-controls="settings-display">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4M7 21h10"/></svg>
-          <span data-i18n="drawer.nav.display">画面</span>
+          <span data-i18n="drawer.tab.display">画面</span>
         </button>
         <button type="button" class="drawer-tab" data-tab="skins" aria-controls="settings-skins">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 14 9-11a2 2 0 0 1 2 2l-11 10M10 15c1 6-5 6-8 5 3-1 1-6 6-6z"/></svg>
@@ -293,12 +342,33 @@
           </div>
         </div>
         <div class="drawer-body">
+          <div id="quick-results" hidden>
+            <h3 class="lz-section-title" data-i18n="panel.title">快捷调整</h3>
+            <div id="quick-links">
+              <button type="button" data-target="play-source" data-i18n="panel.switch">回放 / Auto</button>
+              <button type="button" data-target="quick-render-row" data-i18n="renderMode.label">画面模式</button>
+              <button type="button" data-target="skin-picker" data-i18n="panel.skins">快速换肤</button>
+              <button type="button" data-target="quick-scroll-row" data-i18n="meta.scroll">流速</button>
+              <button type="button" data-target="quick-dim-row" data-i18n="background.dim">背景暗化</button>
+              <button type="button" data-target="quick-offset-row" data-i18n="offset.local">单曲偏移</button>
+              <button type="button" data-target="quick-skip" data-i18n="skip.title">跳过前奏</button>
+              <button type="button" data-target="quick-more" data-i18n="scoremode.title">计分模式</button>
+            </div>
+          </div>
           <section class="drawer-panel" data-panel="general" id="settings-general" aria-labelledby="heading-general">
             <h3 class="lz-section-title" id="heading-general" data-i18n="drawer.tab.general">常规</h3>
             <div class="setting-row">
               <label for="lang-select" data-i18n="lang.label">语言</label>
               <select id="lang-select" class="qs-select"></select>
             </div>
+            <div class="setting-row">
+              <label for="guide-btn" data-i18n="settings.guide">新手引导</label>
+              <button id="guide-btn" type="button" class="qs-btn" data-i18n="guide.again">重新查看</button>
+            </div>
+          </section>
+
+          <section class="drawer-panel" data-panel="library" id="settings-library" aria-labelledby="heading-library">
+            <h3 class="lz-section-title" id="heading-library" data-i18n="drawer.tab.library">资源库</h3>
             <div class="setting-row">
               <label for="osu-dir-btn" data-i18n="osuDir.button">osu!stable 目录</label>
               <button id="osu-dir-btn" type="button" class="qs-btn" data-i18n="settings.chooseDir">选择文件夹</button>
@@ -315,55 +385,12 @@
               <label for="import-btn" data-i18n="settings.packages">谱面与皮肤</label>
               <button id="import-btn" title=".osz / .osk / .zip" type="button" class="qs-btn" data-i18n="import.button">导入包</button>
             </div>
-            <div class="setting-row">
-              <label for="guide-btn" data-i18n="settings.guide">新手引导</label>
-              <button id="guide-btn" type="button" class="qs-btn" data-i18n="guide.again">重新查看</button>
-            </div>
-          </section>
-
-          <section class="drawer-panel" data-panel="play" id="settings-play" aria-labelledby="heading-play">
-            <h3 class="lz-section-title" id="heading-play" data-i18n="drawer.tab.play">谱面与播放</h3>
-            <dl class="info-card">
-              <dt data-i18n="info.objects">物件</dt><dd id="drawer-info-objects"></dd>
-            </dl>
-            <div class="rate-block offset-block">
-              <div class="rate-head">
-                <label for="local-offset" data-i18n="offset.local">单曲偏移</label>
-                <output id="local-offset-value" class="rate-value" for="local-offset">0 ms</output>
-                <button id="local-offset-reset" type="button" class="qs-btn" data-i18n="offset.resetLocal" disabled>恢复自动值</button>
-              </div>
-              <input type="range" id="local-offset" class="dock-slider rate-slider" min="-1000" max="1000" step="1" value="0" disabled>
-            </div>
-            <label class="auto-switch-row" for="auto-switch">
-              <span data-i18n="auto.toggle">Auto 演奏</span>
-              <input type="checkbox" id="auto-switch" class="switch-input" aria-describedby="auto-hint" disabled>
-              <span class="switch-ui" aria-hidden="true"></span>
-            </label>
-            <span id="auto-hint" class="skin-note" data-i18n="auto.requiresReplay">打开回放后可在原回放与 Auto 之间切换。</span>
-            <div class="settings-block">
-              <div class="setting-row">
-                <label for="skip-mode" data-i18n="skip.title">跳过前奏</label>
-                <select id="skip-mode" class="qs-select">
-                  <option value="follow" data-i18n="skip.follow">跟随回放</option>
-                  <option value="at" data-i18n="skip.at">自定义时刻</option>
-                  <option value="off" data-i18n="skip.off">不跳过</option>
-                </select>
-              </div>
-              <div class="rate-block" id="skip-time" hidden>
-                <div class="rate-head">
-                  <label for="skip-at" data-i18n="skip.atLabel">游玩开始后第几秒点击</label>
-                  <output id="skip-at-value" class="rate-value" for="skip-at">0.0 s</output>
-                </div>
-                <input type="range" id="skip-at" class="dock-slider rate-slider" min="0" max="10" step="0.1" value="0">
-              </div>
-              <span id="skip-hint" class="profile-title"></span>
-            </div>
           </section>
 
           <section class="drawer-panel" data-panel="display" id="settings-display" aria-labelledby="heading-display">
-            <h3 class="lz-section-title" id="heading-display" data-i18n="drawer.tab.display">画面与渲染</h3>
+            <h3 class="lz-section-title" id="heading-display" data-i18n="drawer.tab.display">画面</h3>
             <div class="setting-row">
-              <label for="render-mode-select" data-i18n="renderMode.label">渲染模式</label>
+              <label for="render-mode-select" data-i18n="renderMode.label">画面模式</label>
               <select id="render-mode-select" class="qs-select"></select>
             </div>
             <div class="setting-row">
@@ -375,13 +402,15 @@
                 <option value="4:3">4:3</option>
               </select>
             </div>
-            <div class="setting-row">
-              <label for="preview-height" data-i18n="settings.previewHeight">预览分辨率</label>
-              <select id="preview-height" class="qs-select"></select>
-            </div>
-            <div class="setting-row">
-              <label id="pipeline-label" for="pipeline-btn" data-i18n="settings.pipeline">渲染管线</label>
-              <button id="pipeline-btn" type="button" class="qs-btn" aria-labelledby="pipeline-label pipeline-btn">CPU</button>
+            <div class="rate-block">
+              <div class="rate-head">
+                <label for="settings-bg-dim-slider" data-i18n="background.dim">背景暗化</label>
+                <span id="settings-bg-dim-value" class="rate-value" aria-hidden="true">100%</span>
+                <button id="settings-bg-dim-reset" type="button" class="compact-reset" disabled>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v6h6M4 10a8.5 8.5 0 1 1 1 7"/></svg>
+                </button>
+              </div>
+              <input type="range" id="settings-bg-dim-slider" class="dock-slider rate-slider" min="0" max="100" step="1" value="100">
             </div>
             <div class="lz-subtitle" data-i18n="settings.group.lane">轨道</div>
             <label class="auto-switch-row" id="stage-follow-row" for="stage-follow-switch">
@@ -395,39 +424,6 @@
                 <span id="stage-pan-value" class="rate-value">0</span>
               </div>
               <input type="range" id="stage-pan-slider" class="dock-slider rate-slider" step="1" value="0" title="轨道平移">
-            </div>
-            <div class="lz-subtitle" data-i18n="settings.group.display">游玩界面</div>
-            <label class="auto-switch-row" for="scoreboard-switch">
-              <span data-i18n="scoreboard.show">显示排行榜</span>
-              <input type="checkbox" id="scoreboard-switch" class="switch-input" checked>
-              <span class="switch-ui" aria-hidden="true"></span>
-            </label>
-            <div class="rate-block">
-              <div class="rate-head">
-                <label for="score-meter-size" data-i18n="meter.size">判定条大小</label>
-                <output id="score-meter-size-value" class="rate-value" for="score-meter-size">1×</output>
-              </div>
-              <input type="range" id="score-meter-size" class="dock-slider rate-slider" min="0.5" max="5" step="0.1" value="1">
-              <span id="lazer-meter-size-hint" class="profile-title" hidden></span>
-            </div>
-          </section>
-
-          <section class="drawer-panel" data-panel="skins" id="settings-skins" aria-labelledby="heading-skins">
-            <h3 class="lz-section-title" id="heading-skins" data-i18n="drawer.tab.skins">皮肤</h3>
-            <div class="setting-row" id="stable-skin-source-row">
-              <label for="stable-skin-source" data-i18n="settings.stableSkinSource">默认皮肤来源</label>
-              <select id="stable-skin-source" class="qs-select">
-                <option value="auto" data-i18n="settings.stableSkinAuto">自动（优先 osu!stable）</option>
-                <option value="builtin" data-i18n="settings.stableSkinBuiltin">渲染器内置（绿色）</option>
-              </select>
-            </div>
-            <div class="setting-row">
-              <label for="texture-mode" data-i18n="settings.textureMode">皮肤贴图</label>
-              <select id="texture-mode" class="qs-select">
-                <option id="texture-follow" value="auto"></option>
-                <option value="hd" data-i18n="settings.textureHd">高清贴图（HD）</option>
-                <option value="sd" data-i18n="settings.textureSd">普通贴图（SD）</option>
-              </select>
             </div>
             <div class="settings-block" id="lane-colours">
               <div class="setting-row">
@@ -463,6 +459,42 @@
                 </div>
               </div>
             </div>
+            <div class="lz-subtitle" data-i18n="settings.group.display">游玩界面</div>
+            <label class="auto-switch-row" for="scoreboard-switch">
+              <span data-i18n="scoreboard.show">显示排行榜</span>
+              <input type="checkbox" id="scoreboard-switch" class="switch-input" checked>
+              <span class="switch-ui" aria-hidden="true"></span>
+            </label>
+            <label class="setting-row" for="score-meter">
+              <span data-i18n="meter.title">判定条</span>
+              <select id="score-meter" class="qs-select">
+                <option value="error" data-i18n="meter.error">UR 条</option>
+                <option value="colour" data-i18n="meter.colour">判定色条</option>
+                <option value="off" data-i18n="meter.off">关闭</option>
+              </select>
+            </label>
+            <div class="rate-block">
+              <div class="rate-head">
+                <label for="score-meter-size" data-i18n="meter.size">判定条大小</label>
+                <output id="score-meter-size-value" class="rate-value" for="score-meter-size">1×</output>
+              </div>
+              <input type="range" id="score-meter-size" class="dock-slider rate-slider" min="0.5" max="5" step="0.1" value="1">
+              <span id="lazer-meter-size-hint" class="profile-title" hidden></span>
+            </div>
+            <label class="setting-row" for="progress-bar">
+              <span data-i18n="progress.title">进度条</span>
+              <select id="progress-bar" class="qs-select">
+                <option value="pie" data-i18n="progress.pie">饼状</option>
+                <option value="topright" data-i18n="progress.topright">右上横条</option>
+                <option value="bottomright" data-i18n="progress.bottomright">右下横条</option>
+                <option value="bottom" data-i18n="progress.bottom">底部横条</option>
+              </select>
+            </label>
+            <span id="lazer-hud-hint" class="profile-title" data-i18n="meter.lazerHud" hidden>判定条和进度条跟随 lazer 的 HUD 布局。</span>
+          </section>
+
+          <section class="drawer-panel" data-panel="skins" id="settings-skins" aria-labelledby="heading-skins">
+            <h3 class="lz-section-title" id="heading-skins" data-i18n="drawer.tab.skins">皮肤</h3>
             <div id="skin-mode-note" class="skin-note" hidden></div>
             <div class="lz-subtitle" data-i18n="skins.enabled">已启用（上层优先）</div>
             <ul id="skin-stack" class="skin-list skin-stack"></ul>
@@ -470,6 +502,22 @@
             <div class="settings-block">
               <input id="skin-search" class="skin-search" type="text" autocomplete="off" spellcheck="false">
               <ul id="skin-list" class="skin-list skin-list--drawer" role="listbox"></ul>
+            </div>
+            <div class="lz-subtitle" data-i18n="settings.group.assets">默认皮肤与贴图</div>
+            <div class="setting-row" id="stable-skin-source-row">
+              <label for="stable-skin-source" data-i18n="settings.stableSkinSource">默认皮肤来源</label>
+              <select id="stable-skin-source" class="qs-select">
+                <option value="auto" data-i18n="settings.stableSkinAuto">自动（优先 osu!stable）</option>
+                <option value="builtin" data-i18n="settings.stableSkinBuiltin">渲染器内置（绿色）</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <label for="texture-mode" data-i18n="settings.textureMode">皮肤贴图</label>
+              <select id="texture-mode" class="qs-select">
+                <option id="texture-follow" value="auto"></option>
+                <option value="hd" data-i18n="settings.textureHd">高清贴图（HD）</option>
+                <option value="sd" data-i18n="settings.textureSd">普通贴图（SD）</option>
+              </select>
             </div>
             <div class="lz-subtitle" data-i18n="settings.fonts">字体</div>
             <div class="settings-block">
@@ -484,6 +532,7 @@
 
           <section class="drawer-panel" data-panel="audio" id="settings-audio" aria-labelledby="heading-audio">
             <h3 class="lz-section-title" id="heading-audio" data-i18n="drawer.tab.audio">音频</h3>
+            <div class="lz-subtitle" data-i18n="settings.group.offsets">音频偏移</div>
             <div class="rate-block offset-block">
               <div class="rate-head">
                 <label for="global-offset" data-i18n="offset.global">全局偏移</label>
@@ -492,8 +541,17 @@
               </div>
               <input type="range" id="global-offset" class="dock-slider rate-slider" min="-300" max="300" step="1" value="0">
             </div>
+            <div class="rate-block offset-block">
+              <div class="rate-head">
+                <label for="local-offset" data-i18n="offset.local">单曲偏移</label>
+                <output id="local-offset-value" class="rate-value" for="local-offset">0 ms</output>
+                <button id="local-offset-reset" type="button" class="qs-btn" data-i18n="offset.resetLocal" disabled>恢复自动值</button>
+              </div>
+              <input type="range" id="local-offset" class="dock-slider rate-slider" min="-1000" max="1000" step="1" value="0" disabled>
+            </div>
+            <div class="lz-subtitle" data-i18n="settings.group.sounds">界面音效</div>
             <label class="auto-switch-row" for="ui-sounds-switch">
-              <span data-i18n="uiSounds.toggle">界面音效</span>
+              <span data-i18n="uiSounds.toggle">启用界面音效</span>
               <input type="checkbox" id="ui-sounds-switch" class="switch-input" checked>
               <span class="switch-ui" aria-hidden="true"></span>
             </label>
@@ -509,6 +567,13 @@
 
           <section class="drawer-panel" data-panel="profile" id="settings-profile" aria-labelledby="heading-profile">
             <h3 class="lz-section-title" id="heading-profile" data-i18n="drawer.tab.profile">玩家资料</h3>
+            <div class="setting-row avatar-row">
+              <span data-i18n="settings.avatar">头像</span>
+              <div class="avatar-actions">
+                <button id="profile-avatar-btn" class="qs-btn" data-i18n="profile.avatar">选择头像</button>
+                <button id="profile-avatar-clear" class="qs-btn" data-i18n="profile.avatarClear">清除头像</button>
+              </div>
+            </div>
             <div class="setting-row">
               <label for="profile-name" data-i18n="settings.name">玩家名</label>
               <input id="profile-name" class="skin-search" type="text" autocomplete="off" spellcheck="false">
@@ -529,22 +594,26 @@
               <label for="profile-level" data-i18n="settings.level">等级</label>
               <input id="profile-level" class="skin-search" type="number" min="0" step="0.01">
             </div>
-            <div class="setting-row avatar-row">
-              <span data-i18n="settings.avatar">头像</span>
-              <div class="avatar-actions">
-                <button id="profile-avatar-btn" class="qs-btn" data-i18n="profile.avatar">选择头像</button>
-                <button id="profile-avatar-clear" class="qs-btn" data-i18n="profile.avatarClear">清除头像</button>
-              </div>
-            </div>
           </section>
 
           <section class="drawer-panel" data-panel="advanced" id="settings-advanced" aria-labelledby="heading-advanced">
-            <h3 class="lz-section-title" id="heading-advanced" data-i18n="drawer.tab.advanced">高级与诊断</h3>
+            <h3 class="lz-section-title" id="heading-advanced" data-i18n="drawer.tab.advanced">性能与诊断</h3>
+            <div class="setting-row" id="preview-row">
+              <label for="preview-height" data-i18n="settings.previewHeight">预览分辨率</label>
+              <select id="preview-height" aria-describedby="preview-hint" class="qs-select"></select>
+            </div>
+            <span id="preview-hint" class="profile-title" data-i18n="settings.previewHint" data-reveal="preview-row">仅影响预览，导出分辨率可单独选择。</span>
+            <div class="setting-row">
+              <label id="pipeline-label" for="pipeline-btn" data-i18n="settings.pipeline">渲染管线</label>
+              <button id="pipeline-btn" type="button" class="qs-btn" aria-labelledby="pipeline-label pipeline-btn">CPU</button>
+            </div>
+            <div class="lz-subtitle" data-i18n="drawer.nav.advanced">诊断</div>
             <details id="performance">
               <summary data-i18n="settings.performance">性能统计</summary>
               <pre id="debug-stats" class="debug-stats"></pre>
             </details>
             <button id="diagnostics-copy" class="qs-btn" data-i18n="diagnostics.copy">复制诊断信息</button>
+            <button id="open-log-folder" type="button" class="qs-btn" data-i18n="diagnostics.folder">打开日志文件夹</button>
           </section>
 
           <section class="drawer-panel" data-panel="about" id="settings-about" aria-labelledby="heading-about">

@@ -10,8 +10,7 @@
 // edit on this page touches only a DRAFT (`draft` / `lazerDraft`, null =
 // no edit) and re-renders. The apply bar shows while the shown mode has a
 // draft; Apply (or closing the settings panel, via `applyDraft()`) commits
-// it, Revert drops it. The replay panel's quick button shows the top of the
-// APPLIED stack and opens this page.
+// it, Revert drops it. The quick picker replaces the applied top skin.
 //
 // Applying a stable draft takes the light skin change
 // (session rebuild, playhead kept, chips/duration untouched, playback not
@@ -30,6 +29,7 @@
 // the stable stack.
 
 import { el, $ } from '../../core/dom.js';
+import { createQuickPicker, replaceTop } from './quick.js';
 import { unwrap, invoke, errorMessage, saveConfig } from '../../core/ipc.js';
 import store from '../../core/store.js';
 import { requestedTextureMode } from '../../core/aspect.js';
@@ -61,8 +61,7 @@ let ctx = null;
 let search = null;       // #skin-search
 let listEl = null;       // #skin-list (available skins)
 let stackEl = null;      // #skin-stack (enabled skins + default row)
-let quickEl = null;      // #skin-quick (replay panel button, opens this page)
-let quickNameEl = null;  // #skin-quick-name
+let updatePicker = null;
 let applyBarEl = null;   // #skin-apply-bar
 
 let skinEntries = [];    // last skins_list payload
@@ -204,15 +203,18 @@ function renderStack() {
   applyBarEl.hidden = (isLazer() ? lazerDraft : draft) === null;
 }
 
+function entries() {
+  return isLazer()
+    ? lazerEntries
+    : skinEntries.map((skin) => ({ id: skin.name, name: skin.name }));
+}
+
 // Available skins: every folder not already in the stack, filtered by the
 // case-insensitive search text.
 function renderRows() {
   const q = search.value.trim().toLowerCase();
   const shown = shownStack();
-  const entries = isLazer()
-    ? lazerEntries
-    : skinEntries.map((skin) => ({ id: skin.name, name: skin.name }));
-  const available = entries
+  const available = entries()
     .filter((e) => !shown.includes(e.id) && e.name.toLowerCase().includes(q));
   rows = available.map((e) => e.id);
   activeIndex = rows.length ? 0 : -1;
@@ -235,17 +237,19 @@ function renderRows() {
   listEl.replaceChildren(...nodes);
 }
 
-// Replay panel quick button: names the top of the APPLIED stack
-// (the effective default when it is empty) and opens the skins page.
 function renderQuick() {
-  const top = appliedShown()[0];
-  quickNameEl.textContent = top === undefined ? t(lastFallback) : nameOf(top);
-  quickEl.title = t('skins.open');
+  const applied = appliedShown();
+  const fallback = t(lastFallback);
+  updatePicker(mode, applied, applied.length ? nameOf(applied[0]) : fallback, fallback);
 }
 
-function onQuickClick() {
-  ctx.drawer?.openTab('skins');
-  quickEl.blur(); // keep Space = play/pause
+function chooseQuick(id) {
+  if (isLazer() && id.startsWith('stable:')) {
+    void importStableFolder(id.slice('stable:'.length), true);
+    return;
+  }
+  setDraftFor(isLazer(), replaceTop(appliedShown(), id));
+  applyShownDraft();
 }
 
 function renderAll() {
@@ -374,21 +378,28 @@ function publishLazerStack() {
   void applyLazerScene();
 }
 
-// lazer's "import from stable" for one folder; the copy goes on top of the
-// lazer draft (applied like any other edit).
-async function importStableFolder(folder) {
+// The drawer adds a layer. A quick pick replaces the applied top instead.
+async function importStableFolder(folder, quick = false) {
   if (importing) return;
   importing = true;
+  const previous = lazerShown();
   ctx.store.setStatus(t('skins.importingFolder').replace('{name}', folder));
   try {
     const done = unwrap(await invoke('lazer_skin_import_folder', { osuPath: ctx.store.get().osuPath || '', folder }));
     await refreshLazerSkins();
-    const base = lazerDraft ?? lazerShown();
-    setDraftFor(true, [done.id, ...base.filter((x) => x !== done.id)]);
+    if (quick) {
+      // A newer selection wins while the copy is in flight.
+      if (sameList(previous, lazerShown())) {
+        setLazerStack(replaceTop(previous, done.id));
+        if (lazerDraft) setDraftFor(true, lazerDraft);
+      }
+    } else {
+      const base = lazerDraft ?? lazerShown();
+      setDraftFor(true, [done.id, ...base.filter((x) => x !== done.id)]);
+      // Auto-apply already ran if the drawer closed while importing.
+      if (!ctx.store.get().drawerOpen) commitLazerDraft();
+    }
     renderAll();
-    // The settings panel closed while importing: its auto-apply already ran,
-    // so apply the copy now instead of leaving it in a hidden draft.
-    if (!ctx.store.get().drawerOpen) commitLazerDraft();
     ctx.store.setStatus(t('status.ready'));
   } catch (e) {
     ctx.store.setStatus(errorMessage(e));
@@ -585,10 +596,10 @@ export default {
     listEl = $('skin-list');
     stackEl = $('skin-stack');
     noteEl = $('skin-mode-note');
-    quickEl = $('skin-quick');
-    quickNameEl = $('skin-quick-name');
     applyBarEl = $('skin-apply-bar');
-    quickEl.addEventListener('click', onQuickClick);
+    updatePicker = createQuickPicker({
+      entries, choose: chooseQuick, manage: () => ctx.drawer.openTab('skins'),
+    });
     $('skin-apply').addEventListener('click', (e) => {
       applyShownDraft();
       e.currentTarget.blur(); // keep Space = play/pause

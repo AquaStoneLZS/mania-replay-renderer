@@ -1,0 +1,52 @@
+#skin-picker {
+  flex-shrink: 0;
+}
+
+#skin-quick {
+  flex: 1;
+  max-width: 74%;
+}
+
+#skin-quick[aria-expanded="true"] {
+  border-color: var(--osu-accent);
+}
+
+#skin-quick[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+#skin-quick-menu:not([hidden]) {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--radius-control);
+  background: var(--osu-bg);
+}
+
+#skin-quick-list {
+  max-height: clamp(100px, 22vh, 186px);
+  overscroll-behavior: contain;
+}
+
+#skin-quick-list .skin-item {
+  padding-inline: 6px;
+}
+
+#skin-quick-list .skin-item-meta {
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skin-quick-heading {
+  padding: 4px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--osu-accent);
+}
+
+#skin-quick-manage {
+  justify-self: end;
+  padding: 4px;
+}

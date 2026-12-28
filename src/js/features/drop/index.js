@@ -179,6 +179,7 @@ async function openReplay(osrPath, keepSettings = false, recent = null) {
         : openedAt,
       replayChartPath: data.chart_path || null,
       scoreMode,
+      originalScoreMode: scoreMode,
       sessionKind: 'replay',
       chartPath: null,
       recentReplay: recent
@@ -239,6 +240,7 @@ async function openAutoSession(chartPath, keepPosition, rate = store.get().autoR
       lazerClockStart: keepSettings ? current.lazerClockStart ?? openedAt : openedAt,
       chartPath,
       sessionKind: 'auto',
+      originalScoreMode: keepSettings ? current.originalScoreMode : current.scoreMode,
       recentReplay: keepSettings ? current.recentReplay : null,
     });
     ctx.transport.render(ctx.store.get().nowMs); // 游玩首帧（游玩段起点）

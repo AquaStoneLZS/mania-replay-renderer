@@ -1,6 +1,6 @@
 # lazer 渲染模式
 
-> 给开发者和 AI 编码助手看：lazer 渲染模式（可在「设置 → 画面与渲染 → 渲染模式」切换）的设计约定——资源从哪来、皮肤怎么解析、场景与时间轴、音频规则。行为出处只有两种：**lazer 源码**（注明文件路径，基准 tag `2026.1117.0-lazer`）和 **lazer 实机录像对照**（基准版本下录制）。界面侧见 [frontend.md](frontend.md)，stable 模式的画面见 [rendering.md](rendering.md)。
+> 给开发者和 AI 编码助手看：lazer 渲染模式（可在「设置 → 画面 → 画面模式」切换）的设计约定——资源从哪来、皮肤怎么解析、场景与时间轴、音频规则。行为出处只有两种：**lazer 源码**（注明文件路径，基准 tag `2026.1117.0-lazer`）和 **lazer 实机录像对照**（基准版本下录制）。界面侧见 [frontend.md](frontend.md)，stable 模式的画面见 [rendering.md](rendering.md)。
 
 ## 1. 总则
 
@@ -22,7 +22,7 @@
 | `game.ini` 与 realm 里的规则集设置 | 卷速、下落方向、HUD 模式、DimLevel / BlurLevel、打击音量、皮肤 / 颜色 / 音效的查找开关等 |
 | `framework.ini`（宿主存储） | 本地化、窗口模式、显示器和分辨率 |
 
-桌面端可在启动页或「设置 → 常规」指定含 `client.realm` 的数据目录。自动检测读取 `storage.ini` 的 `FullPath`，空值使用默认目录（lazer 源码 `osu.Game/Configuration/StorageConfigManager.cs`）。命令行工具始终自动检测。手选目录只改变数据读取位置，资源 DLL 仍从本机安装目录读取。
+桌面端可在启动页或「设置 → 资源库」指定含 `client.realm` 的数据目录。自动检测读取 `storage.ini` 的 `FullPath`，空值使用默认目录（lazer 源码 `osu.Game/Configuration/StorageConfigManager.cs`）。命令行工具始终自动检测。手选目录只改变数据读取位置，资源 DLL 仍从本机安装目录读取。
 
 没装 lazer 时 lazer 模式不可用：启动回退 stable 并提示；已存的配置保留，装好后恢复。
 
@@ -63,7 +63,7 @@
 - **卷速**：可见时长 = 11485 ÷ 卷速 × 倍率 × (768 − 判定线位置) ÷ (768 − 124.8)，钳在 1–11485（lazer `DrawableManiaRuleset.updateTimeRange`，移植在 `lazer_play/timing.rs`）。卷速设置范围 1–40、精度 0.1，前端的流速滑块同精度。
 - **SV 滚动**用 lazer 的 Sequential 算法，以最常见的拍长为基准。
 - **随机数**：lazer 用无种子随机的地方（打击光角度、判定环飞散方向等），改为按判定的（时间, 列）播种、按时间闭式计算。分布相同，而且任意跳帧结果一致（`lazer_play/judgement.rs`）。
-- **背景暗化**默认跟随本机 lazer 的 `DimLevel`。回放面板手动调整后，[游玩场景](../../src-tauri/src/lazer_play/scene.rs)按 `DimLevel = 1 − 亮度` 更新画面和加载页滑杆，点「恢复跟随 lazer」可撤销覆盖。模糊（`BlurLevel`）和休息段提亮（`LightenDuringBreaks`）仍跟随本机设置。不做 storyboard 与背景视频（D7）。
+- **背景暗化**默认跟随本机 lazer 的 `DimLevel`。在「快捷调整」中手动调整后，[游玩场景](../../src-tauri/src/lazer_play/scene.rs)按 `DimLevel = 1 − 亮度` 更新画面和加载页滑杆，点暗化数值旁的恢复按钮可撤销覆盖。模糊（`BlurLevel`）和休息段提亮（`LightenDuringBreaks`）仍跟随本机设置。不做 storyboard 与背景视频（D7）。
 - **失败层**（低血量时轨道变淡）和 **HUD 显示模式**（Never / HideDuringGameplay / Always）照 lazer。
 
 ### 5.1 lazer 回放的准确率
@@ -85,7 +85,7 @@
 - **倍率**：从 lazer 回放成绩 JSON 读取 `speed_change`。DT / HT 的 `adjust_pitch` 开启时用重采样变速并改变音高，关闭时用保调拉伸。NC / DC 分别固定 `1.5×` 和 `0.75×` 的音高，自定义速度再用保调拉伸补足。例如 `0.7× DC` 的保调倍率为 `0.7 / 0.75`。依据 lazer 源码 `osu.Game/Rulesets/Mods/{RateAdjustModHelper,ModNightcore,ModDaycore}.cs`。
 - **混音增益**按 lazer 混音器：音乐恒为 1，打击音增益 = 音效音量 × 打击音音量 ÷ 音乐音量（`lazer_play/settings.rs`）；界面与其它效果音同理。
 - 打击音不随倍率变调（只有 storyboard 音效吃频率调整）；NC 节拍音（kick / clap / hat / finish）照 lazer。
-- **偏移**默认跟随 lazer 的 AudioOffset 与平台偏移，再加谱面单独偏移。手动调整时，全局偏移取自「设置 → 音频」，单曲偏移取自「设置 → 谱面与播放」。
+- **偏移**默认跟随 lazer 的 AudioOffset 与平台偏移，再加谱面单独偏移。手动调整时，全局偏移取自「设置 → 音频」，单曲偏移取自「设置 → 音频」或「快捷调整」。
 - **界面音效**读本机 lazer（[frontend.md](frontend.md) §16）。结算页音效由会话生成时刻表（`lazer_play/select/sounds.rs`），预览与导出共用同一份。
 
 变速与重采样的实现在 [audio.md](audio.md)。

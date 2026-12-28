@@ -3,8 +3,8 @@
 import { frameWidth, PREVIEW_HEIGHTS, requestedTextureMode } from '../../core/aspect.js';
 import { $ } from '../../core/dom.js';
 import { errorMessage, saveConfig } from '../../core/ipc.js';
-import { applyBgBrightness, applyProgressBar, applyScoreboard, applyScoreMeter, applySkip, applyStageLayout, STAGE_PAN_LIMIT } from '../../core/loop.js';
-import { effectiveBgBrightness, normalizeBgBrightness } from '../../core/store.js';
+import { applyProgressBar, applyScoreboard, applyScoreMeter, applySkip, applyStageLayout, STAGE_PAN_LIMIT } from '../../core/loop.js';
+import background from '../settings/background.js';
 import { perfLines } from '../../core/preview-perf.js';
 import { play as playSound } from '../../core/sfx.js';
 
@@ -21,7 +21,8 @@ let body = null;
 let searchInput = null;
 
 // Playback
-let autoSwitch = null;
+let autoButton, replayButton;
+let lastSource;
 let scoreboardSwitch;
 let aspectSelect;
 let lastAspectChoice;
@@ -51,16 +52,6 @@ let skipAtValue;
 let skipHint;
 let lastSkipKey = null;
 let stageSaveTimer = null;
-
-let bgDimSlider = null;
-let bgDimValue = null;
-let bgDimReset;
-let bgDimTimer = null;
-let lastBgBrightness = null;
-
-// Beatmap
-let objectsNode = null;
-let objectsSeen = null;
 
 // Diagnostics
 let debugStats = null;
@@ -133,6 +124,7 @@ function applySearch() {
   $('settings-close').textContent = window.I18N.t(searchInput.value ? 'settings.escClear' : 'settings.escHint');
   if (!q) {
     if (beforeSearch !== null) {
+      $('quick-results').hidden = true;
       for (const panel of panels) panel.hidden = false;
       for (const row of drawer.querySelectorAll('.is-filtered-out')) row.classList.remove('is-filtered-out');
       $('settings-empty').hidden = true;
@@ -166,7 +158,17 @@ function applySearch() {
     }
     panel.hidden = !any;
   }
-  $('settings-empty').hidden = panels.some(p => !p.hidden);
+  const allQuick = window.I18N.t('panel.title').toLowerCase().includes(q);
+  let quickHit = false;
+  for (const link of $('quick-links').children) {
+    const target = $(link.dataset.target);
+    // Do not include the skin catalogue in settings search.
+    const match = matches(link) || matches(target.id === 'skin-picker' ? $('skin-quick-label') : target);
+    link.hidden = target.hidden || !(allQuick || match);
+    if (!link.hidden) quickHit = true;
+  }
+  $('quick-results').hidden = !quickHit;
+  $('settings-empty').hidden = quickHit || panels.some(p => !p.hidden);
   body.scrollTop = 0;
   syncLocation();
 }
@@ -180,17 +182,6 @@ function escape() {
   if (!searchInput.value) return close();
   clearSearch();
   searchInput.focus({ preventScroll: true });
-}
-
-// --- Beatmap -------------------------------------------------------------------
-
-function renderInfoCard(s) {
-  const objects = s.taps != null
-    ? `${window.I18N.t('info.note')} × ${s.taps} · ${window.I18N.t('info.ln')} × ${s.holds ?? 0}`
-    : '—';
-  if (objects === objectsSeen) return;
-  objectsSeen = objects;
-  objectsNode.textContent = objects;
 }
 
 // --- Diagnostics --------------------------------------------------------------------
@@ -217,18 +208,21 @@ function renderDebug() {
   }
 }
 
-// --- Auto 开关 -----------------------------------------------------------------
-
-function onAutoChange() {
-  const s = ctx.store.get();
-  if (autoSwitch.checked && s.sessionKind === 'replay' && s.replayChartPath) {
-    // Enter Auto at the replay's own rate.
-    void ctx.sessions.openAutoSession(s.replayChartPath, false, s.rate || 1.0, true);
-  } else if (!autoSwitch.checked && s.sessionKind === 'auto' && s.osrPath) {
-    // Back to the replay the Auto session came from.
-    void ctx.sessions.openReplay(s.osrPath, true);
+function renderSource(s) {
+  const isAuto = s.sessionKind === 'auto';
+  const hasReplay = !!s.osrPath;
+  const key = `${s.sessionKind}|${hasReplay}|${!!s.replayChartPath}`;
+  if (key === lastSource) return;
+  lastSource = key;
+  $('play-source').hidden = !s.sessionKind;
+  replayButton.hidden = isAuto && !hasReplay;
+  replayButton.disabled = !hasReplay;
+  autoButton.disabled = !isAuto && !s.replayChartPath;
+  for (const [button, active] of [[autoButton, isAuto], [replayButton, !isAuto]]) {
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-pressed', String(active));
   }
-  autoSwitch.blur();
+  $('quick-more').hidden = !s.sessionKind;
 }
 
 // --- 轨道位置 --------------------------------------------------------
@@ -286,45 +280,6 @@ function onStagePanPointerUp() {
   scheduleStageSave(0); // 松手立即落盘（取消在途的拖动静默定时器）
 }
 
-function renderBgDimValue() {
-  const value = `${bgDimSlider.value}%`;
-  bgDimValue.textContent = value;
-  bgDimSlider.setAttribute('aria-valuetext', value);
-}
-
-function applyBgDim(brightness = normalizeBgBrightness(1 - Number(bgDimSlider.value) / 100)) {
-  clearTimeout(bgDimTimer);
-  bgDimTimer = null;
-  const key = ctx.store.get().renderMode === 'lazer' ? 'lazerBgBrightness' : 'bgBrightness';
-  if (ctx.store.get()[key] !== brightness) {
-    ctx.store.set({ [key]: brightness });
-    applyBgBrightness();
-  }
-}
-
-function onBgDimInput() {
-  if (ctx.store.get().renderMode === 'lazer') {
-    applyBgDim();
-    return;
-  }
-  renderBgDimValue();
-  // Static-stage rebuilds and GPU uploads are costlier than updating the label.
-  if (bgDimTimer === null) bgDimTimer = setTimeout(applyBgDim, 100);
-}
-
-function onBgDimChange() {
-  applyBgDim();
-  saveBgDim();
-}
-
-function saveBgDim() {
-  const s = ctx.store.get();
-  const patch = s.renderMode === 'lazer' ? { lazer_bg_brightness: s.lazerBgBrightness } : { bg_brightness: s.bgBrightness };
-  void saveConfig(patch).catch((error) => {
-    ctx.store.setStatus(errorMessage(error));
-  });
-}
-
 let lastLocale = null;
 let wasOpen = false;
 
@@ -347,7 +302,7 @@ function refreshTooltips() {
   stagePanSlider.title = window.I18N.t('stage.pan');
 }
 
-// 前奏跳过控件：不可跳的谱面整组禁用；滑条上限 = 游玩开始到跳过目标的成片秒数。
+// Hide unavailable skips. The slider uses elapsed video seconds, accounting for rate.
 function renderSkip(s) {
   const plan = s.skipPlan;
   const key = `${s.locale}|${s.skipMode}|${s.skipAtSec}|${JSON.stringify(plan)}|${s.playStartMs}|${s.rate}`;
@@ -355,15 +310,15 @@ function renderSkip(s) {
   lastSkipKey = key;
   const t = window.I18N.t;
   skipMode.value = s.skipMode;
+  $('quick-skip').hidden = !plan;
   skipMode.disabled = !plan;
   const maxSec = plan ? Math.max(0, (plan.targetMs - s.playStartMs) / s.rate / 1000 - 0.1) : 0;
   skipAt.max = String(Math.floor(maxSec * 10) / 10);
   skipAt.value = String(s.skipAtSec);
   skipAt.disabled = !plan || s.skipMode !== 'at';
   $('skip-time').hidden = skipAt.disabled;
-  skipAtValue.value = `${s.skipAtSec.toFixed(1)} s`;
-  skipHint.textContent = !plan ? t('skip.none')
-    : (s.skipMode === 'follow' && plan.clickMs == null ? t('skip.notSkipped') : '');
+  skipAtValue.value = `${Number(skipAt.value).toFixed(1)} s`;
+  skipHint.textContent = plan && s.skipMode === 'follow' && plan.clickMs == null ? t('skip.notSkipped') : '';
 }
 
 export default {
@@ -386,7 +341,11 @@ export default {
     const layout = new ResizeObserver(syncLocation);
     layout.observe(body);
     for (const panel of panels) layout.observe(panel);
-    autoSwitch = $('auto-switch');
+    autoButton = $('source-auto');
+    replayButton = $('source-replay');
+    lastSource = null;
+    lastSkipKey = null;
+    lastScoreMode = null;
     scoreboardSwitch = $('scoreboard-switch');
     aspectSelect = $('aspect-ratio');
     aspectSelect.addEventListener('change', () => {
@@ -422,9 +381,7 @@ export default {
     stagePanBlock = $('stage-pan-block');
     stagePanSlider = $('stage-pan-slider');
     stagePanValue = $('stage-pan-value');
-    bgDimSlider = $('bg-dim-slider');
-    bgDimValue = $('bg-dim-value');
-    bgDimReset = $('bg-dim-reset');
+    background.init(ctx);
     scoreModeGroup = $('score-mode-group');
     scoreMeter = $('score-meter');
     scoreMeterSize = $('score-meter-size');
@@ -438,7 +395,22 @@ export default {
     // 与 Rust render::STAGE_PAN_LIMIT 同步。
     stagePanSlider.min = String(-STAGE_PAN_LIMIT);
     stagePanSlider.max = String(STAGE_PAN_LIMIT);
-    objectsNode = $('drawer-info-objects');
+    $('quick-settings').addEventListener('click', () => {
+      applyOpen(true);
+      searchInput.focus({ preventScroll: true });
+    });
+    $('quick-links').addEventListener('click', (e) => {
+      const id = e.target.dataset.target;
+      if (!id) return;
+      const row = $(id);
+      close();
+      ctx.chrome.revealPanel();
+      if (id === 'quick-more') row.open = true;
+      row.scrollIntoView({ block: 'center' });
+      row.querySelector('button:not([hidden], :disabled, .compact-reset), input:not(:disabled), select, summary')?.focus({ preventScroll: true });
+      row.classList.add('is-located');
+      setTimeout(() => row.classList.remove('is-located'), 2200);
+    });
     searchInput.addEventListener('input', applySearch);
 
     $('settings-close').addEventListener('click', escape);
@@ -467,11 +439,8 @@ export default {
     document.addEventListener('mousedown', (e) => {
       // The dispatch path, not e.target.contains: a skin row re-renders on
       // its own mousedown, so the target is already detached here.
-      // #skin-quick opens the skins tab itself; closing first would apply
-      // a pending skin draft and flicker the panel.
       const path = e.composedPath();
-      if (store_open() && !path.includes(drawer) && !path.includes(toggleBtn)
-        && !path.some((n) => n.id === 'skin-quick')) {
+      if (store_open() && !path.includes(drawer) && !path.includes(toggleBtn) && !path.includes($('quick-settings'))) {
         close();
       }
     });
@@ -491,7 +460,25 @@ export default {
       }
     });
 
-    autoSwitch.addEventListener('change', onAutoChange);
+    autoButton.addEventListener('click', () => {
+      const s = ctx.store.get();
+      if (s.sessionKind === 'replay' && s.replayChartPath) {
+        void ctx.sessions.openAutoSession(s.replayChartPath, false, s.rate || 1, true);
+      }
+      autoButton.blur();
+    });
+    replayButton.addEventListener('click', () => {
+      const s = ctx.store.get();
+      if (s.sessionKind === 'auto' && s.osrPath) void ctx.sessions.openReplay(s.osrPath, true);
+      replayButton.blur();
+    });
+    $('score-mode-reset').addEventListener('click', () => {
+      onScoreModeChange(ctx.store.get().originalScoreMode);
+      $('score-mode-reset').blur();
+    });
+    $('quick-more').querySelector('summary').addEventListener('keydown', e => {
+      if (e.key === ' ' || e.key === 'Enter') e.stopPropagation();
+    });
     scoreboardSwitch.addEventListener('change', () => {
       ctx.store.set({ scoreboard: scoreboardSwitch.checked });
       applyScoreboard();
@@ -499,13 +486,6 @@ export default {
     stageFollowSwitch.addEventListener('change', onStageFollowChange);
     stagePanSlider.addEventListener('input', onStagePanInput);
     stagePanSlider.addEventListener('pointerup', onStagePanPointerUp);
-    bgDimSlider.addEventListener('input', onBgDimInput);
-    bgDimSlider.addEventListener('change', onBgDimChange);
-    bgDimReset.addEventListener('click', () => {
-      applyBgDim(null);
-      saveBgDim();
-      bgDimReset.blur();
-    });
     scoreModeGroup.addEventListener('click', (e) => {
       const b = e.target.closest('[data-mode]');
       if (!b) return;
@@ -573,14 +553,10 @@ export default {
       playSound(open ? 'UI/overlay-pop-in' : 'UI/overlay-pop-out');
     } else if (open && s.locale !== lastLocale) renderDebug();
 
-    renderInfoCard(s);
-
-    const isAuto = s.sessionKind === 'auto';
-    // Auto switch: checked on Auto sessions; two-way only when both sides
-    // exist (pure-chart Auto has no replay to return to).
-    autoSwitch.checked = isAuto;
-    autoSwitch.disabled = !(isAuto ? s.osrPath : s.sessionKind === 'replay' && s.replayChartPath);
-    $('auto-hint').hidden = !autoSwitch.disabled;
+    const previousSource = lastSource;
+    const skipHidden = $('quick-skip').hidden;
+    renderSource(s);
+    background.onState(s);
     if (scoreboardSwitch.checked !== s.scoreboard) scoreboardSwitch.checked = s.scoreboard;
 
     if (lastAspectChoice !== s.aspectChoice || lastDetectedAspect !== s.detectedAspect || s.locale !== lastLocale) {
@@ -621,27 +597,18 @@ export default {
     }
     const lazerHud = s.renderMode === 'lazer';
     if (lastLazerHud !== lazerHud) {
-      // A pending stable redraw must never read the new mode's slider.
-      clearTimeout(bgDimTimer);
-      bgDimTimer = null;
-      bgDimReset.hidden = !lazerHud;
       $('stable-skin-source-row').hidden = lazerHud;
-    }
-    const following = s.lazerBgBrightness === null;
-    if (bgDimReset.disabled !== following) bgDimReset.disabled = following;
-    const brightness = effectiveBgBrightness(s);
-    if (lastLazerHud !== lazerHud || brightness !== lastBgBrightness) {
-      lastBgBrightness = brightness;
-      bgDimSlider.value = String(Math.round((1 - brightness) * 100));
-      renderBgDimValue();
     }
     // 计分模式：选中态（值不变不写 DOM——store 每 tick 广播）。
     const mode = s.scoreMode === 'v2' || s.scoreMode === 'lazer' ? s.scoreMode : 'v1';
+    const resetScore = $('score-mode-reset');
+    const original = mode === s.originalScoreMode;
+    if (resetScore.disabled !== original) resetScore.disabled = original;
     if (mode !== lastScoreMode) {
       lastScoreMode = mode;
       for (const b of scoreModeGroup.querySelectorAll('[data-mode]')) {
         b.classList.toggle('is-active', b.dataset.mode === mode);
-        b.setAttribute('aria-checked', String(b.dataset.mode === mode));
+        b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
       }
     }
     renderSkip(s);
@@ -654,8 +621,9 @@ export default {
       sizeHint.textContent = sizeHint.hidden ? '' : window.I18N.t(lazerHud ? 'meter.lazerSize' : 'meter.enableSize');
       if (sizeHint.hidden) scoreMeterSize.removeAttribute('aria-describedby');
       else scoreMeterSize.setAttribute('aria-describedby', sizeHint.id);
-      if (searchInput.value.trim()) applySearch();
     }
+    const refreshSearch = s.locale !== lastLocale || lastLazerHud !== lazerHud || lastMeterMode !== s.scoreMeter
+      || previousSource !== lastSource || skipHidden !== $('quick-skip').hidden;
     if (lastLazerHud !== lazerHud) {
       lastLazerHud = lazerHud;
       scoreMeter.disabled = lazerHud;
@@ -685,8 +653,7 @@ export default {
     if (s.locale !== lastLocale) {
       lastLocale = s.locale;
       refreshTooltips();
-      objectsSeen = null;
-      renderInfoCard(s);
     }
+    if (refreshSearch && searchInput.value.trim()) applySearch();
   },
 };

@@ -9,8 +9,7 @@
 export const DEFAULT_BG_BRIGHTNESS = 0;
 export const DEFAULT_UI_VOLUME = 0.25;
 
-// 渲染模式（高级页下拉框，config.json `render_mode`）。以后加 Malody 等在此追加。
-// labelKey 走 i18n。
+// Display mode choices shared by both panels (config.render_mode).
 export const RENDER_MODES = [
   { value: 'stable', label: 'osu!stable' },
   { value: 'lazer', labelKey: 'renderMode.lazer' },
@@ -81,13 +80,14 @@ const initialState = {
   scrollOverride: null,
   osuLocalOffsetMs: null,
   localOffsetOverride: null,
-  taps: null,   // plain note count (drawer 谱面 card)
+  taps: null,   // plain note count (beatmap details)
   holds: null,  // LN head count
   playStartMs: 0, // 游玩段起点（歌曲轴 ms；选曲段在其前）
   durationMs: 100000,
   rate: 1.0, // replay: from the .osr mods; auto: mirrors autoRate
   // 计分模式：'v1' | 'v2' | 'lazer'——会话内重建判定层+hub。
   scoreMode: 'v1',
+  originalScoreMode: 'v1',
   build: '',
   skinStack: [], // Enabled skins only, top priority first.
   stableSkinSource: 'auto',
@@ -126,12 +126,12 @@ const initialState = {
   scoreMeterSize: 1,
   progressBar: 'pie',
   scoreboard: true,
-  // 前奏跳过（播放页）：'follow' 跟随回放 | 'at' 游玩开始后第 skipAtSec 秒点击 | 'off'。
+  // 前奏跳过：'follow' 跟随回放 | 'at' 游玩开始后第 skipAtSec 秒点击 | 'off'。
   // skipPlan = 会话算出的跳转（wasm skipPlan，null = 不可跳）。
   skipMode: 'follow',
   skipAtSec: 0,
   skipPlan: null,
-  // 渲染模式（高级页）：画面按哪个游戏的界面来画（'stable' | 'lazer'）。
+  // The display mode is independent of the scoring rules.
   renderMode: 'stable',
   introActions: [],
   lazerIntroActions: [],

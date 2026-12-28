@@ -439,8 +439,8 @@ impl WasmPreview {
     }
 
     /// Meta for the UI: keys, duration, scroll, bpm, rate, missing report,
-    /// plus the note census (plain notes vs LN heads) for the drawer's
-    /// chart info card (mania has no circle/slider/spinner split — the
+    /// plus the note census (plain notes vs LN heads) for the
+    /// beatmap details (mania has no circle/slider/spinner split — the
     /// honest object counts ARE tap/LN).
     #[wasm_bindgen(js_name = meta)]
     pub fn meta(&self) -> JsValue {

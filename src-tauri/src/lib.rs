@@ -133,6 +133,7 @@ pub fn run() {
             commands::settings::config_save,
             commands::settings::log_write,
             commands::settings::diagnostics_text,
+            commands::settings::open_log_folder,
             commands::settings::fonts_list,
             commands::settings::fonts_import,
             commands::preview::preview_load_bytes,
