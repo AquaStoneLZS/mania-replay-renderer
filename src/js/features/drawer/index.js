@@ -440,6 +440,7 @@ export default {
       // The dispatch path, not e.target.contains: a skin row re-renders on
       // its own mousedown, so the target is already detached here.
       const path = e.composedPath();
+      if (path.includes($('library-dialog'))) return;
       if (store_open() && !path.includes(drawer) && !path.includes(toggleBtn) && !path.includes($('quick-settings'))) {
         close();
       }

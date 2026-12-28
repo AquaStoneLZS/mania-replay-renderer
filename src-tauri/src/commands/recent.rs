@@ -398,17 +398,14 @@ fn recent_chart(
         if let Some(entry) = entries.as_deref().and_then(|entries| osu_db::find(entries, md5)) {
             let songs = osu_dir.join("Songs");
             let set_dir = if entry.folder_name.is_empty() { songs } else { songs.join(&entry.folder_name) };
-            return Some(folder(set_dir.join(&entry.filename)));
+            let path = set_dir.join(&entry.filename);
+            if path.is_file() {
+                return Some(folder(path));
+            }
         }
     }
-    if let Ok(data) = app.path().app_local_data_dir() {
-        let library_root = data.join("library");
-        if let Some(hit) = shell::import::read_index(&library_root)
-            .into_iter()
-            .find(|e| e.md5.eq_ignore_ascii_case(md5))
-        {
-            return Some(folder(library_root.join(&hit.path)));
-        }
+    if let Some(path) = super::imported_chart(app, md5).or_else(|| library::cached_external(app, md5)) {
+        return Some(folder(path));
     }
     if replay.source == recent::Source::Stable {
         return from_lazer();

@@ -1,4 +1,5 @@
-//! Song selection and scores, backed by the process-wide stable database cache.
+//! Song selection and scores. The library snapshot is built on first browse,
+//! independently of the stable score and chart caches used during playback.
 
 use std::{
     path::{Path, PathBuf},
@@ -9,150 +10,38 @@ use std::{
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
-use crate::{osu, osu_db, scores_db, shell, wrap_err, wrap_ok};
+use super::run_blocking;
+use crate::{osu_db, scores_db, wrap_err, wrap_ok};
 
-/// Song-select library: mania difficulty sets grouped from osu!.db,
-/// merged with the imported library ("library::" folder keys). One row
-/// per set folder — the per-difficulty detail (stars/keys/stats) loads on
-/// demand via [`song_diffs`], keeping this payload (~10⁴ sets) small enough
-/// for one IPC round trip.
+mod catalog;
+mod sources;
+
+use catalog::SongQuery;
+pub(super) use sources::{cached_external, find_external};
+
 #[tauri::command]
-pub(crate) fn songs_list(app: AppHandle, osu_path: String) -> Value {
-    let entries = match charts(&app, Path::new(&osu_path)) {
-        Ok(entries) => entries,
-        Err(e) => return wrap_err(&e),
-    };
-    let mut sets = indexmap::IndexMap::<String, Value>::new();
-    let mut add = |key: String, title: &str, artist: &str, creator: &str, keys: i64| {
-        let set = sets.entry(key.clone()).or_insert_with(|| json!({
-            "folder": key,
-            "title": title,
-            "artist": artist,
-            "creator": creator,
-            "count": 0,
-            "keys": [],
-        }));
-        set["count"] = json!(set["count"].as_i64().unwrap_or(0) + 1);
-        if let Some(values) = set["keys"].as_array_mut() {
-            if !values.iter().any(|k| k.as_i64() == Some(keys)) {
-                values.push(json!(keys));
-            }
-        }
-    };
-    for e in entries.iter().filter(|e| e.mode == 3) {
-        // A bare .osu in Songs forms a set under its filename.
-        let key = if e.folder_name.is_empty() { &e.filename } else { &e.folder_name };
-        add(key.clone(), &e.title, &e.artist, &e.creator, e.cs.round().max(1.0) as i64);
-    }
-    if let Ok(data_dir) = app.path().app_local_data_dir() {
-        for e in shell::import::read_index(&data_dir.join("library")) {
-            add(format!("library::{}", e.folder), &e.title, &e.artist, "", e.keys.max(1) as i64);
-        }
-    }
-    wrap_ok(json!({ "sets": sets.values().collect::<Vec<_>>() }))
+pub(crate) async fn songs_list(app: AppHandle, query: SongQuery) -> Value {
+    run_blocking(move || match sources::load(&app, &query) {
+        Ok(catalog) => wrap_ok(catalog.page(&query)),
+        Err(e) => wrap_err(&e),
+    }).await
 }
 
-/// Per-difficulty detail for one set folder (谱面信息栏 + 难度列表):
-/// stable's recorded stats, no re-computation. Chart paths resolve against
-/// Songs for the Auto entry. "library::" folders (imported packs) read
-/// the .osu files directly — same shape, stats from a fresh parse, no
-/// stars (this app does not compute them).
+/// A folder is an opaque snapshot key, never a path supplied by the webview.
 #[tauri::command]
-pub(crate) fn song_diffs(app: AppHandle, osu_path: String, folder: String) -> Value {
-    if let Some(lib_folder) = folder.strip_prefix("library::") {
-        let Some(data_dir) = app.path().app_local_data_dir().ok() else {
-            return wrap_err("no app data dir");
-        };
-        let library_root = data_dir.join("library");
-        let diffs: Vec<serde_json::Value> = shell::import::read_index(&library_root)
-            .into_iter()
-            .filter(|e| e.folder == lib_folder)
-            .filter_map(|e| {
-                let chart_path = library_root.join(&e.path);
-                let text = std::fs::read_to_string(&chart_path).ok()?;
-                let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-                let chart = osu::Beatmap::parse(text).ok()?;
-                let bpm = chart
-                    .timing_points
-                    .iter()
-                    .find_map(|tp| match tp {
-                        crate::osu::TimingPoint::Uninherited { beat_length, .. } => {
-                            Some(60_000.0 / *beat_length)
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or(0.0);
-                // mania 物件普查：tap / LN（库谱面不走 db 的圈滑转语义）。
-                let mut taps = 0i64;
-                let mut holds = 0i64;
-                for o in &chart.hit_objects {
-                    match o.kind {
-                        crate::osu::ObjectKind::Circle { .. } => taps += 1,
-                        crate::osu::ObjectKind::Hold { .. } => holds += 1,
-                        _ => {}
-                    }
-                }
-                Some(json!({
-                    "md5": e.md5,
-                    "version": e.version,
-                    "keys": e.keys.max(1),
-                    "stars": serde_json::Value::Null,
-                    "ar": chart.approach_rate,
-                    "od": chart.overall_difficulty,
-                    "hp": chart.hp_drain,
-                    "bpm": bpm,
-                    "drain_s": serde_json::Value::Null,
-                    "total_ms": chart.hit_objects.last().map(|o| o.time_ms as i64).unwrap_or(0),
-                    "circles": taps,
-                    "sliders": holds,
-                    "spinners": 0,
-                    "chart_path": chart_path.to_string_lossy(),
-                }))
-            })
-            .collect();
-        return wrap_ok(json!({ "diffs": diffs }));
-    }
-    let entries = match charts(&app, Path::new(&osu_path)) {
-        Ok(entries) => entries,
-        Err(e) => return wrap_err(&e),
-    };
-    let songs_dir = Path::new(&osu_path).join("Songs");
-    let diffs: Vec<serde_json::Value> = entries
-        .iter()
-        .filter(|e| e.mode == 3)
-        .filter(|e| {
-            if e.folder_name.is_empty() { e.filename == folder } else { e.folder_name == folder }
-        })
-        // 脏库条目（db 残留已删谱）不进难度列表——点了开始只会报错。
-        .filter(|e| {
-            let dir = if e.folder_name.is_empty() { songs_dir.clone() } else { songs_dir.join(&e.folder_name) };
-            dir.join(&e.filename).exists()
-        })
-        .map(|e| {
-            let chart_dir = if e.folder_name.is_empty() {
-                songs_dir.clone()
-            } else {
-                songs_dir.join(&e.folder_name)
-            };
-            json!({
-                "md5": e.md5,
-                "version": e.version,
-                "keys": e.cs.round().max(1.0) as i64,
-                "stars": e.stars,
-                "ar": e.ar,
-                "od": e.od,
-                "hp": e.hp,
-                "bpm": e.bpm,
-                "drain_s": e.drain_time,
-                "total_ms": e.total_time,
-                "circles": e.hitcircles,
-                "sliders": e.sliders,
-                "spinners": e.spinners,
-                "chart_path": chart_dir.join(&e.filename).to_string_lossy(),
-            })
-        })
-        .collect();
-    wrap_ok(json!({ "diffs": diffs }))
+pub(crate) async fn song_diffs(app: AppHandle, folder: String, query: SongQuery) -> Value {
+    run_blocking(move || match sources::current(&app) {
+        Ok(catalog) => wrap_ok(catalog.diffs(&folder, &query)),
+        Err(e) => wrap_err(&e),
+    }).await
+}
+
+#[tauri::command]
+pub(crate) async fn song_thumb(app: AppHandle, folder: String) -> Value {
+    run_blocking(move || {
+        let url = sources::current(&app).ok().and_then(|catalog| catalog.thumbnail(&folder));
+        wrap_ok(json!({ "dataUrl": url }))
+    }).await
 }
 
 /// All readers share snapshots and release the state lock before consuming them.
@@ -160,6 +49,8 @@ pub(crate) fn song_diffs(app: AppHandle, osu_path: String, folder: String) -> Va
 pub(crate) struct DbResident {
     osu: Option<Cached<Vec<osu_db::BeatmapEntry>>>,
     scores: Option<Cached<ScoreGroups>>,
+    catalog: Arc<Mutex<sources::Cache>>,
+    external: Arc<Mutex<sources::External>>,
 }
 
 type ScoreGroups = Vec<(String, Vec<scores_db::ScoreEntry>)>;

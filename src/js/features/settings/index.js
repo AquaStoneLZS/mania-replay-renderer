@@ -1,5 +1,6 @@
 // Settings and configuration. The pipeline toggle lives in core/preview-pipeline.js.
 
+import { initLibrary } from './library.js';
 import { el, $ } from '../../core/dom.js';
 import { pickDirectory, pickFile, pickFiles, errorMessage, saveConfig, invoke, unwrap } from '../../core/ipc.js';
 import { applyOffsets, applyRenderMode } from '../../core/loop.js';
@@ -347,6 +348,7 @@ export default {
     langSelect = $('lang-select');
     importBtn = $('import-btn');
     ctx.settings = { fillLangSelect, chooseDirectory };
+    ctx.library = initLibrary(ctx);
 
     globalOffsetControl = offsetControl(['global-offset'], setGlobalOffset);
     localOffsetControl = offsetControl(['local-offset', 'quick-local-offset'], (value) => {
@@ -427,6 +429,7 @@ export default {
     void initFonts();
   },
   onState(s) {
+    ctx.library.render(s);
     const { globalOffsetMs, localOffsetMs } = playbackOffsets(s);
     globalOffsetControl.render(globalOffsetMs);
     localOffsetControl.render(localOffsetMs);

@@ -71,6 +71,7 @@ export function channel(onMessage) {
 // matched on the backend's wording and shown through I18N; anything else
 // passes through verbatim.
 const KNOWN_ERRORS = [
+  [/^library: (path|overlap|index|not-empty|io)(?::|$)/, (m) => ['library.error.' + m[1]]],
   [/^missing bundled FFmpeg: (.+?) \(or use --ffmpeg\)$/, (m) => ['error.ffmpegMissing', { path: m[1] }]],
   [/^beatmap MD5 not found/, () => ['error.beatmapNotFound']],
   [/^osu! installation not found/, () => ['status.noOsuPath']],

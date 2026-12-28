@@ -4,7 +4,7 @@ use std::{collections::HashSet, path::{Path, PathBuf}};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 use super::{library, run_blocking, settings::font_choice, skins::{lazer_skin_store, skin_stack}};
 use crate::{
@@ -120,7 +120,7 @@ fn preview_load_bytes_blocking(
     wrap_ok(data)
 }
 
-/// Preserve lookup priority: osu!.db, imported sets, then the lazer library.
+/// Check indexed libraries before walking user-supplied WIP folders.
 fn replay_chart(
     app: &AppHandle,
     entry: Option<&osu_db::BeatmapEntry>,
@@ -137,18 +137,22 @@ fn replay_chart(
         }
         let songs = root.join("Songs");
         let set = if entry.folder_name.is_empty() { songs } else { songs.join(&entry.folder_name) };
-        return Ok(folder(set.join(&entry.filename)));
+        let path = set.join(&entry.filename);
+        if path.is_file() {
+            return Ok(folder(path));
+        }
     }
-    let library = app.path().app_local_data_dir().map_err(|e| format!("no app data dir: {e}"))?.join("library");
-    if let Some(hit) = shell::import::read_index(&library).into_iter().find(|e| e.md5.eq_ignore_ascii_case(md5)) {
-        return Ok(folder(library.join(&hit.path)));
+    if let Some(path) = super::imported_chart(app, md5) {
+        return Ok(folder(path));
     }
     const NOT_FOUND: &str =
         "beatmap MD5 not found (is the map in your Songs or lazer library, or imported as .osz?)";
     match lazer::library::lookup(md5) {
         Ok(Some(found)) => Ok((found.chart, found.files)),
-        Ok(None) => Err(NOT_FOUND.into()),
-        Err(e) => Err(format!("{NOT_FOUND}; lazer library: {e}")),
+        missing => library::find_external(app, md5).map(folder).ok_or_else(|| match missing {
+            Err(e) => format!("{NOT_FOUND}; lazer library: {e}"),
+            _ => NOT_FOUND.into(),
+        }),
     }
 }
 

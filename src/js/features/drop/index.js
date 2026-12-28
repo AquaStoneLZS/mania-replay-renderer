@@ -256,9 +256,11 @@ async function openAutoSession(chartPath, keepPosition, rate = store.get().autoR
     await firstFrameAndGpu(wasGpu);
     finishLoading();
     await saveConfig({ skin_stack: skinStack });
+    return true;
   } catch (e) {
     failLoading();
     store.setStatus(errorMessage(e));
+    return false;
   } finally {
     endSessionRebuild();
   }
@@ -268,6 +270,7 @@ async function openAutoSession(chartPath, keepPosition, rate = store.get().autoR
 // everything; packages (.osz/.osk/.zip) next; .7z is explicitly
 // unsupported; then bare .osu.
 async function openPaths(paths) {
+  if (document.getElementById('library-dialog').open) return;
   // A skin change in flight (e.g. the settings panel auto-applied on this
   // click) holds the session gate; opening now would be dropped silently.
   await ctx.skins?.settled?.();

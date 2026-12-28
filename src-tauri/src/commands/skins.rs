@@ -132,7 +132,11 @@ pub(crate) async fn lazer_ui_samples() -> Value {
 /// In lazer render mode a skin pack goes into the lazer-mode skin store
 /// instead, imported by lazer's rules ([`lazer::skin::import`]).
 #[tauri::command]
-pub(crate) fn import_package(app: AppHandle, osu_path: String, path: String, render_mode: Option<String>) -> Value {
+pub(crate) async fn import_package(app: AppHandle, osu_path: String, path: String, render_mode: Option<String>) -> Value {
+    run_blocking(move || import_package_blocking(app, osu_path, path, render_mode)).await
+}
+
+fn import_package_blocking(app: AppHandle, osu_path: String, path: String, render_mode: Option<String>) -> Value {
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
         Err(e) => return wrap_err(&format!("cannot read package: {e}")),
@@ -178,9 +182,12 @@ pub(crate) fn import_package(app: AppHandle, osu_path: String, path: String, ren
             .and_then(|root| shell::import::import_skin_pack(&bytes, &root, &stem))
             .map(|r| (r, Vec::new())),
         _ => {
-            let library_root = match app.path().app_local_data_dir() {
-                Ok(d) => d.join("library"),
-                Err(e) => return wrap_err(&format!("no app data dir: {e}")),
+            let Ok(_guard) = super::storage::WRITE_LOCK.lock() else {
+                return wrap_err("library: io");
+            };
+            let library_root = match super::storage::import_root(&app) {
+                Ok(root) => root,
+                Err(e) => return wrap_err(&e),
             };
             shell::import::import_chart_pack(&bytes, &library_root, &stem)
         }
@@ -189,6 +196,8 @@ pub(crate) fn import_package(app: AppHandle, osu_path: String, path: String, ren
         Ok((report, _)) => wrap_ok(json!({
             "kind": kind,
             "charts": report.charts,
+            "focusMd5": report.focus_md5,
+            "chartPath": report.chart_path,
             "dest": report.dest.to_string_lossy(),
         })),
         Err(e) => wrap_err(&e),

@@ -61,13 +61,17 @@ GPU 在场景变化后的首次绘制时，对照上次实际上传的内容和�
 
 ## 4. 一次播放的路径
 
-1. **打开**：拖入 `.osr` 或从最近回放列表选一条。后端解析回放（`osr`），按谱面 MD5 先查 stable 的 `osu!.db`（`osu_db`），找不到时再到本机 lazer 的谱面库（`lazer`）和导入的谱面包里找。
+1. **打开**：拖入 `.osr` 或从最近回放列表选一条。后端解析回放（`osr`），按谱面 MD5 先查 stable 的 `osu!.db`（`osu_db`），再查渲染器自有库、本机 lazer 和外部只读目录。
 2. **装配**：会话（`session`）把谱面、皮肤栈、倍率和按键流装成一次播放，两个宿主共用这份状态。
 3. **判定**：按键流过判定器（`judge`），得到逐物件的判定事件；HUD 上的分数、连击、血量由 `hub` 从事件流算出。
 4. **绘制**：预览走 WASM 模块，导出走原生离屏渲染，画出来的是同一帧。
 5. **成片**：时间轴分三段——选曲片头、游玩、结算；导出时画面交给 ffmpeg 编码，音轨由 `audio` 混好。
 
-没有回放时走 Auto 模式（D12），预览和导出都支持：按 lazer 的 `ManiaAutoGenerator` 生成虚拟按键流，喂给同一个判定器，判定与渲染核心零改动。入口是拖入 `.osu` 或「Auto 谱面」按钮；卷速用默认值。
+没有回放时走 Auto 模式（D12），预览和导出都支持：按 lazer 的 `ManiaAutoGenerator` 生成虚拟按键流，喂给同一个判定器，判定与渲染核心零改动。可以直接打开 `.osu`、导入单难度谱面包，或从「全部谱面」选择难度。
+
+[谱面库位置](../../src-tauri/src/commands/storage.rs)由配置中的 `library_path` 和 `library_external` 决定。写入曲包和更改库位置共用一把锁。迁移只复制索引中的曲包目录，校验谱面 MD5 和每个文件的 SHA-256 后保存配置。保存配置失败会回滚本次创建的文件。成功后只清理已登记、且两端内容仍与校验时相同的原文件。旧库没有资源清单时保留未登记文件并提醒。外部目录只读，移除来源只改配置。
+
+[统一索引](../../src-tauri/src/commands/library/)在首次浏览时构建。stable 读取 `osu!.db`，lazer 只读 `client.realm` 和哈希资源，自有库读取 `index.json`，外部目录按修改时间和大小复用元数据。各来源内部按曲包分组，相同 MD5 合并难度和来源，共有难度连接不同来源的曲包。同名曲包可以独立存在。搜索、过滤、排序和分页都在后端完成。展开难度时检查文件是否存在，播放和导出沿用同一谱面路径。
 
 ## 5. 模块地图
 
@@ -110,7 +114,7 @@ GPU 在场景变化后的首次绘制时，对照上次实际上传的内容和�
 | 组 | 命令 |
 |---|---|
 | 环境 | `osu_detect_path` `osu_resolve_path` `lazer_installed` `osu_global_offset` `game_aspect_ratio` |
-| 库与资源 | `skins_list` `skin_ini_read` `skin_sound_read` `songs_list` `song_diffs` `scores_list` `fonts_list` `fonts_import` `lazer_skins_list` `lazer_skin_import_folder` `lazer_sample_read` `lazer_ui_samples` `import_package` |
+| 库与资源 | `skins_list` `skin_ini_read` `skin_sound_read` `library_info` `library_change` `songs_list` `song_thumb` `song_diffs` `scores_list` `fonts_list` `fonts_import` `lazer_skins_list` `lazer_skin_import_folder` `lazer_sample_read` `lazer_ui_samples` `import_package` |
 | 预览会话 | `preview_load_bytes` `preview_load_chart` `scene_fonts` `lazer_play_scene` |
 | 导出 | `export_start` `export_cancel`（进度经 Tauri channel 流式推送） |
 | 最近回放 | `recent_replays_list` `recent_replays_poll` `recent_replay_thumb` |

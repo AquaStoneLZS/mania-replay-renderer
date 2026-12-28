@@ -19,6 +19,12 @@ pub struct Config {
     pub osu_path: Option<String>,
     #[serde(default)]
     pub lazer_data_path: Option<String>,
+    /// None keeps the original app-local library.
+    #[serde(default)]
+    pub library_path: Option<String>,
+    // First-run detection treats any non-null collection as prior setup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub library_external: Vec<String>,
     /// Old single-skin pick; the front end migrates it to `skin_stack`.
     #[serde(default)]
     pub last_skin: Option<String>,
@@ -137,6 +143,8 @@ impl Default for Config {
         Config {
             osu_path: None,
             lazer_data_path: None,
+            library_path: None,
+            library_external: Vec::new(),
             last_skin: None,
             skin_stack: None,
             stable_skin_source: None,
@@ -200,7 +208,12 @@ fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 pub fn load(app: &AppHandle) -> Config {
-    config_path(app).and_then(|path| read(&path)).unwrap_or_default()
+    load_checked(app).unwrap_or_default()
+}
+
+/// A failed read must not silently redirect a library write.
+pub(crate) fn load_checked(app: &AppHandle) -> Result<Config, String> {
+    read(&config_path(app)?)
 }
 
 fn read(path: &Path) -> Result<Config, String> {
@@ -212,6 +225,16 @@ fn read(path: &Path) -> Result<Config, String> {
 }
 
 pub fn save_patch(app: &AppHandle, patch: Map<String, Value>) -> Result<(), String> {
+    if patch.contains_key("library_path") || patch.contains_key("library_external") {
+        return Err("use library_change to update library locations".into());
+    }
+    write_patch(&config_path(app)?, patch)
+}
+
+pub(crate) fn save_library(app: &AppHandle, root: Option<&Path>, external: &[PathBuf]) -> Result<(), String> {
+    let mut patch = Map::new();
+    patch.insert("library_path".into(), serde_json::to_value(root).map_err(|e| e.to_string())?);
+    patch.insert("library_external".into(), serde_json::to_value(external).map_err(|e| e.to_string())?);
     write_patch(&config_path(app)?, patch)
 }
 
@@ -236,6 +259,26 @@ fn write_patch(path: &Path, patch: Map<String, Value>) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn old_configs_default_to_the_app_library_and_patches_keep_custom_locations() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../temp")
+            .join(format!("config-library-test-{}", std::process::id()));
+        let path = dir.join("config.json");
+        write_patch(&path, json!({ "locale": "en-US" }).as_object().unwrap().clone()).unwrap();
+        let original = read(&path).unwrap();
+        assert!(original.library_path.is_none() && original.library_external.is_empty());
+        assert!(serde_json::to_value(&original).unwrap().get("library_external").is_none());
+        let library = json!({ "library_path": "active", "library_external": ["readonly"] });
+        write_patch(&path, library.as_object().unwrap().clone()).unwrap();
+        write_patch(&path, json!({ "guide_done": true }).as_object().unwrap().clone()).unwrap();
+        let saved = read(&path).unwrap();
+        assert_eq!(saved.library_path.as_deref(), Some("active"));
+        assert_eq!(saved.library_external, ["readonly"]);
+        assert_eq!(saved.locale, original.locale);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn profile_rank_is_optional_and_positive() {

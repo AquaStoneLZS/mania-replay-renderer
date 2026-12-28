@@ -45,7 +45,7 @@
           <polygon points="880,540 940,540 910,488" />
           <polygon points="330,300 380,300 355,257" />
         </svg>
-        <!-- Start screen: drop card on the left, recent replays on the right
+        <!-- Start screen: drop card on the left, replays and beatmaps on the right
              (features/recent; also reopened over a session as an overlay). -->
         <div class="start-screen">
         <!-- Drop card (whole card is the pick button): upload icon, headline,
@@ -59,11 +59,13 @@
           <span class="drop-hint-title" data-i18n="drop.title">选择回放文件，或拖到这里</span>
           <span class="drop-hint-formats"><span class="drop-hint-rule"></span><span data-i18n="drop.formats">.osr / .osu / .osz / .osk / .zip</span><span class="drop-hint-rule"></span></span>
         </button>
-        <!-- Recent replays (features/recent): grouped by beatmap, newest
-             first, song-select style sheared cards; source filter tabs. -->
-        <section id="recent-panel" class="recent-panel" aria-labelledby="recent-title">
+        <!-- The start screen and session overlay share both list modes. -->
+        <section id="recent-panel" class="recent-panel" aria-labelledby="recent-title songs-title">
           <div class="recent-head">
-            <span id="recent-title" class="recent-title" data-i18n="recent.title">最近的回放</span>
+            <div id="recent-modes" class="recent-modes" role="tablist">
+              <button type="button" id="recent-title" class="recent-title" role="tab" aria-selected="true" aria-controls="recent-list" data-i18n="recent.title">最近的回放</button>
+              <button type="button" id="songs-title" class="recent-title" role="tab" tabindex="-1" aria-selected="false" aria-controls="recent-list" data-i18n="songs.title">全部谱面</button>
+            </div>
             <div id="recent-tabs" class="recent-tabs" role="tablist">
               <button type="button" class="recent-tab is-current" data-filter="all" role="tab" aria-selected="true" data-i18n="recent.filter.all">全部</button>
               <button type="button" class="recent-tab" data-filter="stable" role="tab" tabindex="-1" aria-selected="false" data-i18n="recent.filter.stable">stable</button>
@@ -78,8 +80,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
             </button>
           </div>
-          <!-- Search (features/recent): title / artist / difficulty /
-               mapper, filtered by the backend over every replay. -->
+          <!-- Search all pages in the selected mode. -->
           <div class="recent-search">
             <svg class="recent-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
             <input id="recent-search" class="recent-search-input" type="text" autocomplete="off" spellcheck="false">
@@ -88,8 +89,38 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
             </button>
           </div>
+          <div id="songs-tools" class="songs-tools" hidden>
+            <select id="songs-source" class="qs-select">
+              <option value="all" data-i18n="songs.allSources">全部来源</option>
+              <option value="stable" data-i18n="recent.filter.stable">stable</option>
+              <option value="lazer" data-i18n="recent.filter.lazer">lazer</option>
+              <option value="imported" data-i18n="recent.filter.imported">已导入</option>
+              <option value="external" data-i18n="recent.filter.external">外部目录</option>
+            </select>
+            <select id="songs-keys" class="qs-select">
+              <option value="0" data-i18n="songs.allKeys">全部键数</option>
+            </select>
+            <select id="songs-sort" class="qs-select">
+              <option value="title" data-i18n="songs.sort.title">按曲名</option>
+              <option value="artist" data-i18n="songs.sort.artist">按艺术家</option>
+              <option value="creator" data-i18n="songs.sort.creator">按谱师</option>
+              <option value="keys" data-i18n="songs.sort.keys">按键数</option>
+            </select>
+            <button type="button" id="songs-refresh" class="icon-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8M21 3v5h-5"/></svg>
+            </button>
+            <div class="songs-pages">
+              <button type="button" id="songs-prev" class="icon-btn" disabled>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+              </button>
+              <span id="songs-page" aria-live="polite"></span>
+              <button type="button" id="songs-next" class="icon-btn" disabled>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+              </button>
+            </div>
+          </div>
           <div id="recent-notes" class="recent-notes" aria-live="polite"></div>
-          <div id="recent-list" class="recent-list"></div>
+          <div id="recent-list" class="recent-list" role="tabpanel" aria-labelledby="recent-title"></div>
         </section>
         </div>
       </div>
@@ -272,9 +303,9 @@
         <button id="dock-open-btn" type="button" class="dock-btn" title="打开文件">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
         </button>
-        <!-- Recent replays over the open session (features/recent: shows the
+        <!-- Replays and beatmaps over the open session (features/recent: shows the
              start screen as an overlay). Title from i18n. -->
-        <button id="dock-recent-btn" type="button" class="dock-btn" title="回放列表">
+        <button id="dock-recent-btn" type="button" class="dock-btn" title="回放与谱面">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
         </button>
         <!-- ⚙ opens the settings panel.
@@ -369,6 +400,7 @@
 
           <section class="drawer-panel" data-panel="library" id="settings-library" aria-labelledby="heading-library">
             <h3 class="lz-section-title" id="heading-library" data-i18n="drawer.tab.library">资源库</h3>
+            <div class="lz-subtitle" data-i18n="library.clients">游戏目录</div>
             <div class="setting-row">
               <label for="osu-dir-btn" data-i18n="osuDir.button">osu!stable 目录</label>
               <button id="osu-dir-btn" type="button" class="qs-btn" data-i18n="settings.chooseDir">选择文件夹</button>
@@ -381,6 +413,24 @@
               <button type="button" id="lazer-dir-auto" class="link-btn" hidden data-i18n="lazerDir.auto">恢复自动检测</button>
             </div>
             <div id="directory-status" role="status" class="skin-note" hidden></div>
+            <div class="lz-subtitle" data-i18n="library.heading">渲染器谱面库</div>
+            <div class="setting-row">
+              <label for="library-change" data-i18n="library.location">存储位置</label>
+              <button type="button" id="library-change" class="qs-btn" data-i18n="library.change">更改位置</button>
+              <span class="directory-path" id="library-path"></span>
+              <span class="directory-path" data-i18n="library.hint">拖入 .osz 会保存到这里，不会写入游戏目录。</span>
+              <div class="library-line">
+                <span id="library-count"></span>
+                <button type="button" id="library-measure" class="link-btn" data-i18n="library.measure">统计占用</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <label for="library-add" data-i18n="library.readonly">外部只读目录</label>
+              <button type="button" id="library-add" class="qs-btn" data-i18n="library.add">添加目录</button>
+              <span class="directory-path" data-i18n="library.externalHint">直接读取目录中的 .osu，不复制文件。谱面有改动时，在「全部谱面」刷新。</span>
+              <div id="library-folders"></div>
+            </div>
+            <div id="library-status" class="skin-note" role="status" hidden></div>
             <div class="setting-row">
               <label for="import-btn" data-i18n="settings.packages">谱面与皮肤</label>
               <button id="import-btn" title=".osz / .osk / .zip" type="button" class="qs-btn" data-i18n="import.button">导入包</button>
@@ -651,6 +701,27 @@
     <!-- Message toast (features/info): store.status shown briefly at the
          top; progress messages go to #load-card instead. -->
     <div id="status" class="status" role="status" aria-atomic="true" hidden></div>
+
+    <dialog id="library-dialog" aria-labelledby="library-title">
+      <h3 id="library-title" data-i18n="library.title">更改谱面库位置</h3>
+      <p id="library-target"></p>
+      <form method="dialog">
+        <button value="migrate">
+          <strong data-i18n="library.migrate">迁移已有谱面（推荐）</strong>
+          <span data-i18n="library.migrateHint"></span>
+        </button>
+        <button value="new">
+          <strong data-i18n="library.new">使用新位置</strong>
+          <span data-i18n="library.newHint"></span>
+        </button>
+        <button value="existing">
+          <strong data-i18n="library.existing">使用已有谱面库</strong>
+          <span data-i18n="library.existingHint"></span>
+        </button>
+        <button value="" class="qs-btn" autofocus data-i18n="library.cancel">取消</button>
+      </form>
+      <p id="library-progress" role="status" hidden data-i18n="library.busy">正在处理谱面库，请稍候…</p>
+    </dialog>
 
     <!-- Export settings dialog (features/export): native modal <dialog>
          (showModal makes the rest of the window inert, keyboard included),

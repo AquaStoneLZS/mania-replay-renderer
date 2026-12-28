@@ -16,6 +16,13 @@
   margin-bottom: calc(var(--dock-h, 64px) - 24px);
 }
 
+/* Keep brief import feedback away from the mode switch and search field. */
+#app:has(.drop-hint:not(.drop-hint--hidden), .drop-hint--overlay) > .status {
+  top: auto;
+  bottom: calc(var(--dock-h, 64px) + 10px);
+  z-index: 34;
+}
+
 /* The drop card narrows to a left column next to the list. */
 .start-screen .drop-hint-card {
   flex: 0 0 clamp(260px, 30%, 400px);
@@ -79,13 +86,47 @@
 .recent-head {
   display: flex;
   align-items: center;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
   padding: 0 22px 12px;
 }
 
+.recent-modes {
+  display: flex;
+  gap: 16px;
+}
+
 .recent-title {
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--osu-text-muted);
+  font: inherit;
   font-size: 18px;
   font-weight: 600;
+  cursor: pointer;
+  transition: color var(--dur-fast), border-color var(--dur-fast);
+}
+
+.recent-title:hover,
+.recent-title[aria-selected="true"] {
+  color: var(--osu-text);
+}
+
+.recent-title[aria-selected="true"] {
+  border-color: var(--osu-accent);
+}
+
+.recent-title:focus-visible {
+  outline: 2px solid var(--osu-accent);
+  outline-offset: 2px;
+}
+
+.recent-tabs[hidden],
+.songs-tools[hidden] {
+  display: none;
 }
 
 .recent-tabs {
@@ -233,6 +274,86 @@
 
 .recent-search-clear[hidden] {
   display: none;
+}
+
+/* --- beatmap browser ------------------------------------------------------- */
+
+.songs-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 22px 12px;
+}
+
+.songs-tools .qs-select {
+  height: 30px;
+}
+
+.songs-tools .icon-btn {
+  width: 30px;
+  height: 30px;
+}
+
+.songs-tools .icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+  background: transparent;
+}
+
+.songs-pages {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  color: var(--osu-text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.songs-keys,
+.songs-version {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.songs-keys,
+.songs-auto {
+  color: var(--osu-accent);
+  font-weight: 600;
+}
+
+.songs-source-line {
+  flex-shrink: 0;
+  display: flex;
+  gap: 5px;
+}
+
+@media (max-width: 1200px) {
+  .recent-head, .recent-modes {
+    column-gap: 12px;
+  }
+
+  .recent-title {
+    font-size: 16px;
+  }
+
+  .recent-tab {
+    padding-inline: 10px;
+  }
+
+  /* Keep the close button next to the version even at the minimum width. */
+  .drop-hint--overlay .recent-head:has(.update-notice:not([hidden])) {
+    column-gap: 8px;
+  }
+
+  .drop-hint--overlay .recent-head:has(.update-notice:not([hidden])) .recent-tab {
+    padding-inline: 6px;
+  }
+
+  .drop-hint--overlay .update-notice {
+    font-size: 12px;
+  }
 }
 
 .recent-notes {

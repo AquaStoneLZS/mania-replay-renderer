@@ -7,9 +7,20 @@ import { invoke, errorMessage, unwrap } from '../../core/ipc.js';
 import store from '../../core/store.js';
 
 let ctx = null;
+let importing = false;
 
 async function runFile(path) {
-  store.setStatus(window.I18N.t('status.importing'));
+  if (importing || ctx.library.isChanging()) {
+    store.setStatus(window.I18N.t(importing ? 'status.importing' : 'library.busy'));
+    return;
+  }
+  if (store.get().exporting) {
+    store.setStatus(window.I18N.t('export.busy'));
+    return;
+  }
+  importing = true;
+  const t = window.I18N.t;
+  store.setStatus(t('status.importing'));
   try {
     const s = store.get();
     const report = unwrap(await invoke('import_package', {
@@ -17,20 +28,32 @@ async function runFile(path) {
       path,
       renderMode: s.renderMode,
     }));
-    const detail = report.kind === 'skin'
-      ? window.I18N.t('import.skin')
-      : window.I18N.t('import.charts', { n: report.charts });
-    store.setStatus(`${window.I18N.t('import.done')} · ${detail}`);
-    // 皮肤列表自动出现 + 选曲库合并。刷新失败单独降级，不覆盖"导入成功"。
-    // lazer 模式导入后像 lazer 一样选中新皮肤（放到 lazer 栈最上层）。
-    try {
-      await ctx.skins.refreshSkins();
-      if (report.lazerId) ctx.skins.useLazerSkin(report.lazerId);
-    } catch {
-      store.setStatus(window.I18N.t('import.refreshFailed'));
+    if (report.kind === 'skin') {
+      store.setStatus(t('import.done') + ' · ' + t('import.skin'));
+      try {
+        await ctx.skins.refreshSkins();
+        if (report.lazerId) ctx.skins.useLazerSkin(report.lazerId);
+      } catch {
+        store.setStatus(t('import.refreshFailed'));
+      }
+      return;
     }
+    void ctx.library.refresh();
+    if (!report.charts) {
+      store.setStatus(t('import.noMania'));
+      return;
+    }
+    if (report.charts === 1) {
+      ctx.recent.libraryChanged();
+      if (!await ctx.recent.openChart(report.chartPath)) return;
+    } else {
+      await ctx.recent.showImported(report.focusMd5);
+    }
+    store.setStatus(t('import.charts', { n: report.charts }) + ' · ' + t('import.saved'));
   } catch (e) {
     store.setStatus(errorMessage(e));
+  } finally {
+    importing = false;
   }
 }
 
@@ -38,6 +61,6 @@ export default {
   id: 'import',
   init(ctxRef) {
     ctx = ctxRef;
-    ctx.import = { runFile };
+    ctx.import = { runFile, isRunning: () => importing };
   },
 };
