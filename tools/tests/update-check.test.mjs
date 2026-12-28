@@ -80,9 +80,9 @@ test('an unavailable or invalid manifest falls back to the fixed releases endpoi
   }
 });
 
-test('failed checks preserve the previous version and a lagging manifest cannot lower it', async t => {
+test('failed checks preserve the previous version and the API resolves a lagging manifest', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
-  const { checker, calls } = fixture(t, manifest('1.3.1'), status(503), status(503), manifest('1.2.0'));
+  const { checker, calls } = fixture(t, manifest('1.3.1'), status(503), status(503), manifest('1.2.0'), release('1.3.1'));
   assert.deepEqual(await checker.check(), success);
   const failed = { ...success, error: 'failed' };
   assert.deepEqual(await checker.check(), failed);
@@ -91,7 +91,21 @@ test('failed checks preserve the previous version and a lagging manifest cannot 
   t.mock.timers.tick(1);
   assert.deepEqual(checker.read(), { ...failed, fresh: false });
   assert.deepEqual(await checker.check(), success);
-  assert.deepEqual(calls.map(c => c.url), [manifestUrl, manifestUrl, api, manifestUrl]);
+  assert.deepEqual(calls.map(c => c.url), [manifestUrl, manifestUrl, api, manifestUrl, api]);
+});
+
+test('a corrected manifest can replace a cached higher version only after confirmation', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const { checker, calls } = fixture(t, manifest('1.5.0'), manifest('1.3.1'), status(429, { 'Retry-After': '60' }),
+    manifest('1.3.1'), manifest('1.3.1'), release('1.3.1'));
+  await checker.check();
+  const limited = { latest: 'v1.5.0', error: 'limited', fresh: true };
+  assert.deepEqual(await checker.check(), limited);
+  assert.deepEqual(await createUpdateChecker().check(), limited);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(await createUpdateChecker().check(), success);
+  assert.deepEqual(createUpdateChecker().read(), success);
+  assert.deepEqual(calls.map(c => c.url), [manifestUrl, manifestUrl, api, manifestUrl, manifestUrl, api]);
 });
 
 for (const [statusCode, headers, wait] of [

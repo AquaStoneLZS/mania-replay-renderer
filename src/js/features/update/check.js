@@ -116,10 +116,10 @@ export function createUpdateChecker() {
     const previous = read().latest;
     const retryAt = cached?.releaseRetryAt ?? 0;
     const coolingDown = retryAt > Date.now();
-    if (latest) {
-      // Publication and CDN propagation can both leave the manifest behind.
-      if (isNewer(previous, latest)) latest = previous;
-    } else if (!coolingDown) {
+    // A stale CDN response and a withdrawn release both look like a downgrade.
+    // Only the Releases endpoint can confirm it. Keep the cache if unavailable.
+    if (isNewer(previous, latest)) latest = null;
+    if (!latest && !coolingDown) {
       latest = await request(RELEASE, task);
       if (active !== task) return null;
     }

@@ -44,8 +44,13 @@ impl Tempo {
         // osu.Framework/Audio/Track/TrackBass.cs sets a 30 ms source sequence
         // with 4 ms of overlap. Convert those source times to resampled frames.
         let frames_per_ms = f64::from(audio.sample_rate()) / (frequency * 1000.0);
-        let hop = ((26.0 * frames_per_ms).round() as usize).max(1);
-        let overlap = ((4.0 * frames_per_ms).round() as usize).max(1);
+        let sequence = (30.0 * frames_per_ms).round().max(2.0) as usize;
+        let min_overlap = (4.0 * frames_per_ms).round().max(1.0) as usize;
+        // After silence the next grain starts at its nominal target. Keep
+        // that step within the sequence so it cannot skip an entire attack.
+        let max_hop = (sequence as f64 / rate).floor() as usize;
+        let hop = (sequence - min_overlap).min(max_hop).max(1);
+        let overlap = sequence - hop;
         let search = (14.0 * frames_per_ms).round() as usize;
         Self {
             start,
@@ -233,6 +238,25 @@ mod tests {
         let nightcore = play(Tempo::adjusted(&audio, 0, 1.3, 1.5), &audio);
         assert_eq!(nightcore.len(), ((2.0 * f64::from(rate) / 1.5).floor() / (1.3 / 1.5)).round() as usize);
         assert!((frequency_of(&nightcore, rate) - 660.0).abs() < 4.0);
+    }
+
+    #[test]
+    fn double_time_keeps_short_attacks_after_silence() {
+        for sr in [44_100, 48_000] {
+            let start = sr as usize / 2;
+            let width = sr as usize * 6 / 1000;
+            let mut audio = DecodedAudio {
+                sample_rate: sr, channels: 1, frames: sr as usize, samples: vec![0.0; sr as usize],
+            };
+            for (i, sample) in audio.samples[start..start + width].iter_mut().enumerate() {
+                let phase = std::f64::consts::PI * i as f64;
+                *sample = ((2000.0 * phase / f64::from(sr)).sin() * (phase / width as f64).sin().powi(2)) as f32;
+            }
+            let output = play(Tempo::new(&audio, 0, 1.5), &audio);
+            assert_eq!(output.len(), (f64::from(sr) / 1.5).round() as usize);
+            let peak = output.iter().map(|s| s[0].abs()).fold(0.0, f32::max);
+            assert!(peak > 0.25, "{sr} Hz: attack peak {peak}");
+        }
     }
 
     #[test]
