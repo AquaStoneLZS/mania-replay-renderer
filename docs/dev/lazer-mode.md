@@ -70,11 +70,14 @@
 - **背景暗化**默认跟随本机 lazer 的 `DimLevel`。在「快捷调整」中手动调整后，[游玩场景](../../src-tauri/src/lazer_play/scene.rs)按 `DimLevel = 1 − 亮度` 更新画面和加载页滑杆，点暗化数值旁的恢复按钮可撤销覆盖。模糊（`BlurLevel`）和休息段提亮（`LightenDuringBreaks`）仍跟随本机设置。不做 storyboard 与背景视频（D7）。
 - **失败层**（低血量时轨道变淡）和 **HUD 显示模式**（Never / HideDuringGameplay / Always）照 lazer。
 
-### 5.1 lazer 回放的准确率
+### 5.1 lazer 回放的准确率与计分
 
 - **判定**：计分模式为 lazer 时，单点与长条头按对称的半毫秒窗口判定，同列下一颗开始后不能再按上一颗。长条头尾各算一次，漏头也算 Miss；松键判定窗扩大到 1.5 倍，漏头或断条后尾判最高为 50。
 - **ACC**：MAX / 300 / 200 / 100 / 50 / Miss 分别计 305 / 300 / 200 / 100 / 50 / 0 分，分母是已判数量 × 305。
+- **分数**。连击份与准确率份相加后先取整，乘 mod 倍率后再取整，两次遇到正好半分都取偶数。原生 lazer 成绩使用扩展 JSON 的 mod 列表和设置，缺失或无法解析时沿用旧版位掩码。HT / DC 按速度向下取到十分位计算，默认 0.75 倍速的计分倍率约为 0.3。CL 和键数 mod 还要考虑成绩版本。依据为 lazer 源码（`2026.1117.0-lazer`）的 `osu.Game/Rulesets/Scoring/{ScoreProcessor,ScoreMultiplierCalculator}.cs` 与 `osu.Game.Rulesets.Mania/Scoring/ManiaScoreMultiplierCalculator.cs`。
 - **依据**：lazer 源码 `osu.Game.Rulesets.Mania/` 下的 `Scoring/ManiaHitWindows.cs`、`Scoring/ManiaScoreProcessor.cs`、`UI/OrderedHitPolicy.cs` 和 `Objects/Drawables/Drawable{Note,HoldNote,HoldNoteTail}.cs`。
+
+同一根长条的条身只判一次。首次过早松手会断连，重抓后再次过早松手仍会结束画面上的按住状态，但不会再次断连或扣血。漏头和条身掉落分别处理，尾判仍按松键时间结算。依据为 lazer 源码（`2026.1117.0-lazer`）的 `osu.Game.Rulesets.Mania/Objects/Drawables/{DrawableHoldNote,DrawableHoldNoteBody}.cs`。
 
 **边界尾判的估算**。lazer 存回放时把按键时刻舍入到整数毫秒（`osu.Game/Scoring/Legacy/LegacyScoreEncoder.cs`），所以松键落在判定窗边界 ±0.5 ms 内的尾判，重判可能和当时差一档。渲染器的做法：
 

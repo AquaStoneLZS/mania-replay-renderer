@@ -6,21 +6,10 @@
 //! [`crate::judge::Processor`] (the mania equivalent of prelude's
 //! `HandleEvent` override).
 //!
-//! Rules copied verbatim from prelude / osu!mania.fs:
-//! - accuracy weights: 300g=1, 300=1, 200=2/3, 100=1/3, 50=1/6, miss=0
-//! - LN heads NEVER score points or a judgement — they only move combo
-//!   (hit head: +1; missed head: combo break)
-//! - only MISS breaks combo; dropped holds break combo without counting
-//!   toward max possible (their release is judged later)
-//! - ghost taps are invisible (no ghost tap judgement in mania)
-//! - accuracy = points scored / max possible points (1.0 when nothing
-//!   scored yet)
-//!
-//! Known gap (not a porting bug): best_combo can come out lower than
-//! stable's recorded value (641 vs 679 on a real replay while accuracy
-//! matched) — stable's combo increment/reset rule differs from prelude's
-//! model in a way neither documents. Cosmetic for rendering; revisit only
-//! if HUD combo fidelity ever matters.
+//! The V1 judgement stream scores one tap or one LN tail. A held tick
+//! adds combo only. Head misses, drops and repeated breaks can reset
+//! combo without adding another accuracy result. Mode-specific scoring
+//! and HUD values are handled by HubCalculator.
 
 use crate::judge::{EventInner, GameplayEvent, ManiaJudge, DEFAULT_JUDGEMENT};
 
@@ -80,20 +69,21 @@ impl ScoreProcessor {
                     }
                 }
                 EventInner::Hold { missed, .. } => {
-                    // LN head: no points, no judgement — combo only.
+                    // V1 awards the object combo at the tail.
                     if *missed {
                         self.break_combo(true);
-                    } else {
+                    } else if judge.set != crate::judge::WindowSet::V1 {
                         self.incr_combo();
                     }
                 }
+                EventInner::HoldTick => self.incr_combo(),
                 EventInner::DropHold => {
                     // Break without max-possible increment: the tail is
                     // still judged later.
                     self.break_combo(false);
                 }
                 EventInner::ComboBreak => self.break_combo(false),
-                EventInner::RegrabHold | EventInner::GhostTap => {}
+                EventInner::RepeatDropHold | EventInner::RegrabHold | EventInner::GhostTap => {}
             }
         }
     }

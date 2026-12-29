@@ -149,7 +149,7 @@ impl ReplayMods {
 
     /// 分数倍率用的 mod（stable 实机行为）：mania 的 V1 倍率只有
     /// NF/EZ/HT 各 ×0.5（HD/HR/DT/FL/FI 不改分）；ScoreV2 下 NF 不扣分。
-    /// lazer 沿用 V1 表。
+    /// Also the fallback when no native lazer mod list is available.
     pub fn hub_mods(self, mode: ScoreMode) -> HubMods {
         HubMods {
             easy: self.has(EASY),
@@ -157,6 +157,15 @@ impl ReplayMods {
             half_time: self.has(HALF_TIME),
             key_mod_multiplier: None,
         }
+    }
+
+    pub fn score_multiplier(self, mode: ScoreMode, lazer: Option<f64>) -> f64 {
+        if mode == ScoreMode::Lazer {
+            if let Some(factor) = lazer {
+                return factor;
+            }
+        }
+        crate::hub::mod_multiplier(self.hub_mods(mode))
     }
 
     /// 掉血难度：HR ×1.4（封顶 10）、EZ ×0.5（osu 官方 wiki：Game modifier）。

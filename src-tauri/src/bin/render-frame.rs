@@ -436,7 +436,9 @@ fn main() -> ExitCode {
         // does it internally).
         let now_rel = now_ms - notes.rows[0].time;
         let first_note = notes.rows[0].time as i64;
-        let mut processor = Processor::new(judge, notes, rate, &key_events);
+        let mut processor = Processor::new_with_frames(
+            judge, notes, rate, &key_events, &osr_reply_loader::judge::decode_stable_frames(&r),
+        );
         processor.update(now_rel);
         // State sets are collected AFTER the renderer exists (they need its
         // horizon) -- see the render section below.

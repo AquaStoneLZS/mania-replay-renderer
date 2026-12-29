@@ -2,10 +2,11 @@
 //!
 //! stable 的 V2 判定是**逐帧轮询**：每帧对活动窗内的 note 依序跑「到期闸
 //! → 按下/按住/松开」三支，LN 的掉落、置灰、尾判都取决于"哪一帧、键是
-//! 什么状态"。本引擎照搬这条帧循环；帧 = 回放按键变化帧 ∪ 各 note 的
-//! 阈值时刻（高帧率游戏帧的稠密近似——阈值内无状态变化，只在边界取样）。
+//! 什么状态"。
+//! Native stable replays supply every poll in recording order. Only the
+//! key-only fallback and the unrecorded suffix need synthetic deadlines.
 //!
-//! 与 V1 状态机（父模块 `Processor` 的事件 + 时间阈值模型）的关键差异：
+//! V2-specific rules:
 //! - 每列只能按 `pick`（V2 预选：最近一颗已开始未判 vs 最早一颗未来 note，
 //!   按 `lim` 公式取舍），不锁列；
 //! - 未按的 LN 头在 `头 + 100 窗` 自动判 miss 并**计数**；头判过后的按下
@@ -17,8 +18,7 @@
 //!   松过 = miss）；
 //! - 提前按键 miss 闸不随 mod 缩放（父模块 `set_rate`）。
 //!
-//! 与 stable 成绩头的已知残差：个别回放的六档计数 ±1~2，属帧相位歧义
-//! （pitfalls §17）。
+//! See docs/dev/pitfalls/23-v2-judgement-is-per-frame.md.
 
 use super::{
     EventInner, GameplayEvent, HitFlag, HoldStateInternal, ManiaJudge, NoteCell, NoteData,
@@ -91,12 +91,11 @@ impl Obj {
 
 pub(super) struct Engine {
     objs: Vec<Obj>,
-    starts: Vec<i64>,
     /// (谱面时刻, 本帧回放按键掩码；None = 阈值帧，沿用上一帧掩码)。
     frames: Vec<(i64, Option<u16>)>,
     pos: usize,
     mask: u16,
-    max_len: i64,
+    pending: usize,
     /// 整数窗（谱面轴）：300g/300/200/100/50 与提前按键闸。
     w: [i64; 5],
     gate: i64,
@@ -107,7 +106,12 @@ const W100: usize = 3;
 const W50: usize = 4;
 
 impl Engine {
-    pub(super) fn new(judge: &ManiaJudge, notes: &NoteData, key_events: &[(i64, u16)]) -> Engine {
+    pub(super) fn new(
+        judge: &ManiaJudge,
+        notes: &NoteData,
+        key_events: &[(i64, u16)],
+        polls: &[(i64, u16)],
+    ) -> Engine {
         let w = judge.ln_int.map(|v| v as i64);
         let gate = (-judge.note_early) as i64;
         let mut objs = Vec::new();
@@ -125,18 +129,21 @@ impl Engine {
                 objs.push(Obj::new(start, end, k, ln, ri, tail_row));
             }
         }
-        objs.sort_by_key(|o| (o.start, o.col));
-        let starts = objs.iter().map(|o| o.start).collect();
-        let max_len = objs.iter().map(|o| o.end - o.start).max().unwrap_or(0);
+        objs.sort_by_key(|o| (o.start, notes.rows[o.head_row].object_order[o.col]));
 
-        // 阈值帧：到期闸（tap: +100 窗；LN 头 +100 窗、尾 +1.5×100 窗）与
-        // 松键帧判定的边界（头 +50 窗、尾 −50 窗等）。按键帧逐条保留。
+        // Keep repeated masks, same-ms transitions and negative deltas.
+        // Interpolating a threshold between polls can break combo too soon.
+        let end = polls.last().map(|f| f.0);
+        let input = if polls.is_empty() { key_events } else { polls };
+        let mut frames: Vec<_> = input.iter().map(|&(t, m)| (t, Some(m))).collect();
         let e150 = (1.5 * w[W100] as f32).ceil() as i64;
         let mut crit = Vec::new();
         for o in &objs {
-            let s = o.start;
+            if end.is_some_and(|t| o.end + e150.max(w[W50] + 1) <= t) {
+                continue;
+            }
             for d in [-gate, -w[W50], -w[W50] + 1, 0, 1, w[W100], w[W50], w[W50] + 1] {
-                crit.push(s + d);
+                crit.push(o.start + d);
             }
             if o.ln {
                 for d in [-w[W50], w[W50], w[W50] + 1, e150] {
@@ -146,24 +153,20 @@ impl Engine {
         }
         crit.sort_unstable();
         crit.dedup();
-        let mut frames: Vec<(i64, Option<u16>)> =
-            key_events.iter().map(|&(t, m)| (t, Some(m))).collect();
-        let mut ev_times: Vec<i64> = key_events.iter().map(|&(t, _)| t).collect();
-        ev_times.sort_unstable();
-        frames.extend(
-            crit.into_iter()
-                .filter(|t| ev_times.binary_search(t).is_err())
-                .map(|t| (t, None)),
-        );
-        // 稳定排序：同刻的按键帧保持回放顺序。
-        frames.sort_by_key(|&(t, _)| t);
+        if let Some(end) = end {
+            frames.extend(crit.into_iter().filter(|&t| t > end).map(|t| (t, None)));
+        } else {
+            let mut times: Vec<_> = key_events.iter().map(|&(t, _)| t).collect();
+            times.sort_unstable();
+            frames.extend(crit.into_iter().filter(|t| times.binary_search(t).is_err()).map(|t| (t, None)));
+            frames.sort_by_key(|&(t, _)| t);
+        }
         Engine {
             objs,
-            starts,
             frames,
             pos: 0,
             mask: 0,
-            max_len,
+            pending: 0,
             w,
             gate,
             keys: notes.keys,
@@ -172,6 +175,7 @@ impl Engine {
 
     pub(super) fn reset(&mut self) {
         self.pos = 0;
+        self.pending = 0;
         self.mask = 0;
         for o in &mut self.objs {
             *o = Obj::new(o.start, o.end, o.col, o.ln, o.head_row, o.tail_row);
@@ -209,10 +213,13 @@ impl Engine {
             p.pressed[k] = d;
         }
 
-        // 活动窗：start ≥ now − (最长 LN + 1000)，并含首个 start > now + 300
-        // 的 note（stable 区间右端多取一颗的原样）。
+        // A gap in the recording may span an entire note. Keep it until
+        // the next real poll settles it, even after a long pause.
         let n = self.objs.len();
-        let lo = self.starts.partition_point(|&s| s < now - self.max_len - 1000);
+        while self.pending < n && self.objs[self.pending].judged {
+            self.pending += 1;
+        }
+        let lo = self.pending;
         if lo >= n {
             return;
         }
@@ -448,7 +455,7 @@ impl Engine {
         let now_rel = Self::rel(p, now);
         let w50 = self.w[W50];
         let o = &mut self.objs[i];
-        o.dimmed = o.grade == Grade::Miss || (!o.held && now > o.start + w50 && !o.judged);
+        o.dimmed = o.grade == Grade::Miss || (!o.held && now >= o.start + w50 && !o.judged);
         if o.judged {
             return;
         }
@@ -532,6 +539,62 @@ mod tests {
     use super::{EventInner, ManiaJudge, Processor};
     use crate::judge::{note_data, WindowMode, WindowSet};
     use crate::osu::Beatmap;
+
+    #[test]
+    fn recorded_gaps_expire_notes_in_chart_order_on_the_next_poll() {
+        let chart = Beatmap::parse(
+            "osu file format v14\n\n[General]\nMode: 3\n\n[Difficulty]\nCircleSize: 4\n\n[HitObjects]\n\
+             192,192,1000,128,0,1500:0:0:0:\n64,192,1000,1,0,0:0:0:0:\n",
+        ).unwrap();
+        let notes = note_data(&chart).unwrap();
+        let judge = ManiaJudge::create_with(8.0, WindowMode::NoMod, WindowSet::ScoreV2).unwrap();
+        let polls = [(1000, 3), (3500, 0)];
+        let mut p = Processor::new_with_frames(judge, notes, 1.0, &polls, &polls);
+        for _ in 0..2 {
+            p.update(2400.0);
+            assert_eq!(p.events.len(), 2);
+            assert_eq!((p.events[0].column, p.events[1].column), (1, 0));
+            p.process_entire();
+            assert_eq!(p.events.len(), 3);
+            assert_eq!(p.events[2].time, 2500.0);
+            assert!(matches!(p.events[2].inner, EventInner::Release { missed: true, .. }));
+            assert!(p.reset_v2());
+        }
+    }
+
+    #[test]
+    fn recorded_poll_breaks_combo_between_drop_and_regrab_without_new_input() {
+        let chart = Beatmap::parse(
+            "osu file format v14\n\n[General]\nMode: 3\n\n[Difficulty]\nCircleSize: 4\n\n[HitObjects]\n\
+             64,192,1000,128,0,1500:0:0:0:\n192,192,1000,1,0,0:0:0:0:\n",
+        ).unwrap();
+        let notes = note_data(&chart).unwrap();
+        let judge = ManiaJudge::create_with(8.0, WindowMode::NoMod, WindowSet::ScoreV2).unwrap();
+        // A tap rebuilds combo on the drop frame. No note threshold lies
+        // between that tap and the regrab, but the replay records a poll.
+        let keys = [(1000, 1), (1020, 2), (1025, 3), (1500, 0)];
+        let mut edges = Processor::new(judge.clone(), notes.clone(), 1.0, &keys);
+        let polls = [(1000, 1), (1020, 2), (1021, 2), (1021, 2), (1025, 3), (1500, 0)];
+        let mut p = Processor::new_with_frames(judge, notes, 1.0, &keys, &polls);
+        edges.process_entire();
+        p.process_entire();
+        assert!(!edges.events.iter().any(|e| matches!(e.inner, EventInner::ComboBreak)));
+        assert_eq!(p.events.len(), edges.events.len() + 2);
+        assert!(matches!(p.events[1].inner, EventInner::DropHold));
+        assert!(matches!(p.events[2].inner, EventInner::Hit { .. }));
+        assert!(matches!(p.events[3].inner, EventInner::ComboBreak));
+        assert_eq!(p.events[3].time, 21.0);
+        assert!(matches!(p.events[4].inner, EventInner::ComboBreak));
+        assert!(matches!(p.events[5].inner, EventInner::RegrabHold));
+        let grades = |proc: &Processor| proc.events.iter()
+            .filter_map(|e| proc.judge().judgement_of_event(e)).collect::<Vec<_>>();
+        assert_eq!(grades(&p), grades(&edges));
+        assert!(p.reset_v2());
+        p.update(20.0);
+        assert_eq!(p.events.len(), 3);
+        p.update(21.0);
+        assert!(matches!(p.events.last().unwrap().inner, EventInner::ComboBreak));
+    }
 
     #[test]
     fn reset_v2_reuses_frames_and_matches_a_fresh_processor() {

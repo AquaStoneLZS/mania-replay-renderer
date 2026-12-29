@@ -36,6 +36,64 @@ fn tap(delta: i32) -> GameplayEvent {
     }
 }
 
+#[test]
+fn lazer_rounds_the_unmodded_score_then_the_modded_score_to_even() {
+    use osr_reply_loader::hub::ScoreMode;
+    use osr_reply_loader::mods::{bits::HALF_TIME, ReplayMods};
+
+    let mods = ReplayMods(HALF_TIME);
+    assert_eq!(mods.score_multiplier(ScoreMode::V1, Some(0.3)), 0.5);
+    assert_eq!(mods.score_multiplier(ScoreMode::V2, Some(0.3)), 0.5);
+    assert_eq!(mods.score_multiplier(ScoreMode::Lazer, None), 0.5);
+    assert_eq!(mods.score_multiplier(ScoreMode::Lazer, Some(0.3)), 0.3);
+    // First MAX of 13: 69857.43 -> 69857 -> 34928.5 -> 34928.
+    let mut hub = HubCalculator::new(13, 0.5, 8.0, 1.0, 4);
+    hub.set_mode(ScoreMode::Lazer);
+    hub.apply(&od8(), &tap(0));
+    assert_eq!(hub.snapshot().score, 34_928.0);
+}
+
+#[test]
+fn v1_bonus_recovers_on_the_hit_after_each_384_combo_even_on_miss() {
+    let judge = od8();
+    for combo in [384, 768] {
+        for delta in [60, 400] {
+            let mut hub = HubCalculator::new(1000, 1.0, 8.0, 1.0, 4);
+            for _ in 1..combo {
+                hub.apply(&judge, &tap(0));
+            }
+            hub.apply(&judge, &tap(60));
+            let before = hub.snapshot().score;
+            hub.apply(&judge, &tap(delta));
+            let gain = if delta == 400 { 0.0 } else { 562.5 };
+            assert!((hub.snapshot().score - before - gain).abs() < 1e-6);
+            hub.apply(&judge, &tap(0));
+            assert!((hub.snapshot().score - before - gain - 1000.0).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn v1_held_ticks_cross_the_bonus_boundary_without_hud_sampling() {
+    let judge = od8();
+    let mut hub = HubCalculator::new(1000, 1.0, 8.0, 1.0, 4);
+    for _ in 0..382 {
+        hub.apply(&judge, &tap(60));
+    }
+    hub.apply(&judge, &GameplayEvent {
+        time: 100.0, column: 1,
+        inner: EventInner::Hold {
+            delta: 0.0, missed: false, head_time: 100.0, tail_time: 900.0, dropped_before: false,
+        },
+    });
+    for time in [200.0, 300.0, 400.0] {
+        hub.apply(&judge, &GameplayEvent { time, column: 1, inner: EventInner::HoldTick });
+    }
+    let before = hub.snapshot().score;
+    hub.apply(&judge, &GameplayEvent { time: 430.0, ..tap(0) });
+    assert!((hub.snapshot().score - before - 1000.0).abs() < 1e-6);
+}
+
 fn judgement_events(judgements: &[usize]) -> Vec<GameplayEvent> {
     // 判定索引 → delta（OD8 整数域档内代表值：300g≤16 / 300≤40 / 200≤73 / 100≤103 / 50≤127）
     let deltas = [0i32, 30, 90, 140, 170];
@@ -184,7 +242,11 @@ fn ln_scores_through_the_merged_judgement() {
             tail_time: 3500.0,
         },
     };
-    let events = vec![hold, release];
+    let mut events = vec![hold];
+    for time in [3100.0, 3200.0, 3300.0, 3400.0] {
+        events.push(GameplayEvent { time, column: 0, inner: EventInner::HoldTick });
+    }
+    events.push(release);
     let objects = 1; // stable LN 合并判定 = 一个计分对象
 
     let mut hub = HubCalculator::new(objects, 1.0, 8.0, 1.0, 4);
@@ -194,46 +256,30 @@ fn ln_scores_through_the_merged_judgement() {
     // 单对象 MAX：unit = 1e6×0.5/1 = 500,000；base 500,000 + bonus 500,000×32×10/320 = 500,000。
     assert!((hub.snapshot().score - 1_000_000.0).abs() < 1e-6);
     assert_eq!(hub.snapshot().counts, [1, 0, 0, 0, 0, 0], "LN merges into ONE MAX judgement (Release carries it)");
-    // LN = 1 combo 单位（头命中 +1；尾非 miss 不再加）。hold 3000→3500
-    // 折入 tick：锚定格点 3100..3400（早于松手帧 3500）→ 4 个 → combo = 5。
+    // Four held polls and one merged tail judgement.
     assert_eq!(hub.snapshot().max_combo, 5, "LN 1 单位 + 100ms 格点");
 }
 
-/// hold tick 语义：100ms 格点（锚=press/regrab，格点 ∈ [head, tail]
-/// 且早于松手帧）、仅 combo（不进分/acc）、断连归零、按住中逐帧可见。
 #[test]
-fn hold_ticks_accrue_per_100ms_and_stay_out_of_score() {
-    use osr_reply_loader::judge::{EventInner as EI, GameplayEvent};
-    let judge = ManiaJudge::create(8.0, WindowMode::NoMod).unwrap();
-    let ev = |time: f32, inner: EI| GameplayEvent { time, column: 0, inner };
-
-    let mut hub = HubCalculator::new(1, 1.0, 8.0, 1.0, 4);
-    // 头命中 t=0（尾 550）
-    hub.apply(&judge, &ev(0.0, EI::Hold { delta: 0.0, missed: false, head_time: 0.0, tail_time: 550.0, dropped_before: false }));
-    assert_eq!(hub.snapshot().combo, 1, "LN 头 = 1 单位");
-    // 按住至 250ms：active tick = floor(250/100) = 2 → 显示 3；max 同步
-    let d = hub.display(250.0);
-    assert_eq!(d.combo, 3, "按住中 tick 逐帧可见");
-    assert_eq!(hub.snapshot().max_combo, 3, "max combo 含 tick");
-    // 分数/acc/counts 不吃 tick（LN 头无计分判定）
-    assert_eq!(hub.snapshot().score, 0.0);
-    assert_eq!(hub.snapshot().counts, [0, 0, 0, 0, 0, 0]);
-    // 尾 t=550 释放（非 miss）：折入格点 100..500 共 5 个 tick → combo 6
-    hub.apply(&judge, &ev(550.0, EI::Release {
-        release_delta: 0.0, head_ref_delta: 0.0, ln_len_minus_1: 0.0,
-        held: false, dropped: false, missed: false, missed_head: false,
-        tail_time: 550.0,
-    }));
-    assert_eq!(hub.snapshot().combo, 6, "1 单位 + 5 tick（格点 < 松手帧）");
-    assert_eq!(hub.snapshot().max_combo, 6);
-
-    // 断连：tick 与 combo 一并归零
-    let mut hub2 = HubCalculator::new(1, 1.0, 8.0, 1.0, 4);
-    hub2.apply(&judge, &ev(0.0, EI::Hold { delta: 0.0, missed: false, head_time: 0.0, tail_time: 550.0, dropped_before: false }));
-    // t=100 的 tick 在按住中已把 combo 抬到 2（同帧 drop 也折入 max，峰值保留）。
-    hub2.apply(&judge, &ev(200.0, EI::DropHold));
-    assert_eq!(hub2.snapshot().combo, 0, "drop 归零");
-    assert_eq!(hub2.snapshot().max_combo, 2, "峰值真实发生过，max 保留");
+fn v1_ticks_are_not_recredited_after_a_break_in_another_column() {
+    use osr_reply_loader::judge::{note_data, Processor};
+    let chart = Beatmap::parse(&OD8_CHART.replace(
+        "448,192,10000,1,0,0:0:0:0:",
+        "64,192,1000,128,0,1500:0:0:0:\n192,192,1100,1,0,0:0:0:0:",
+    )).unwrap();
+    let frames = [(1000, 1), (1100, 1), (1200, 1), (1210, 1), (1300, 1), (1500, 0)];
+    let mut p = Processor::new_with_frames(od8(), note_data(&chart).unwrap(), 1.0, &frames, &frames);
+    p.process_entire();
+    let mut hub = HubCalculator::new(2, 1.0, 8.0, 1.0, 4);
+    let combos: Vec<_> = p.events.iter().map(|ev| {
+        hub.apply(p.judge(), ev);
+        hub.snapshot().combo
+    }).collect();
+    assert_eq!(combos, [0, 1, 2, 0, 1, 2]);
+    assert_eq!(hub.tick_granted, 3);
+    assert_eq!(hub.snapshot().counts, [1, 0, 0, 0, 0, 1]);
+    assert_eq!(hub.snapshot().max_combo, 2);
+    assert_eq!(hub.display(2000.0).combo, 2);
 }
 
 /// rank 纯 acc 制阈值（wiki Gameplay/Grade mania 表）：SS=100% 精确 /

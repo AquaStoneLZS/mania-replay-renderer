@@ -291,6 +291,63 @@ impl Replay {
         (counts.map(|n| n as u16) == header).then_some(counts)
     }
 
+    /// Lazer source (2026.1117.0-lazer, MIT):
+    /// osu.Game.Rulesets.Mania/Scoring/ManiaScoreMultiplierCalculator.cs and
+    /// osu.Game/Rulesets/Scoring/ScoreMultiplierCalculator.cs. The mod list
+    /// in osu.Game/Scoring/Legacy/LegacyReplaySoloScoreInfo.cs supersedes the
+    /// legacy mask, which cannot represent Daycore or custom speed settings.
+    pub fn lazer_score_multiplier(&self) -> Option<f64> {
+        if self.mode != 3 {
+            return None;
+        }
+        let info: serde_json::Value = serde_json::from_str(self.score_info_json.as_deref()?).ok()?;
+        let mut seen = std::collections::HashSet::new();
+        let mut multiplier = 1.0;
+        for item in info.get("mods")?.as_array()? {
+            let acronym = item.get("acronym")?.as_str()?;
+            if acronym.is_empty() || !seen.insert(acronym) {
+                return None;
+            }
+            multiplier *= match acronym {
+                "EZ" | "NF" | "DA" | "WU" | "WD" | "AS" => 0.5,
+                "NR" | "CS" | "HO" => 0.9,
+                "HT" | "DC" => {
+                    let (default, min, max) = RateMod::speed_range(acronym)?;
+                    let speed = match item.get("settings") {
+                        Some(settings) => match settings.as_object()?.get("speed_change") {
+                            Some(speed) => speed.as_f64()?.clamp(min, max),
+                            None => default,
+                        },
+                        None => default,
+                    };
+                    // Preserve the two subexpressions in f64. At 0.75x the
+                    // result is just below 0.3, which affects half-point ties.
+                    0.6 + ((speed * 10.0).trunc() / 10.0 - 1.0)
+                }
+                "CL" if self.osu_version < 30_000_017 => 0.96,
+                "1K" | "2K" | "3K" | "4K" | "5K" | "6K" | "7K" | "8K" | "9K" | "10K" => {
+                    self.lazer_key_multiplier(info.get("client_version").and_then(|v| v.as_str()))
+                }
+                _ => 1.0,
+            };
+        }
+        Some(multiplier)
+    }
+
+    // ManiaScoreMultiplierCalculator.keyModMultiplier uses the client
+    // build for local scores and the UTC timestamp for older server replays.
+    fn lazer_key_multiplier(&self, client: Option<&str>) -> f64 {
+        let old = if let Some(version) = client.filter(|s| !s.is_empty()) {
+            let mut parts = version.split('.');
+            let year = parts.next().and_then(|s| s.parse::<i32>().ok());
+            let month_day = parts.next().and_then(|s| s.parse::<i32>().ok());
+            year.zip(month_day).is_some_and(|build| build < (2025, 718))
+        } else {
+            self.timestamp_ticks < 638_883_936_000_000_000 // 2025-07-18 00:00 UTC
+        };
+        if old { 1.0 } else { 0.9 }
+    }
+
     /// The rate mod as `LegacyScoreDecoder` reads it: lazer's score info
     /// replaces the legacy mask; settings it omits keep their defaults.
     /// A stable mask has NC over DT (DT bit set alongside), then HT.
@@ -626,6 +683,24 @@ mod tests {
     }
 
     #[test]
+    fn v2_polls_keep_repeated_masks_separate_from_key_edges() {
+        use crate::judge::{decode_osr_key_events, decode_stable_frames};
+        let mut replay = blank(1 << 29, None);
+        // A recorded idle sample precedes a press in the file but follows
+        // it on the clock. It must never inject a release at 1004.
+        replay.frames = [(1000, 0), (4, 0), (-1, 2), (3, 2), (-12345, 0)].into_iter()
+            .map(|(delta_ms, mask)| Frame { delta_ms, x: mask as f32, y: 0.0, buttons: 0 })
+            .collect();
+        assert_eq!(decode_osr_key_events(&replay), [(1000, 0), (1003, 2)]);
+        assert_eq!(decode_stable_frames(&replay), [(1000, 0), (1004, 0), (1003, 2), (1006, 2)]);
+        replay.mods = 0;
+        assert_eq!(decode_stable_frames(&replay).len(), 4);
+        replay.mods = 1 << 29;
+        replay.score_info_json = Some("{}".into());
+        assert!(decode_stable_frames(&replay).is_empty());
+    }
+
+    #[test]
     fn column_order_follows_mirror_and_random() {
         use crate::mods::bits::{MIRROR, RANDOM};
         let order = |mods: u32, json: Option<&str>| blank(mods, json).column_order(4);
@@ -671,6 +746,52 @@ mod tests {
         assert_eq!(replay.native_score_mode(), "v2");
         replay.score_info_json = Some("{}".to_string());
         assert_eq!(replay.native_score_mode(), "lazer");
+    }
+
+    #[test]
+    fn lazer_multiplier_requires_mania_score_info_and_replaces_the_mask() {
+        let multiplier = |json| blank(crate::mods::bits::HALF_TIME, json).lazer_score_multiplier();
+        assert_eq!(multiplier(None), None);
+        for bad in ["not json", "{}", r#"{"mods":[{}]}"#, r#"{"mods":[{"acronym":"NF"},{"acronym":"NF"}]}"#] {
+            assert_eq!(multiplier(Some(bad)), None);
+        }
+        let mut other = blank(0, Some(r#"{"mods":[]}"#));
+        other.mode = 0;
+        assert_eq!(other.lazer_score_multiplier(), None);
+        assert_eq!(multiplier(Some(r#"{"mods":[]}"#)), Some(1.0));
+        let mods = r#"{"mods":[{"acronym":"EZ"},{"acronym":"NF"},{"acronym":"CS"},{"acronym":"DT"}]}"#;
+        assert_eq!(multiplier(Some(mods)), Some(0.225));
+    }
+
+    #[test]
+    fn lazer_slow_mods_use_the_speed_decile_before_rounding_the_score() {
+        let dc = blank(0, Some(r#"{"mods":[{"acronym":"DC"}]}"#));
+        let factor = dc.lazer_score_multiplier().unwrap();
+        assert_eq!((834_178.0 * factor).round_ties_even(), 250_253.0);
+        assert_eq!((929_085.0 * factor).round_ties_even(), 278_725.0);
+        for (speed, expected) in [(0.8, 0.4), (0.85, 0.4), (0.9, 0.5), (0.95, 0.5)] {
+            let info = format!(r#"{{"mods":[{{"acronym":"HT","settings":{{"speed_change":{speed}}}}}]}}"#);
+            assert_eq!(blank(0, Some(&info)).lazer_score_multiplier(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn lazer_classic_and_key_mods_use_different_version_cutoffs() {
+        let mut classic = blank(0, Some(r#"{"mods":[{"acronym":"CL"}]}"#));
+        classic.osu_version = 30_000_016;
+        assert_eq!(classic.lazer_score_multiplier(), Some(0.96));
+        classic.osu_version += 1;
+        assert_eq!(classic.lazer_score_multiplier(), Some(1.0));
+
+        let mut key = blank(0, Some(r#"{"mods":[{"acronym":"10K"}]}"#));
+        key.timestamp_ticks = 638_883_935_999_999_999;
+        assert_eq!(key.lazer_score_multiplier(), Some(1.0));
+        key.timestamp_ticks += 1;
+        assert_eq!(key.lazer_score_multiplier(), Some(0.9));
+        for (version, expected) in [("2025.717.0", 1.0), ("2025.718.0-lazer", 0.9)] {
+            let info = format!(r#"{{"client_version":"{version}","mods":[{{"acronym":"4K"}}]}}"#);
+            assert_eq!(blank(0, Some(&info)).lazer_score_multiplier(), Some(expected));
+        }
     }
 
     #[test]

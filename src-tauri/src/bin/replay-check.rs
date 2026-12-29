@@ -22,7 +22,7 @@ use md5::{Digest, Md5};
 
 use osr_reply_loader::hub::ScoreMode;
 use osr_reply_loader::judge::{
-    decode_osr_key_events, note_data, EventInner, ManiaJudge, Processor, WindowSet,
+    decode_osr_key_events, decode_stable_frames, note_data, EventInner, ManiaJudge, Processor, WindowSet,
 };
 use osr_reply_loader::mods::ReplayMods;
 use osr_reply_loader::osr::Replay;
@@ -132,6 +132,11 @@ fn main() -> ExitCode {
     );
 
     let mut failures = 0;
+    let mut checked = 0;
+    let mut exact_counts = 0;
+    let mut exact_scores = 0;
+    let mut exact_combos = 0;
+    let mut exact_all = 0;
     for path in &replays {
         let verdict = (|| -> Result<&'static str, String> {
             let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -184,7 +189,10 @@ fn main() -> ExitCode {
             notes.reorder_columns(&replay.column_order(notes.keys)?);
             judge.set_rate(rate);
             let keys = key_events(&replay);
-            let mut processor = Processor::new(judge.clone(), notes.clone(), rate, &keys);
+            let frames = decode_stable_frames(&replay);
+            let mut processor = Processor::new_with_frames(
+                judge.clone(), notes.clone(), rate, &keys, &frames,
+            );
             processor.process_entire();
             if window_set == WindowSet::Lazer {
                 if let Some(target) = replay.lazer_counts() {
@@ -212,7 +220,7 @@ fn main() -> ExitCode {
                     let j2 = ManiaJudge::create(od as f32, mods.window_mode())
                         .map_err(|e| e.to_string())?;
                     let n2 = notes.clone();
-                    let mut p2 = Processor::new(j2, n2, rate, &key_events(&replay));
+                    let mut p2 = Processor::new_with_frames(j2, n2, rate, &keys, &frames);
                     p2.process_entire();
                     let mut sc2 = ScoreProcessor::default();
                     sc2.process(p2.judge(), &p2.events);
@@ -230,7 +238,7 @@ fn main() -> ExitCode {
                 &processor.events,
                 notes.keys,
                 mods.hp_drain(chart.hp_drain),
-                osr_reply_loader::hub::mod_multiplier(mods.hub_mods(score_mode)),
+                mods.score_multiplier(score_mode, replay.lazer_score_multiplier()),
             );
             let mut hub0 = hub_params0.calculator();
             // 计分体系：按 --score-mode 切 hub 的公式（V1/V2/Lazer）。
@@ -238,21 +246,16 @@ fn main() -> ExitCode {
             let judge_ref0 = processor.judge();
             for ev in &processor.events {
                 hub0.apply(judge_ref0, ev);
-                // 与运行时同口径：每事件后 display（按住段的实时 tick 折入
-                // max_combo——settle-only 会丢"未结算段"的峰值）。
-                hub0.display(ev.time);
             }
             let hub_score_last = hub0.snapshot().score;
 
-            // --hub-max 诊断：hub 口径 max combo（含 100ms hold tick），
-            // 供 stable 结算页对拍（判别 tick 锚定：头锚 vs 全局网格）。
+            // Include V1 ticks in peak combo, separately from LN head and tail misses.
             if hub_max {
                 let mut hub = hub_params0.calculator();
                 hub.set_mode(score_mode);
                 let judge_ref = processor.judge();
                 let mut last_t = 0.0f32;
-                // 追踪 combo 下降：判定类事件的 combo 应 +1 或折 tick，
-                // 不增即异常；记录前 40 条。
+                // Trace up to 40 combo decreases.
                 let mut drops_log: Vec<(usize, u8, f32, i32, i32)> = Vec::new();
                 let mut prev_c = 0i32;
                 for (idx, ev) in processor.events.iter().enumerate() {
@@ -263,10 +266,11 @@ fn main() -> ExitCode {
                         EventInner::Hit { .. } => 0u8,
                         EventInner::Hold { .. } => 1,
                         EventInner::Release { .. } => 2,
-                        EventInner::DropHold => 3,
+                        EventInner::DropHold | EventInner::RepeatDropHold => 3,
                         EventInner::RegrabHold => 4,
                         EventInner::GhostTap => 5,
                         EventInner::ComboBreak => 6,
+                        EventInner::HoldTick => 7,
                     };
                     let c = hub.snapshot().combo;
                     if c < prev_c && drops_log.len() < 40 {
@@ -281,7 +285,7 @@ fn main() -> ExitCode {
                 let ln_total = processor
                     .events
                     .iter()
-                    .filter(|e| matches!(e.inner, EventInner::Hold { missed: false, .. }))
+                    .filter(|e| matches!(e.inner, EventInner::Hold { .. }))
                     .count();
                 let head_miss = processor
                     .events
@@ -289,7 +293,7 @@ fn main() -> ExitCode {
                     .filter(|e| {
                         matches!(
                             e.inner,
-                            EventInner::Hold { missed: true, .. } | EventInner::Hit { missed: true, .. }
+                            EventInner::Hold { missed: true, .. }
                         )
                     })
                     .count();
@@ -316,10 +320,11 @@ fn main() -> ExitCode {
                         EventInner::Hit { .. } => 0,
                         EventInner::Hold { .. } => 1,
                         EventInner::Release { .. } => 2,
-                        EventInner::DropHold => 3,
+                        EventInner::DropHold | EventInner::RepeatDropHold => 3,
                         EventInner::RegrabHold
                         | EventInner::GhostTap
                         | EventInner::ComboBreak => 4,
+                        EventInner::HoldTick => continue,
                     }] += 1;
                 }
                 println!(
@@ -340,8 +345,7 @@ fn main() -> ExitCode {
 
             // 诊断：事件级判定序列（grade 序 + 头尾 delta），供离线比对
             // score 公式。
-            // kind 编码：H=Hit R=Release D=LN头 X=drop G=重抓 T=幽灵点；
-            // grade 255 = 无计分判定（LN 头判定由 R 携带），5 = miss。
+            // K is a V1 held tick, B a repeated combo break. Neither has a grade.
             if dump_grades {
                 for (idx, ev) in processor.events.iter().enumerate() {
                     let (kind, grade, hd, rd) = match &ev.inner {
@@ -364,10 +368,11 @@ fn main() -> ExitCode {
                             *head_ref_delta,
                             *release_delta,
                         ),
-                        EventInner::DropHold => ('X', 255, f32::NAN, f32::NAN),
+                        EventInner::DropHold | EventInner::RepeatDropHold => ('X', 255, f32::NAN, f32::NAN),
                         EventInner::RegrabHold => ('G', 255, f32::NAN, f32::NAN),
                         EventInner::GhostTap => ('T', 255, f32::NAN, f32::NAN),
                         EventInner::ComboBreak => ('B', 255, f32::NAN, f32::NAN),
+                        EventInner::HoldTick => ('K', 255, f32::NAN, f32::NAN),
                     };
                     println!(
                         "G {} {} {} {:.2} {:.2} {}",
@@ -438,11 +443,15 @@ fn main() -> ExitCode {
                 judge.od,
                 chart_path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
             );
-            // best_combo 用 hub 口径（stable 语义：LN 合并判定 + 100ms hold
-            // tick 逐格门；ScoreProcessor 的 combo 头尾双计、与 stable 不
-            // 符，勿用作 best_combo）。combo 偏差信息性输出——暂不进
-            // PASS/FAIL 判据。
+            // Compare the same combo as the HUD, separately from the grade verdict.
             let hub_combo = hub0.snapshot().max_combo;
+            let combo_match = hub_combo == i32::from(replay.max_combo);
+            let score_match = hub_score_last.round_ties_even() == f64::from(replay.total_score);
+            checked += 1;
+            exact_counts += i32::from(all_match);
+            exact_scores += i32::from(score_match);
+            exact_combos += i32::from(combo_match);
+            exact_all += i32::from(all_match && score_match && combo_match);
             println!(
                 "  ours  (300g/300/200/100/50/miss): {counts:?} acc={:.2}% best_combo={} (hub)",
                 hub0.snapshot().acc * 100.0,
@@ -483,6 +492,10 @@ fn main() -> ExitCode {
         let [hit, miss, offer_hit, offer_miss] = skip_tally;
         println!("skip target: {hit} match / {miss} differ; skip offered: {offer_hit} match / {offer_miss} differ");
         failures += miss + offer_miss;
+    } else if checked > 0 {
+        println!(
+            "exact: checked={checked} counts={exact_counts} score={exact_scores} max_combo={exact_combos} all={exact_all}"
+        );
     }
 
     if failures > 0 {

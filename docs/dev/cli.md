@@ -63,7 +63,7 @@ render-frame <谱面.osu> <皮肤目录> <键数> <时刻 ms> <输出.png> [选�
 ## replay-check：对账
 
 ```
-replay-check [--songs <谱面目录>] [--score-mode v1|v2|lazer] [--hub-max] <回放.osr> ...
+replay-check [--songs <谱面目录>] [--score-mode v1|v2|lazer] [--hub-max] [--dump-grades] <回放.osr> ...
 ```
 
 对每条 `.osr`：解析，按谱面 MD5 在谱面目录（默认 `testdata/songs`）里自动找到谱面，重判一遍，再和 `.osr` 头里记录的六档计数逐项比。
@@ -75,8 +75,9 @@ replay-check [--songs <谱面目录>] [--score-mode v1|v2|lazer] [--hub-max] <�
 | `FAIL` | 其它情况 |
 
 - `--score-mode` 换计分规则；lazer 模式下会先打印分配前的六档 `raw` 和估算调整的尾判数。
+- 批次末尾的 `exact` 只统计成功完成重判的回放。`checked` 是分母，`counts`、`score`、`max_combo` 分别统计六档、整数总分、最高连击完全一致的份数，`all` 要求三项同时一致。`PASS*` 不算六档完全一致。分数和连击差异不改变原有退出码。
 - `--hub-max` 另外按 HUD 的口径算最大连击。
-- `--dump-grades` 打印逐事件的判定序列。
+- `--dump-grades` 打印逐事件的判定序列。`K` 为 V1 长条持续连击，`B` 为重复断连，两者都用 255 表示没有独立判定。
 - `--sweep-od` 把 OD 从 0 扫到 10，看哪个 OD 能复现 stable 记录的结果。
 - `--skip-check <HitPosition>` 核对前奏跳过的落点：拿回放里记录的跳转时刻和渲染器按谱面算出的落点比，要给皮肤的 `HitPosition`。
 - 退出码：0 = 全部 `PASS` / `PASS*`，1 = 有 `FAIL` 或出错，2 = 用法错误。
