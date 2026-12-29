@@ -6,6 +6,8 @@
 
 **回放帧**。`judge/v2.rs` 按文件顺序读取原始回放帧，保留连续相同的按键状态、同一毫秒内的多次变化以及局部时间倒退。只有没有完整帧的输入或录制结束后才补阈值。每帧按物件起始时间处理，同刻按谱面书写顺序处理，换列保留原顺序。录制中的长间隔可能跨过完整物件，必须先处理尚未判定的物件再移出活动范围。
 
+**断连顺序**。若已掉落的长条在两条记录之间[进入置灰区间](13-ln-release-harmony.md)，推算出的断连在当前帧所有列的判定之前生效。若等到遍历该列时才断连，会错误清掉同帧前面几列刚建立的连击。回归测试见 `stable_inferred_break_precedes_another_columns_release`。
+
 **分数核对**。长条掉落与重抓之间，即使按键状态没变，轮询也可能再次中断刚建立的连击。删掉这类帧、插入额外的阈值帧或按列号重排同刻物件，都可能保留相同的六档和最高连击，却改变后续判定的连击权重。回归测试见 `recorded_poll_breaks_combo_between_drop_and_regrab_without_new_input` 和 `recorded_gaps_expire_notes_in_chart_order_on_the_next_poll`。
 
 **纪律**：V2 的语义改动以 `replay-check --score-mode v2` 跑全量 V2 回放为准，单样本拟合不算数。

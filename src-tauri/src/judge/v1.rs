@@ -21,6 +21,7 @@ struct Object {
 
 pub(super) struct Engine {
     frames: Vec<(i64, u16)>,
+    recorded_len: usize,
     pos: usize,
     mask: u16,
     row: usize,
@@ -82,6 +83,7 @@ impl Engine {
         }
         Self {
             frames,
+            recorded_len: recorded.len(),
             pos: 0,
             mask: 0,
             row: 0,
@@ -168,6 +170,25 @@ impl Engine {
     fn poll(&mut self, p: &mut Processor, now: i64, time: f32, down: u16) {
         let mut press = self.read_input(p, time, down);
         self.activate(p, now);
+        // If a drop latched between records, its combo break precedes
+        // every hit of this frame. The next real press can still regrab it.
+        for o in &mut self.active {
+            if o.tail.is_some() && !o.dimmed && o.next_tick.is_none()
+                && down & (1 << o.column) == 0
+                && now > o.start + self.w50 && now < o.end + self.w100
+                && p.hold(o.column, o.row).is_some_and(|rt| rt.release.is_some())
+                && super::dropped_hold_dimmed(
+                    &self.frames[..self.recorded_len], self.pos, o.start + self.w50, o.end - self.w50,
+                )
+            {
+                o.dimmed = true;
+                p.events.push(GameplayEvent {
+                    time,
+                    column: o.column,
+                    inner: EventInner::ComboBreak,
+                });
+            }
+        }
         let mut consumed = 0u16;
         self.active.retain_mut(|o| {
             if now < o.start - self.gate {
@@ -234,7 +255,7 @@ impl Engine {
             } else if holding {
                 o.next_tick = None;
                 p.release_or_drop(time, k, o.row, now as f32);
-                o.dimmed = now >= o.start + self.w50;
+                o.dimmed = now > o.start + self.w50;
             } else if !o.dimmed && (accepted || now >= o.start + self.w50) {
                 if !accepted {
                     o.miss_head(p, time);
@@ -248,7 +269,7 @@ impl Engine {
                         inner: EventInner::ComboBreak,
                     });
                 }
-                o.dimmed = now >= o.start + self.w50;
+                o.dimmed = !accepted || now > o.start + self.w50;
             }
             now < o.start || p.rows[tail].status[k] != HitFlag::ReleaseAccepted
         });

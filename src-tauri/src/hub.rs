@@ -9,10 +9,8 @@
 //!   clamp[0,100]、**先更新 bonus 再按新 bonus 计分**。自检锚
 //!   点：全 MAX FC = 恰 1,000,000；全 300 FC = 968,750（与物件数无关）
 //!   ——两条单测封死。LN = 1 次结算（Release 携带合并判定）。
-//! - **HP：mania 零被动掉血**（stable 官方 bug 被 lazer 原样保留），
-//!   血量 100% 判定驱动；逐判定增量表只依赖 HP 值；
-//!   `HpMultiplierNormal` 逐图满分模拟迭代预计算（确定性）；
-//!   fail = 触 0 即终（pass 成绩曲线恒 >0）。
+//! - HP has no passive drain. V1 applies the merged grade once and
+//!   grants a separate, unscaled recovery for each sustained hold tick.
 //! - V1 combo includes the tail and recorded ticks after a press or regrab.
 //!   Ticks count towards bonus recovery but have no judgement of their own.
 
@@ -177,12 +175,16 @@ fn hp_ln_half_miss(drain_rate: f64) -> f64 {
 /// 满分模拟 = 每个判定对象都按 PERFECT 计（lazer 按 beatmap 结构模拟，
 /// 与玩家表现无关 → 确定性）。
 pub fn hp_multiplier(events: &[GameplayEvent], drain_rate: f64) -> f64 {
-    let thresholds = hp_thresholds(drain_rate);
-    // 满分模拟的事件权重：每个 Hit/Release/Hold 对象各一次 PERFECT 回血。
+    // V1 has a single recovery per LN in the perfect-play simulation.
     let objects = events
         .iter()
-        .filter(|ev| matches!(ev.inner, EventInner::Hit { .. } | EventInner::Hold { .. } | EventInner::Release { .. }))
+        .filter(|ev| matches!(ev.inner, EventInner::Hit { .. } | EventInner::Release { .. }))
         .count();
+    hp_multiplier_for_objects(objects, drain_rate)
+}
+
+fn hp_multiplier_for_objects(objects: usize, drain_rate: f64) -> f64 {
+    let thresholds = hp_thresholds(drain_rate);
     if objects == 0 {
         return 1.0;
     }
@@ -259,7 +261,7 @@ impl HubParams {
             total_scoring_objects,
             mod_multiplier,
             drain_rate,
-            hp_multiplier: hp_multiplier(events, drain_rate),
+            hp_multiplier: hp_multiplier_for_objects(total_scoring_objects, drain_rate),
             keys,
         }
     }
@@ -595,8 +597,9 @@ impl HubCalculator {
         let recovery = !v2 && self.combo > 0 && self.combo % 384 == 0;
         let scored = matches!(ev.inner, EventInner::Hit { .. } | EventInner::Release { .. })
             || (v2 && matches!(ev.inner, EventInner::Hold { .. }));
+        let judgement = judge.judgement_of_event(ev);
         if scored {
-            if let Some(j) = judge.judgement_of_event(ev) {
+            if let Some(j) = judgement {
                 // 计数与 300 制点比（V1 的 acc/显示沿用；V2/V3 的显示走
                 // display_acc 的 305 支）——各体系共用同一六桶累加。
                 self.counts[j.min(5)] += 1;
@@ -640,7 +643,7 @@ impl HubCalculator {
             }
             EventInner::DropHold | EventInner::ComboBreak => -1,
             EventInner::Hold { missed: true, .. } if !v2 => -1,
-            _ if scored => match judge.judgement_of_event(ev) {
+            _ if scored => match judgement {
                 Some(DEFAULT_JUDGEMENT) => -1,
                 Some(_) => 1,
                 None => 0,
@@ -665,7 +668,7 @@ impl HubCalculator {
         //      DT/HR/HD/FL 不改 V2 mania 分数）。组合份累加用**判定后
         //      combo**。----
         if v2 {
-            if let Some(j) = judge.judgement_of_event(ev) {
+            if let Some(j) = judgement {
                 if scored && j != DEFAULT_JUDGEMENT {
                     self.v2_combo_sum +=
                         V2_COMBO_HIT_VALUE[j.min(5)] * v2_combo_weight(self.combo as f64);
@@ -712,11 +715,17 @@ impl HubCalculator {
             self.acc_marks.push(ev.time, self.display_acc());
         }
 
-        // ---- HP（mania 零被动掉血；LN 头/尾半额 miss = lazer 拆分语义）----
+        // V1 uses the same merged grade as the score. Drops only break combo.
+        // V2 and lazer keep their split head and tail penalties.
         let dr = self.drain_rate;
         let delta = match &ev.inner {
+            EventInner::HoldTick if !v2 => (0.5 - 0.05 * dr) / 200.0,
+            _ if !v2 && scored => judgement.map_or(0.0, |j| {
+                hp_increase(HubJudgement::from_index(j), dr, self.hp_multiplier)
+            }),
+            _ if !v2 => 0.0,
             EventInner::Hit { missed, .. } => {
-                let j = HubJudgement::from_index(judge.judgement_of_event(ev).unwrap_or(DEFAULT_JUDGEMENT));
+                let j = HubJudgement::from_index(judgement.unwrap_or(DEFAULT_JUDGEMENT));
                 if *missed {
                     -(dr + 1.0) * 0.0075
                 } else {
@@ -737,7 +746,7 @@ impl HubCalculator {
                 } else if *missed {
                     hp_ln_half_miss(dr) // 尾 miss（overhold/掉落）
                 } else {
-                    let j = HubJudgement::from_index(judge.judgement_of_event(ev).unwrap_or(DEFAULT_JUDGEMENT));
+                    let j = HubJudgement::from_index(judgement.unwrap_or(DEFAULT_JUDGEMENT));
                     hp_increase(j, dr, self.hp_multiplier)
                 }
             }
@@ -955,6 +964,54 @@ mod tests {
         assert!(hub.score_marks.marks.is_empty());
         assert!(hub.acc_marks.marks.is_empty());
         assert_eq!(hub.display(800.0).combo, 3);
+    }
+
+    #[test]
+    fn v1_hp_recovers_on_ticks_and_applies_only_the_merged_grade() {
+        let judge = ManiaJudge::create(8.0, crate::judge::WindowMode::NoMod).unwrap();
+        let mut hub = HubCalculator::new(3, 1.0, 8.0, 4.0, 4);
+        let mut check = |time, inner, hp: f64| {
+            hub.apply(&judge, &GameplayEvent { time, column: 0, inner });
+            assert!((hub.snapshot().hp - hp).abs() < 1e-10, "HP at {time} ms");
+        };
+        check(0.0, EventInner::Hit { delta: 400.0, missed: true, note_time: 0.0 }, 0.9325);
+        check(200.0, EventInner::Hold {
+            delta: 0.0, missed: false, head_time: 200.0, tail_time: 900.0, dropped_before: false,
+        }, 0.9325);
+        check(300.0, EventInner::HoldTick, 0.933);
+        check(400.0, EventInner::DropHold, 0.933);
+        check(500.0, EventInner::RegrabHold, 0.933);
+        check(600.0, EventInner::RepeatDropHold, 0.933);
+        check(700.0, EventInner::ComboBreak, 0.933);
+        check(900.0, EventInner::Release {
+            head_ref_delta: 0.0, release_delta: 0.0, ln_len_minus_1: 699.0,
+            held: false, dropped: true, missed: false, missed_head: false, tail_time: 900.0,
+        }, 0.9362);
+        check(1200.0, EventInner::Hold {
+            delta: 200.0, missed: true, head_time: 1000.0, tail_time: 1400.0, dropped_before: false,
+        }, 0.9362);
+        check(1600.0, EventInner::Release {
+            head_ref_delta: 200.0, release_delta: 200.0, ln_len_minus_1: 399.0,
+            held: false, dropped: true, missed: true, missed_head: true, tail_time: 1400.0,
+        }, 0.8687);
+    }
+
+    #[test]
+    fn split_modes_keep_their_head_penalty_and_ignore_v1_ticks() {
+        for (mode, set) in [(ScoreMode::V2, WindowSet::ScoreV2), (ScoreMode::Lazer, WindowSet::Lazer)] {
+            let judge = ManiaJudge::create_with(8.0, crate::judge::WindowMode::NoMod, set).unwrap();
+            let mut hub = HubCalculator::new(2, 1.0, 8.0, 4.0, 4);
+            hub.set_mode(mode);
+            hub.apply(&judge, &GameplayEvent {
+                time: 200.0, column: 0,
+                inner: EventInner::Hold {
+                    delta: 200.0, missed: true, head_time: 0.0, tail_time: 900.0, dropped_before: false,
+                },
+            });
+            assert!((hub.snapshot().hp - 0.96625).abs() < 1e-10);
+            hub.apply(&judge, &GameplayEvent { time: 300.0, column: 0, inner: EventInner::HoldTick });
+            assert!((hub.snapshot().hp - 0.96625).abs() < 1e-10);
+        }
     }
 
     #[test]

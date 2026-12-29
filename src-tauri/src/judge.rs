@@ -19,6 +19,52 @@ mod lazer;
 mod v1;
 mod v2;
 
+/// A dropped LN can stop polling before the early tail window, even if
+/// neither recorded frame shows that state. Estimate only that transition,
+/// never key edges. The local cadence and gap limits are empirical.
+fn dropped_hold_dimmed<M>(
+    frames: &[(i64, M)],
+    pos: usize,
+    head_limit: i64,
+    tail_limit: i64,
+) -> bool {
+    if pos < 2 || pos > frames.len() || tail_limit - head_limit < 2 {
+        return false;
+    }
+    let prev = frames[pos - 2].0;
+    let dt = frames[pos - 1].0 - prev;
+    if prev > head_limit || !(2..=33).contains(&dt) {
+        return false;
+    }
+
+    // Use the fifth percentile of nearby positive intervals, excluding
+    // this gap. Keep the recording itself in file order.
+    const SIDE: usize = 200;
+    let before = &frames[pos.saturating_sub(SIDE + 2)..pos - 1];
+    let after = &frames[pos - 1..frames.len().min(pos + SIDE)];
+    let mut samples = [0; 2 * SIDE];
+    let mut len = 0;
+    for pair in before.windows(2).chain(after.windows(2)) {
+        let delta = pair[1].0 - pair[0].0;
+        if delta > 0 {
+            samples[len] = delta;
+            len += 1;
+        }
+    }
+    if len < 20 {
+        return false;
+    }
+    let step = *samples[..len].select_nth_unstable(len / 20).1;
+    let count = (dt as f64 / step as f64).round_ties_even() as i64;
+    // One estimated interior poll suffices only if the recording already
+    // reached the head boundary. Otherwise require two to bridge it.
+    let minimum = if prev == head_limit { 2 } else { 3 };
+    count >= minimum && (1..count).any(|i| {
+        let t = prev + ((i * dt) as f64 / count as f64).round_ties_even() as i64;
+        head_limit < t && t < tail_limit
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Windows (osu!mania.fs)
 // ---------------------------------------------------------------------------
@@ -101,8 +147,7 @@ impl ManiaJudge {
         mode: WindowMode,
         set: WindowSet,
     ) -> Result<ManiaJudge, String> {
-        let od = (od * 10.0).round() / 10.0;
-        if !(0.0..=10.0).contains(&od) {
+        if !(0.0..=10.0).contains(&((od * 10.0).round() / 10.0)) {
             return Err(format!("overall difficulty must be 0..10, was {od}"));
         }
         let mut judge = ManiaJudge {
@@ -114,7 +159,8 @@ impl ManiaJudge {
             note_late: 0.0,
             release_early: 0.0,
             release_late: 0.0,
-            od,
+            // Preserve V1 precision across score mode changes.
+            od: od.clamp(0.0, 10.0),
             mode,
             set,
         };
@@ -156,7 +202,7 @@ impl ManiaJudge {
                 (w, w[5])
             }
             WindowSet::ScoreV2 | WindowSet::Lazer => {
-                let od = f64::from(self.od);
+                let od = f64::from((self.od * 10.0).round() / 10.0);
                 let at = |a: f64, b: f64, c: f64| -> f64 {
                     if od > 5.0 {
                         b + (c - b) * (od - 5.0) / 5.0
@@ -302,7 +348,7 @@ impl ManiaJudge {
     /// 镜像两次在 |·| 下不改变 head_off/tail_off（只影响 miss 闸的符号），实现上
     /// 已折叠：miss 闸 ⇔ 非 held 且 |rd| > w50。到期按住（held）时
     /// rel_ref = now（判定帧）——档梯照常走（头准 → 200/100，头偏 → 50）；
-    /// 深早按的头不打回 miss，只钉 head_off = LN 长 − 1 → 50 封顶。
+    /// A deep early press uses |tail - 1 - head| as the head offset.
     ///
     /// Both offsets use real milliseconds. The head uses the last press
     /// (including regrabs), and the tail uses the release or actual held
@@ -324,10 +370,8 @@ impl ManiaJudge {
         if !held && rd.abs() > w50 {
             return DEFAULT_JUDGEMENT;
         }
-        // 深早按（超 50 窗）：头参照钉到 tail−1——head_off = LN 长 − 1（谱面轴；
-        // 零长 LN 会给出 -1，但该形态在 note_data 已塌缩为单行，不可达）。
         let head_off = if hr < -w50 {
-            ln_len_minus_1
+            ln_len_minus_1.abs()
         } else {
             hr.abs()
         };
@@ -923,9 +967,8 @@ impl NoteData {
 
 /// Build note rows from a mania beatmap: taps become NORMAL cells, holds
 /// become a HOLDHEAD row at the head time and a HOLDTAIL row at the end
-/// time (prelude `NoteData` semantics). Degenerate zero-length holds
-/// produce two rows at the same timestamp, head first — prelude's single
-/// cell-per-row model cannot represent that case at all.
+/// time (prelude `NoteData` semantics). Same-column collisions produce
+/// additional rows at the same timestamp, preserving chart order.
 pub fn note_data(map: &Beatmap) -> Result<NoteData, String> {
     if map.mode != 3 {
         return Err(format!("not a mania chart (mode {})", map.mode));
@@ -936,86 +979,61 @@ pub fn note_data(map: &Beatmap) -> Result<NoteData, String> {
     }
     check_keys(keys)?;
 
-    // (time, insertion order, column, cell)
-    let mut cells: Vec<(i32, u32, usize, NoteCell)> = Vec::with_capacity(map.hit_objects.len() * 2);
-    let mut seq = 0u32;
-    for obj in &map.hit_objects {
+    // Keep the chart index on both ends. A stable sort keeps the head
+    // before its own tail even when the hold lasts zero milliseconds.
+    let mut cells = Vec::with_capacity(map.hit_objects.len() * 2);
+    for (id, obj) in map.hit_objects.iter().enumerate() {
         let col = map.column_of(obj) as usize;
         match &obj.kind {
             crate::osu::ObjectKind::Circle { .. } => {
-                cells.push((obj.time_ms, seq, col, NoteCell::Normal));
-                seq += 1;
+                cells.push((obj.time_ms, id, col, NoteCell::Normal));
             }
             crate::osu::ObjectKind::Hold { end_ms, .. } => {
-                cells.push((obj.time_ms, seq, col, NoteCell::HoldHead));
-                seq += 1;
-                cells.push((*end_ms, seq, col, NoteCell::HoldTail));
-                seq += 1;
+                cells.push((obj.time_ms, id, col, NoteCell::HoldHead));
+                cells.push((*end_ms, id, col, NoteCell::HoldTail));
             }
             // Sliders/spinners are not valid mania objects; ignore rather
             // than fail (some sloppily converted maps contain them).
             _ => {}
         }
     }
-    cells.sort_by_key(|(t, s, _, _)| (*t, *s));
+    cells.sort_by_key(|&(time, id, _, _)| (time, id));
 
     let mut rows: Vec<NoteRow> = Vec::new();
-    for &(t, _, col, cell) in &cells {
-        // Precedence for a genuinely degenerate same-(row,key) collision:
-        // HoldHead > Normal > HoldTail.
-        match rows.last_mut() {
-            Some(row) if row.time == t as f32 => {
-                if matches!(cell, NoteCell::Normal | NoteCell::HoldHead) {
-                    row.object_order[col] =
-                        row.cells.iter().filter(|&&c| c != NoteCell::Nothing).count() as u8;
+    let mut tail_row = Vec::new();
+    let mut head_rows = vec![None; map.hit_objects.len()];
+    let mut max_hold_ms = 0.0f32;
+    let mut rank = 0;
+    for (time, id, col, cell) in cells {
+        // Never backfill an earlier row: row order breaks ties between
+        // objects when a column occurs twice at the same timestamp.
+        if rows.last().is_none_or(|r| r.time != time as f32 || r.cells[col] != NoteCell::Nothing) {
+            rows.push(NoteRow {
+                time: time as f32,
+                cells: vec![NoteCell::Nothing; keys],
+                object_order: [0; MAX_KEYS],
+            });
+            tail_row.push(vec![-1; keys]);
+            rank = 0;
+        }
+        let ri = rows.len() - 1;
+        rows[ri].cells[col] = cell;
+        rows[ri].object_order[col] = rank;
+        rank += 1;
+        match cell {
+            NoteCell::HoldHead => head_rows[id] = Some(ri),
+            NoteCell::HoldTail => {
+                // A malformed tail before its head stays unpaired.
+                if let Some(head) = head_rows[id] {
+                    tail_row[head][col] = ri as i32;
+                    max_hold_ms = max_hold_ms.max(rows[ri].time - rows[head].time);
                 }
-                let existing = &mut row.cells[col];
-                *existing = match (*existing, cell) {
-                    (NoteCell::Nothing, _) => cell,
-                    (NoteCell::HoldTail, NoteCell::Normal) => NoteCell::Normal,
-                    (NoteCell::HoldTail, NoteCell::HoldHead) => NoteCell::HoldHead,
-                    (current, _) => current,
-                };
             }
-            _ => {
-                let mut row_cells = vec![NoteCell::Nothing; keys];
-                row_cells[col] = cell;
-                rows.push(NoteRow {
-                    time: t as f32,
-                    cells: row_cells,
-                    object_order: [0; MAX_KEYS],
-                });
-            }
+            _ => {}
         }
     }
     if rows.is_empty() {
         return Err("chart has no notes".to_string());
-    }
-
-    // Pair each HoldHead with its tail row: walk rows forward, per key the
-    // nearest unmatched head; a tail assigns it. Same-(row,key) collisions
-    // were already resolved above (a head overwrites a tail).
-    let mut tail_row = vec![vec![-1i32; keys]; rows.len()];
-    let mut open_head: Vec<Option<usize>> = vec![None; keys];
-    let mut max_hold_ms = 0.0f32;
-    for (ri, row) in rows.iter().enumerate() {
-        for (k, cell) in row.cells.iter().enumerate() {
-            match cell {
-                NoteCell::HoldHead => open_head[k] = Some(ri),
-                NoteCell::HoldTail => {
-                    if let Some(head_ri) = open_head[k] {
-                        tail_row[head_ri][k] = ri as i32;
-                        max_hold_ms = max_hold_ms.max(row.time - rows[head_ri].time);
-                        open_head[k] = None;
-                    }
-                }
-                NoteCell::Normal => {
-                    // A tap under an open head consumed the column lane;
-                    // prelude keeps the head pending — mirror that (no-op).
-                }
-                NoteCell::Nothing => {}
-            }
-        }
     }
 
     let first_hit = rows.first().map_or(0.0, |r| r.time);

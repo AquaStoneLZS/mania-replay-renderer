@@ -3,7 +3,7 @@
 //! stable 的 V2 判定是**逐帧轮询**：每帧对活动窗内的 note 依序跑「到期闸
 //! → 按下/按住/松开」三支，LN 的掉落、置灰、尾判都取决于"哪一帧、键是
 //! 什么状态"。
-//! Native stable replays supply every poll in recording order. Only the
+//! Native stable replays supply recorded polls in file order. Only the
 //! key-only fallback and the unrecorded suffix need synthetic deadlines.
 //!
 //! V2-specific rules:
@@ -93,6 +93,7 @@ pub(super) struct Engine {
     objs: Vec<Obj>,
     /// (谱面时刻, 本帧回放按键掩码；None = 阈值帧，沿用上一帧掩码)。
     frames: Vec<(i64, Option<u16>)>,
+    recorded_len: usize,
     pos: usize,
     mask: u16,
     pending: usize,
@@ -129,7 +130,7 @@ impl Engine {
                 objs.push(Obj::new(start, end, k, ln, ri, tail_row));
             }
         }
-        objs.sort_by_key(|o| (o.start, notes.rows[o.head_row].object_order[o.col]));
+        objs.sort_by_key(|o| (o.head_row, notes.rows[o.head_row].object_order[o.col]));
 
         // Keep repeated masks, same-ms transitions and negative deltas.
         // Interpolating a threshold between polls can break combo too soon.
@@ -164,6 +165,7 @@ impl Engine {
         Engine {
             objs,
             frames,
+            recorded_len: polls.len(),
             pos: 0,
             mask: 0,
             pending: 0,
@@ -256,6 +258,24 @@ impl Engine {
             }
         }
 
+        // An earlier drop must break combo before this frame's hits.
+        let w50 = self.w[W50];
+        for o in &mut self.objs[lo..=hi] {
+            if o.drop_flag && !o.judged && !o.dimmed && !o.held
+                && down & (1 << o.col) == 0
+                && now > o.start + w50 && 2 * (now - o.end) < 3 * self.w[W100]
+                && super::dropped_hold_dimmed(
+                    &self.frames[..self.recorded_len], self.pos, o.start + w50, o.end - w50,
+                )
+            {
+                o.dimmed = true;
+                p.events.push(GameplayEvent {
+                    time: now_rel,
+                    column: o.col,
+                    inner: EventInner::ComboBreak,
+                });
+            }
+        }
         let mut consumed = [false; MAX_KEYS];
         for i in lo..=hi {
             let c = self.objs[i].col;
@@ -455,7 +475,7 @@ impl Engine {
         let now_rel = Self::rel(p, now);
         let w50 = self.w[W50];
         let o = &mut self.objs[i];
-        o.dimmed = o.grade == Grade::Miss || (!o.held && now >= o.start + w50 && !o.judged);
+        o.dimmed = o.grade == Grade::Miss || (!o.held && now > o.start + w50 && !o.judged);
         if o.judged {
             return;
         }
