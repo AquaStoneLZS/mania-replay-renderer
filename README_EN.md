@@ -1,32 +1,20 @@
 # Mania Replay Renderer
+**English | [中文](README.md)**
 
-[Download the latest release](https://github.com/AquaStoneLZS/mania-replay-renderer/releases/latest) · [Release notes (Chinese)](docs/release/发布说明.md) · [User guide (Chinese)](docs/release/使用说明.txt) · [中文](README.md)
+An offline replay renderer for osu!mania, built entirely by AI. Drop in an `.osr` replay, pick a skin and export an MP4 — no screen recording needed. It reads replays from both osu!stable and osu!lazer, and lets you choose visuals and scoring rules independently. Windows only. The UI is available in Chinese and English.
 
-Turn osu!mania replays and beatmap showcases into MP4 videos on Windows. Open osu!stable or osu!lazer replays, switch skins, adjust scroll speed, preview the result and queue exports. Your replays, beatmaps, skins and videos stay on your computer.
+> Unofficial community tool, not affiliated with ppy Pty Ltd (the developers of osu!).
 
-> An unofficial, AI-written community tool, unaffiliated with ppy Pty Ltd.
-
-## Quick start
-
-1. Under **Assets** on the [latest release](https://github.com/AquaStoneLZS/mania-replay-renderer/releases/latest), download `mania-replay-renderer-v<version>.zip`. Extract the entire archive and run `mania-replay-renderer.exe`. Keep the `tools` folder beside it. You need Windows 10 or 11 x64 and the WebView2 runtime.
-2. Choose the option that matches your files.
-
-   | What you have | How to open it |
-   |---|---|
-   | A local score | Pick it in **Recent replays** or drop an `.osr`. The renderer uses the beatmap MD5 to find the exact version you played. |
-   | A replay and beatmap, without osu! installed | Drop one `.osr` together with its `.osz`, `.osu` or beatmap folder. You can include an `.osk` skin. |
-   | A beatmap only | Drop an `.osu` or `.osz`, or pick a difficulty in **All beatmaps** to play Auto. |
-
-3. Move to the right edge to open **Quick adjustments**. Choose a skin, scroll speed and song offset. Scrub the timeline, then choose **Export MP4** on the bottom bar. Set the resolution, frame rate, bitrate and output path. You can add more exports while one runs.
-
-**Choose visuals and scoring independently.** The stable visuals and built-in skin work without either game client. The full lazer visuals require a local osu!lazer installation. To compare against the recorded score, restore the original scoring rules under **Quick adjustments → More replay options**.
-
-## Visuals and export
-
-- Stable visuals include layered skins, per-element fallback, animations, lighting, SV changes, song select and results. Lazer visuals include song select, loading, gameplay, results and selected custom HUD elements. With the new results screen enabled, the renderer shows the first page of the default Argon, Argon Pro, Triangles and Legacy layouts. A custom `Results.json` triggers the classic results screen.
-- Preview and export share rendering logic. Preview uses the GPU by default and offers a CPU fallback for gameplay. Export needs a working GPU and supports NVENC, AMF and QSV hardware encoders.
-- The aspect ratio follows the selected client and defaults to 16:9 if detection fails. Lock it to 16:9, 16:10 or 4:3 under **Settings → Display**. Export at up to 240 fps.
-- Scoring supports ScoreV1, ScoreV2 and lazer, including mods such as DT, NC, HT, DC, HR, EZ, Mirror and Random. See [Notes](#notes) for exceptions.
+## Features
+- **Replays from both clients**: reads osu!stable and osu!lazer replays and finds the beatmap by MD5 in your local stable and lazer libraries, in imported beatmap packs or in read-only external folders.
+- **Re-judged and re-scored**: judges by stable or lazer rules (ScoreV1 / ScoreV2 / lazer), with DT, NC, HT, DC, HR, EZ, Mirror, Random and more.
+- **stable render mode**: per-element skin fallback chain, multi-frame animations and lighting, SV changes, HUD, song-select intro and results screen.
+- **lazer render mode** uses assets from your local osu!lazer installation for song select, loading, gameplay and results (experimental). Custom HUDs support scrolling keypress bars and both standard and Argon judgement counters.
+- **Custom skins** can be loaded from folders or `.osk` files and stacked in any order. For missing textures, stable mode checks your local osu!stable installation first, then the built-in skin.
+- **What you preview is what you export** — GPU preview and export share rendering logic. Scrub the timeline to check a frame or switch to CPU preview for gameplay.
+- **Hardware-encoded export**: NVENC / AMF / QSV, with 16:9, 16:10 and 4:3 output at up to 240 fps.
+- **Export queue**: keep adding exports while one runs; they finish one by one. A beatmap without a replay can be exported as an Auto play.
+- **Recent replays**: the start page lists your local stable and lazer mania replays, grouped by beatmap, with filters and search.
 
 ## Make a replay video without installing osu!
 
@@ -48,9 +36,15 @@ In both **Recent replays** and **All beatmaps**, search by title, artist, diffic
 - In **Settings → Library**, check disk usage, move the library to an empty folder, start a new library while keeping the old one as a read-only source, or switch to an existing renderer library. The default folder is `%LOCALAPPDATA%\com.osr.replay-renderer\library`.
 - Add a mapping folder as a read-only source to work directly with its files. Refresh **All beatmaps** after saving edits. Removing the folder from the list leaves its files in place.
 
-## Keyboard shortcuts
+## Quick start
+1. Download `mania-replay-renderer-v<version>.zip` from [Releases](https://github.com/AquaStoneLZS/mania-replay-renderer/releases/latest), **extract the whole archive**, then run `mania-replay-renderer.exe`. Keep the `tools` folder next to the exe.
+2. You need Windows 10 or 11 x64 and the WebView2 runtime. Export requires a working GPU.
+3. If you have osu! installed, launch it once to build its library. Without either client, you can import beatmaps and use stable visuals with the built-in skin. Lazer visuals require a local osu!lazer installation.
+4. Drop an `.osr` onto the window, or pick a replay from the list on the start page. If the app can't find a folder, click **Scan again** or choose it manually. For stable, select the installation folder containing `osu!.exe` or `osu!.db`. For lazer, select the data folder containing `client.realm`. You can also change these folders in **Settings → Library**.
+5. Move to the right edge to change skins, scroll speed or the local song offset in **Quick adjustments**. Switching skins replaces only the top layer. Manage the stack in **Settings → Skins**. Preview and export follow the gameplay aspect ratio of the selected osu! client by default, with 16:9 as the fallback. You can lock the ratio to 16:9, 4:3 or 16:10 in **Settings → Display**. Close Settings and scrub the timeline to preview. Click **Export MP4** in the bottom bar and pick resolution, frame rate, bitrate and destination.
+6. See the [user guide (Chinese)](docs/release/使用说明.txt) for export settings, offset, hit-error bars, scene fonts and command-line options. See the [release notes](https://github.com/AquaStoneLZS/mania-replay-renderer/releases) for changes (in Chinese).
 
-Playback shortcuts pause while you type in a text field.
+Playback shortcuts are suspended while a text field has focus.
 
 | Action | How |
 |---|---|
@@ -59,7 +53,7 @@ Playback shortcuts pause while you type in a text field.
 | Jump to gameplay start / results | `Home` / `End` |
 | Open / close settings | `Ctrl+O` |
 | Show / hide all floating panels | `Shift+Tab` |
-| Show / hide the in-game leaderboard | `Tab` (during gameplay) |
+| Show / hide the in-game leaderboard | `Tab` (GPU gameplay preview) |
 | Switch GPU / CPU rendering | `G` |
 | Show / hide performance info | `D` |
 | Search replays | `Ctrl+F`, or just start typing on the start page |
@@ -75,25 +69,25 @@ Playback shortcuts pause while you type in a text field.
 7. **Report problems** in an issue. Include your Windows version, GPU, osu! version (stable / lazer), render mode and steps to reproduce. Choose **Settings → Performance & diagnostics → Copy diagnostics** and review the text before posting it, as file names may contain player names. Replays, beatmaps and skins are personal data — please do not commit them to the repository. Read the [contributing guide](CONTRIBUTING.md) before opening a pull request.
 
 ## Settings
-
-In **Settings → Library**, choose the folder containing `osu!.exe` or `osu!.db` for stable, or the folder containing `client.realm` for lazer. To upgrade, extract the new release to a fresh folder. Settings and the default library live in `%LOCALAPPDATA%\com.osr.replay-renderer`. Back up your beatmaps and skins before deleting that folder.
-
-**Settings → Performance & diagnostics → Preview GPU memory and RAM** estimates preview resources. It excludes driver caches, window compositing and export jobs.
-
 Press `Ctrl+O` to open Settings. Scroll through all eight sections or click an icon on the left to jump to a section. You can also start typing to search. Try “offset” to see both the local song offset and the global offset. See the [user guide (Chinese)](docs/release/使用说明.txt) for details.
+
+To upgrade, extract the new release to a fresh folder. Settings and the default library live in `%LOCALAPPDATA%\com.osr.replay-renderer`. Back up your beatmaps and skins before deleting that folder.
 
 **Settings → Skins → Default skin source** defaults to **Auto (prefer osu!stable)**. Song select, gameplay and results use your enabled skins first. Missing textures come from your local osu!stable installation when available. The built-in green skin fills any remaining gaps. Select **Built-in (green)** to keep the previous look. This setting does not affect lazer.
 
 The stable intro follows local language, original title and key count grouping settings. Difficulties in the same beatmap set share a thumbnail and keep their individual gameplay backgrounds. Difficulty badges use grades from your local beatmap database. Some skins have badges that cover the piano icon. You can enter a global rank under **Settings → Profile** or leave it blank to hide it. The renderer never looks up ranks online.
 
+Lazer mode follows the new results screen setting in your local osu!lazer installation. When enabled, GPU preview and export show the first page of the default Argon, Argon Pro, Triangles and Legacy layouts. A custom `Results.json` triggers the classic results screen.
+
 **Settings → Performance & diagnostics → Preview resolution** affects the preview only. If playback stutters, try 720 or 540 pixels high. You can still export at 4K. **Settings → Skins → Skin textures** follows osu! by default. You can also select HD or SD manually.
+
+**Settings → Performance & diagnostics → Preview GPU memory and RAM** estimates preview resources. It excludes driver caches, window compositing and export jobs.
 
 Exports render at the selected resolution and keep the preview’s texture mode by default. If you edited only the `@2x` images, you can keep those HD textures in a native 720p video. Expand **Advanced options** in the export dialog to toggle full power mode, override textures for one export or enable supersampling for videos under 1080 pixels high.
 
 **Settings → Display → Lane colour (RGBA)** follows the active skin by default. Choose **All lanes** or **Per lane** to adjust colour and opacity. osu!stable and osu!lazer share your custom colours. Each key count, such as 4K or 7K, has its own per-lane settings. To see the beatmap background through the lanes, set background dim below 100% in **Quick adjustments**. The renderer saves these settings locally and uses them for both preview and export.
 
 ## Command-line export
-
 Build the command-line tools from source. The release ZIP ships the desktop app and its FFmpeg runtime. Run this example from the repository root with your own replay, skin folder and beatmap.
 
 ```powershell
@@ -101,7 +95,20 @@ Build the command-line tools from source. The release ZIP ships the desktop app 
 .\temp\build-latest\export-replay.exe ".\play.osr" ".\skin" ".\video.mp4" --chart ".\map.osu" --score-mode v1
 ```
 
-To export Auto, use an `.osu` as the first argument and omit `--chart`. The CLI defaults to V1 scoring. See the [CLI guide (Chinese)](docs/dev/cli.md) for the full option list, frame rendering, replay checks and skin inspection.
+To export Auto, use an `.osu` as the first argument and omit `--chart`. Set the playback rate with `--rate`. For replays without `--chart`, the renderer looks up the beatmap by MD5 in `osu!.db`, then in your local osu!lazer library.
+
+| Option | Effect |
+|---|---|
+| `--render-mode stable\|lazer` | Render mode, default `stable` |
+| `--score-mode v1\|v2\|lazer` | Scoring rules, default `v1` |
+| `--resolution WIDTHxHEIGHT`, `--fps`, `--bitrate` | Use a [supported size](docs/dev/export.md) such as `1600x1200` or `1920x1200`. For 16:9 you can also use `720p`, `1080p`, `1440p` or `2160p`. Default is 1080p60, H.264 at 12 Mbps |
+| `--full-power` | Full-power mode: NV12 conversion on the GPU, less transfer |
+| `--score-meter`, `--score-meter-size`, `--progress-bar` | Hit-error bar and progress bar styles |
+| `--stage center`, `--stage-pan` | Stage position: centered, then panned |
+| `--bg-brightness` | Gameplay background brightness from `0` (fully dimmed) to `1` (full brightness). By default, stable uses `0` and lazer follows your local game settings. |
+| `--ffmpeg` | Path to `ffmpeg.exe`, default `tools/ffmpeg/` next to the program |
+
+See `export-replay --help` or the [CLI guide (Chinese)](docs/dev/cli.md) for all options. Progress appears in the terminal. Press Ctrl+C to cancel.
 
 ## Privacy
 - The app processes replays, beatmaps and skins locally. It never uploads them or collects usage statistics.
@@ -111,7 +118,7 @@ To export Auto, use an `.osu` as the first argument and omit `--chart`. The CLI 
 - When osu!stable is detected, choose between the renderer’s skin library and the game’s `Skins` folder before importing traditional skins. Only the second option writes to the game folder. The renderer keeps copies for lazer mode and imported fonts in its own data folder.
 
 ## Building from source
-You need Windows x64, Rust (stable-x86_64-pc-windows-msvc), [wasm-pack](https://rustwasm.github.io/wasm-pack/) and the WebView2 runtime; Node.js and tauri-cli are not required.
+You need Windows x64, Rust (stable-x86_64-pc-windows-msvc), [wasm-pack](https://rustwasm.github.io/wasm-pack/) and the WebView2 runtime. The build runs without Node.js or tauri-cli. Frontend tests require Node.js.
 
 ```powershell
 .\build-all.cmd
