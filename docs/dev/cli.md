@@ -2,6 +2,18 @@
 
 > 给开发者和 AI 编码助手看：四个命令行工具的用途和参数。它们不在发布包里，用 `build-all.cmd -Tools` 编出，产物在 `temp/build-latest/`。
 
+## 从回放到成片
+
+在仓库根目录用 PowerShell 运行。示例中的 `play.osr`、`map.osu` 和 `skin` 分别代表回放、录制时的谱面和皮肤目录。实际路径可以包含空格。将谱面音频留在原位置。
+
+```powershell
+.\build-all.cmd -Tools
+.\temp\build-latest\replay-check.exe --songs ".\testdata\songs" --score-mode v1 --hub-max ".\testdata\play.osr"
+.\temp\build-latest\export-replay.exe ".\testdata\play.osr" ".\testdata\skin" ".\temp\video.mp4" --chart ".\testdata\songs\map.osu" --score-mode v1
+```
+
+桌面版默认使用回放原有的计分模式。命令行默认使用 V1，核对 ScoreV2 或 lazer 成绩需显式指定 `--score-mode v2` 或 `--score-mode lazer`。画面风格由 `--render-mode` 单独决定。桌面版的补谱弹窗和临时曲包管理不在命令行中运行，使用 `--chart` 时请给出解包后的 `.osu` 文件。
+
 ## export-replay：导出视频
 
 ```
@@ -72,15 +84,15 @@ replay-check [--songs <谱面目录>] [--score-mode v1|v2|lazer] [--hub-max] [--
 |---|---|
 | `PASS` | 六档全部一致 |
 | `PASS*` | 倍率不为 1，且只有 300g / 300 两档不同 |
-| `FAIL` | 其它情况 |
+| `FAIL` | 其它判定差异 |
 
 - `--score-mode` 换计分规则；lazer 模式下会先打印分配前的六档 `raw` 和估算调整的尾判数。
 - 批次末尾的 `exact` 只统计成功完成重判的回放。`checked` 是分母，`counts`、`score`、`max_combo` 分别统计六档、整数总分、最高连击完全一致的份数，`all` 要求三项同时一致。`PASS*` 不算六档完全一致。分数和连击差异不改变原有退出码。
-- `--hub-max` 另外按 HUD 的口径算最大连击。
+- `--hub-max` 额外打印长条、持续连击、掉落和最大连击的统计。核对完整成绩时，以 `exact` 行的 `all` 为准。
 - `--dump-grades` 打印逐事件的判定序列。`K` 为 V1 长条持续连击，`B` 为重复断连，两者都用 255 表示没有独立判定。
 - `--sweep-od` 把 OD 从 0 扫到 10，看哪个 OD 能复现 stable 记录的结果。
 - `--skip-check <HitPosition>` 核对前奏跳过的落点：拿回放里记录的跳转时刻和渲染器按谱面算出的落点比，要给皮肤的 `HitPosition`。
-- 退出码：0 = 全部 `PASS` / `PASS*`，1 = 有 `FAIL` 或出错，2 = 用法错误。
+- 退出码：正常对账时，0 表示全部 `PASS` 或 `PASS*`，1 表示有 `FAIL` 或出错，2 表示用法错误。`--skip-check` 单独核对跳过时机，不输出 `exact`，跳过按钮或落点不一致时返回 1。
 
 ## skin-check：皮肤报告
 

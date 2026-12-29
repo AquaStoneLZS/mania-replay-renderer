@@ -4,8 +4,8 @@
 
 ## 1. 项目一览
 
-- **形态**：Tauri 单窗口小工具（Rust 后端 + vanilla JS/CSS 前端 + 单 EXE），仅支持 Windows。
-- **核心体验**：`.osr` 拖入 → 谱面自动定位（按 MD5 查本机 stable / lazer 谱面库）→ 选皮肤 → 预览即所得 → 一键导出 mp4。
+- **运行环境**为 Windows 10 / 11 x64 和 WebView2。Tauri 单窗口主程序内嵌前端和 WASM，导出另用随包的 `tools/ffmpeg/ffmpeg.exe`。
+- **播放入口**包括本地回放、回放与配套谱面联合打开、单独打开谱面演示 Auto。无需游戏客户端即可用内置皮肤或渲染器皮肤库导出 stable 画面。详见 §4。
 - **约束**：本地运行，不上传用户文件。程序只在检查更新时访问 GitHub（D18）。判定保真，预览与导出用同一条渲染代码。
 - **分工**：AI 助手承担代码主力；维护者负责产品决策、实机验收和测试素材。
 
@@ -43,9 +43,9 @@ mania-replay-renderer/
 | | 预览 | 导出 |
 |---|---|---|
 | 跑在哪 | WebView 里的 WASM 模块（`wasm.rs`） | 原生后端（`export/`）；命令行 `export-replay` 走同一套 |
-| 数据怎么进 | 前端把回放、谱面、皮肤的字节一次性喂进来 | 原生端直接读文件 |
-| 每一帧 | 前端每个动画帧调一次 `frame`，画面直接画到画布 | 离屏逐帧渲染，管道交给 ffmpeg |
-| 画到哪 | WebGPU 画布，WebGL2 兜底 | 原生离屏表面 |
+| 数据怎么进 | 先传入谱面、回放与游玩所需资源，选曲和结算部分贴图按需加载 | 原生端直接读文件 |
+| 每一帧 | GPU 预览用 `framePrepareGpu` 准备场景，再调用 `gpuDraw` | 离屏逐帧渲染，管道交给 ffmpeg |
+| 画到哪 | 优先 WebGPU，其次 WebGL2，均不可用时由 CPU 预览游玩段 | 原生离屏表面 |
 
 [渲染设置](../../src/js/core/render-settings.js)从界面状态提取渲染模式、计分模式、轨道位置、HUD 和跳过选项。回放预览、Auto 和换肤重建通过 WASM 的 `applySettings` 交给 [RenderSettings::apply_to](../../src-tauri/src/session/settings.rs)，桌面导出和命令行导出也调用这个方法。预览和导出共用自动识别或手动选择的画幅，分别设置实际绘制高度。贴图模式在读取皮肤时确定，导出默认复用预览的模式，支持仅本次覆盖。背景亮度、手动卷速和轨道颜色在预览接管新会话时应用，切换客户端后可以更新。音频偏移只影响播放时钟。播放中单项调整仍调用相应的设置方法，无需重建会话。
 
@@ -139,12 +139,12 @@ GPU 在场景变化后的首次绘制时，对照上次实际上传的内容和�
 | D2 | 判定 = 移植 YAVSRG prelude（MIT，F#→Rust） | stable 判定窗口的完整实现，含边角案例 | [judging.md](judging.md) |
 | D3 | 渲染器只写一遍 | 预览 = 渲染第 N 帧，导出 = 渲染全部帧，共用同一条渲染代码 | §3、[rendering.md](rendering.md) |
 | D4 | 出片 = ffmpeg 外部进程管道 | 随包精简版（h264 + aac） | — |
-| D5 | HT / DT 是必须功能 | 判定窗只看 OD，时间轴 ÷ rate；音乐变速不变调；卷速还原公式含 rate 项 | [rendering.md](rendering.md) |
+| D5 | HT / DT 是必须功能 | 判定窗随规则、OD、难度 Mod 和倍率计算，见 [judging.md](judging.md) §2。DT / HT 音乐保调，卷速还原考虑倍率 | [rendering.md](rendering.md) |
 | D6 | 预览和导出共用画幅，默认跟随 osu!，可固定为 16:9、16:10 或 4:3 | 舞台位置跟随皮肤的 `ColumnStart`（默认）或手动居中后平移 | [rendering.md](rendering.md) |
 | D7 | 不做 storyboard / 背景视频 | 支持谱面背景图 | [rendering.md](rendering.md) |
 | D8 | 皮肤兼容 = 三层回退 | 元素级回退链（含本机 stable 与绿色内置皮肤）、渲染兜底、缺元素提示 | [skin.md](skin.md) |
 | D9 | 音频 = 离线混音 | 导出在采样级混合歌曲与音效；DT/HT 的保调变速由项目内的 Rust WSOLA 实现，预览与导出共用 | — |
-| D10 | 许可 | 代码全链 MIT，GPL 来源只作教材；第三方皮肤素材不捆绑 | [sources.md](../reference/sources.md) |
+| D10 | 许可 | 项目与移植代码采用 MIT 许可，GPL 来源只作教材。随包依赖和 FFmpeg 分别附带许可，第三方皮肤素材不随包分发 | [sources.md](../reference/sources.md) |
 | D11 | 预览与导出的渲染层用 wgpu（GPU） | tiny-skia 保留为参照与兜底；导出复用同一 GPU 核心 | §3 |
 | D12 | Auto 模式 = 合成按键流喂判定器 | 没有回放的谱面也能预览和导出 | §4 |
 | D13 | SV 分段滚动模型 | 分段「时间→距离」表贯穿全部 y 计算 | [rendering.md](rendering.md) |
@@ -158,7 +158,9 @@ GPU 在场景变化后的首次绘制时，对照上次实际上传的内容和�
 
 设计上不做的，或目前不支持的：
 
-- storyboard 与背景视频（D7）。
+- 仅使用静态谱面背景，暂不播放 Storyboard 与背景视频（D7）。
+- 完整 lazer 画面需要本机安装。预览和导出支持的结算布局见 [lazer-mode.md](lazer-mode.md)。
+- 部分长条补按、判定窗口边界和血量曲线仍有误差，见[对账基准](judging.md#长条对账基准与限制)。
 - 还原不了列顺序的 Random（RD）回放：没有随机种子，或 stable 的 Random 与 Mirror 同开，打开时会提示（[judging.md](judging.md) §1）。
 
 ---

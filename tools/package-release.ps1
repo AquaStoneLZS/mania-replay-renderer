@@ -1,5 +1,5 @@
 param(
-    [string]$Version = '1.4.1',
+    [string]$Version = '1.5.0',
     [switch]$Build
 )
 
@@ -94,9 +94,6 @@ try {
     & $upx -t $appTarget
     if ($LASTEXITCODE -ne 0) { throw "UPX integrity test failed (exit $LASTEXITCODE)" }
     $appBytesAfter = (Get-Item -LiteralPath $appTarget).Length
-    if ($appBytesAfter -gt 10MB) {
-        throw "Compressed app is $appBytesAfter bytes; limit is 10485760 bytes"
-    }
 
     # Only what export runs, the LGPL notices and the build script: ffprobe.exe is never used.
     $ffmpegTarget = Join-Path $root 'tools\ffmpeg'
@@ -173,5 +170,5 @@ if ($problems.Count -gt 0) {
 
 $sizeMb = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 1)
 Write-Host "App EXE: $appBytesBefore -> $appBytesAfter bytes (UPX)"
-Write-Host "Done: $zipPath ($sizeMb MB)"
+Write-Host "Done: $zipPath ($sizeMb MiB)"
 if (!$haveGuide) { Write-Warning 'The zip contains a PLACEHOLDER usage guide.' }

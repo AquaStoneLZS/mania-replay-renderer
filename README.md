@@ -1,20 +1,32 @@
 # mania回放渲染器（Mania Replay Renderer）
-**[English](README_EN.md) | 中文**
 
-本仓库是一个纯 AI 打造的 osu!mania 离线回放渲染器：拖入 `.osr` 回放、选好皮肤，直接导出 MP4，不用打开游戏录屏。支持 osu!stable 与 osu!lazer 的回放，画面可以按 stable 的规则画，也可以按 lazer 的规则画。仅支持 Windows，界面有中文和英文。
+[下载最新版](https://github.com/AquaStoneLZS/mania-replay-renderer/releases/latest) · [更新记录](docs/release/发布说明.md) · [使用说明](docs/release/使用说明.txt) · [English](README_EN.md)
 
-> 非官方的社区工具，与 ppy Pty Ltd（osu! 的开发者）无关。
+在 Windows 上把 osu!mania 回放或谱面演示导出为 MP4。支持 osu!stable 和 osu!lazer 回放，可以换肤、调整流速、预览和排队导出。回放、谱面、皮肤和视频都在本机处理。
 
-## 主要特性
-- **两个版本的回放**：读取 osu!stable 与 osu!lazer 的回放，按谱面 MD5 自动在本机的 stable 和 lazer 谱面库里配对谱面，也认已导入的谱面包和外部只读目录。
-- **重新判定与计分**：按 stable 或 lazer 的规则重判（ScoreV1 / ScoreV2 / lazer），支持 DT、NC、HT、DC、HR、EZ、Mirror、Random 等 mod。
-- **stable 渲染模式**：皮肤的逐元素回退链、多帧动画与光效、SV 变速、HUD、选曲片头和结算画面。
-- **lazer 渲染模式**使用本机安装的 osu!lazer 素材绘制选曲、加载、游玩和结算（实验性）。自定义 HUD 支持按键时长条以及普通版和 Argon 版判定计数器。即使在游戏里启用了新版结算页，预览和导出也会使用旧版。
-- **皮肤自由**　支持皮肤文件夹和 `.osk`，可叠加多套皮肤。stable 模式优先从本机客户端补齐缺失的贴图，内置皮肤提供保底。
-- **预览即所得**：预览和导出共用同一条渲染代码，预览画面就是成片画面。
-- **硬件编码导出**：NVENC / AMF / QSV，支持 16:9、16:10 和 4:3，最高 240 fps。
-- **导出队列**：导出时可以接着加任务，按顺序逐个完成；没有回放的谱面也能导出 Auto 演奏。
-- **最近回放**：启动页列出本机 stable 与 lazer 的 mania 本地回放，可按谱面分组、筛选和搜索。
+> 本项目由 AI 编写，是非官方社区工具，与 ppy Pty Ltd 无关。
+
+## 快速开始
+
+1. 在 [Releases](https://github.com/AquaStoneLZS/mania-replay-renderer/releases/latest) 的 **Assets** 中下载 `mania-replay-renderer-v<版本>.zip`，完整解压后运行 `mania-replay-renderer.exe`。保留旁边的 `tools` 文件夹。需要 Windows 10 / 11 x64 和 WebView2 运行时。
+2. 根据手里的文件选择打开方式。
+
+   | 手里的文件 | 打开方式 |
+   |---|---|
+   | 本机已有游戏成绩 | 从「最近的回放」点选成绩，或拖入 `.osr`，程序按谱面 MD5 查找录制时的版本。 |
+   | 回放和谱面，没装游戏 | 一起拖入一份 `.osr` 和配套的 `.osz`、`.osu` 或谱面文件夹。可同时带上 `.osk` 皮肤。 |
+   | 只有谱面 | 拖入 `.osu` 或 `.osz`，或在「全部谱面」中选一个难度，播放 Auto。 |
+
+3. 移到右边缘打开「快捷调整」，切换皮肤、流速和单曲偏移。拖动时间轴预览，再点底栏「导出 MP4」，选择分辨率、帧率、码率和保存位置。导出期间可以继续添加任务。
+
+**画面模式和计分模式可以分开选。** 未安装游戏时可以用 stable 画面和内置皮肤。完整的 lazer 画面需要本机安装 osu!lazer。对照原成绩时，在「快捷调整 → 更多回放选项」恢复回放原有的计分规则。
+
+## 画面与导出
+
+- stable 画面支持多层皮肤、逐元素补图、多帧动画、光效、SV 变速、选曲片头和结算。lazer 画面支持选曲、加载、游玩、结算和部分自定义 HUD。开启新版结算后，支持 Argon、Argon Pro、Triangles 和 Legacy 默认布局的首屏。自定义 `Results.json` 会回退到旧版结算。
+- 预览和导出共用绘制逻辑。预览默认使用 GPU，可切换到 CPU 预览游玩段。导出需要可用的 GPU，支持 NVENC、AMF 和 QSV 硬件编码。
+- 画幅默认跟随所选客户端，识别失败时使用 16:9。在「设置 → 画面」可固定为 16:9、16:10 或 4:3。导出最高 240 fps。
+- 支持 ScoreV1、ScoreV2 和 lazer 计分，以及 DT、NC、HT、DC、HR、EZ、Mirror 和 Random 等 Mod。特殊情况见[注意事项](#注意事项)。
 
 ## 没装游戏，手里有回放和谱面
 
@@ -36,13 +48,7 @@
 - **设置 → 资源库** 可以查看占用空间，迁移到空文件夹、改用新位置并把原库保留为只读来源，或接回已有的渲染器谱面库。默认位置是 `%LOCALAPPDATA%\com.osr.replay-renderer\library`。
 - 制谱时可以把工作目录添加为外部只读目录。程序直接读取 `.osu` 和配套文件。保存修改后点「全部谱面」里的刷新按钮，移除目录时原文件保留。
 
-## 快速开始
-1. 从 [Releases](https://github.com/AquaStoneLZS/mania-replay-renderer/releases/latest) 下载 `mania-replay-renderer-v<版本>.zip`，**完整解压**后运行 `mania-replay-renderer.exe`。`tools` 文件夹要和 exe 放在同一目录。
-2. 需要 Windows 10 / 11 x64 和 WebView2 运行时（Windows 11 和近年更新过的 Windows 10 已自带）。
-3. 已安装游戏时，先运行一次以建立谱面库。没有安装游戏也可以导入谱面，使用 stable 画面和内置皮肤。lazer 画面需要本机安装 osu!lazer。
-4. 把 `.osr` 拖进窗口，或在启动页的回放列表里点选一条回放。未找到目录时，点「重新检测」或手动选择文件夹。stable 选含 `osu!.exe` 或 `osu!.db` 的安装目录，lazer 选含 `client.realm` 的数据目录。也可以在「设置 → 资源库」中更改。
-5. 鼠标移到右边缘，在「快捷调整」里换肤、调流速和单曲偏移。换肤只替换最上层，叠加顺序在「设置 → 皮肤」中管理。预览和导出默认跟随当前渲染模式对应的 osu! 游玩画幅，识别失败时使用 16:9。可在「设置 → 画面」固定为 16:9、4:3 或 16:10。关闭设置后拖动时间轴预览。点底栏的「导出 MP4」，选分辨率、帧率、码率和保存位置。
-6. 更细的用法（导出设置、偏移、判定条、场景字体、命令行参数）见[使用说明](docs/release/使用说明.txt)。
+## 快捷键
 
 输入框聚焦时，播放快捷键暂停响应。
 
@@ -63,12 +69,17 @@
 1. **打不开或直接退出**：多半是缺 WebView2 运行时，请先安装微软的 WebView2 Evergreen 引导程序。
 2. **导出不可用**：确认压缩包是完整解压的，`tools\ffmpeg` 和 exe 在同一目录。
 3. **lazer 渲染模式不可用**：需要本机装有 osu!lazer，没装时程序会退回 stable 模式并提示。
-4. **没有硬件编码器**：会退回 Windows 自带的编码器，照样能导出。
-5. **判定和分数**：判定与计分是按公开资料复刻的，并用大量真实回放对过账；多数回放与游戏内结果逐项一致，约两成 ScoreV1 回放的判定计数会有几档之差，分数和最大连击随之略有出入。介意的话换一条回放，或在「快捷调整 → 更多回放选项」换计分模式对照。在案的残差记在 [docs/dev/pitfalls](docs/dev/pitfalls/README.md)。
+4. **没有硬件编码器**：程序会尝试 Windows 自带的 Media Foundation 编码器。若所有编码器都不可用，请降低分辨率或帧率，并检查显卡驱动。
+5. **判定和分数**会根据谱面和回放按键重新计算。在同一批真实回放中，六档判定、总分和最高连击都与原成绩一致的有 15,360 / 15,606 份 stable V1 和 242 / 242 份 ScoreV2。部分长条、补按和判定窗口边界仍有偏差。对照原成绩时，请在「快捷调整 → 更多回放选项」选择录制时的计分模式。详见[对账结果与限制](docs/dev/judging.md#长条对账基准与限制)。
 6. **暂不支持**：storyboard 和背景视频；没有随机种子的 Random（RD）回放，以及同时开了 Mirror 的 stable RD 回放（打开时会提示）。
 7. **反馈问题**欢迎提 issue，写明 Windows 版本、显卡、osu! 版本（stable / lazer）、渲染模式和复现步骤，并附上「设置 → 性能与诊断 → 复制诊断信息」的内容（发布前看一遍，文件名里可能带玩家名）。回放、谱面和皮肤是个人数据，请不要提交进仓库。提交 PR 前请先读[贡献指南](CONTRIBUTING.md)。
 
 ## 设置说明
+
+**设置 → 资源库** 可指定游戏目录。stable 选含 `osu!.exe` 或 `osu!.db` 的文件夹，lazer 选含 `client.realm` 的数据目录。升级时把新版完整解压到新目录即可，设置和默认资源库保存在 `%LOCALAPPDATA%\com.osr.replay-renderer`。删除该目录前请备份需要保留的谱面和皮肤。
+
+**设置 → 性能与诊断 → 预览显存与内存** 显示预览资源的估算值。驱动缓存、窗口合成和导出任务不在统计范围内。
+
 按 `Ctrl+O` 打开设置，滚动浏览全部八个分区，或点左侧图标直接跳转。也可以直接输入关键词，例如搜「偏移」就能同时找到单曲偏移和全局偏移。各项设置的详细说明见[使用说明](docs/release/使用说明.txt)。
 
 「设置 → 皮肤 → 默认皮肤来源」默认选「自动（优先 osu!stable）」。选曲、游玩和结算先用你启用的皮肤，再从本机 osu!stable 补图。没有安装 stable 或某张图不可用时，会用程序内置的绿色皮肤补齐。喜欢原来的配色可以选「渲染器内置（绿色）」。这个选项不影响 lazer。
@@ -82,26 +93,15 @@ stable 选曲片头会读取本机的语言、原语言显示和键数分组设�
 「设置 → 画面 → 轨道颜色 (RGBA)」默认跟随当前皮肤。可统一调色，也可以按轨道编号单独改颜色和不透明度。osu!stable 和 osu!lazer 共用手动配色，4K、7K 等键数分别记忆逐轨配色。想透出谱面背景时，请把「快捷调整」中的「背景暗化」调到 100% 以下。设置只保存在渲染器里，预览和导出都会生效。
 
 ## 命令行导出
-命令行工具 `export-replay`、`render-frame` 不在发布包里，从源码构建时加 `-Tools`。
+
+命令行工具需从源码构建，发布包只提供桌面程序和导出所需的 FFmpeg。以下示例从仓库根目录运行，使用配套谱面和指定的皮肤目录。
 
 ```powershell
-export-replay "<回放.osr>" "<皮肤目录>" "<输出.mp4>" --osu "<osu! 安装目录>"
+.\build-all.cmd -Tools
+.\temp\build-latest\export-replay.exe ".\play.osr" ".\skin" ".\video.mp4" --chart ".\map.osu" --score-mode v1
 ```
 
-第一个参数换成 `.osu` 谱面，就导出它的 Auto 演奏（倍率用 `--rate`）。回放默认按谱面 MD5 从 `osu!.db` 定位谱面，找不到时再查本机 osu!lazer；也可用 `--chart` 直接指定谱面。常用参数：
-
-| 参数 | 作用 |
-|---|---|
-| `--render-mode stable\|lazer` | 渲染模式，默认 `stable` |
-| `--score-mode v1\|v2\|lazer` | 计分模式，默认 `v1` |
-| `--resolution WIDTHxHEIGHT`、`--fps`、`--bitrate` | 支持[预设分辨率](docs/dev/export.md)，如 `1600x1200`、`1920x1200`。16:9 也可写 `720p`、`1080p`、`1440p` 或 `2160p`。默认 1080p60、H.264 12 Mbps |
-| `--full-power` | 启用全力模式：GPU 侧转 NV12，减少传输量 |
-| `--score-meter`、`--score-meter-size`、`--progress-bar` | 判定条与进度条样式 |
-| `--stage center`、`--stage-pan` | 轨道位置：居中后平移 |
-| `--bg-brightness` | 游玩背景亮度，`0` 全暗，`1` 全亮。省略时 stable 默认全暗，lazer 跟随本机游戏设置 |
-| `--ffmpeg` | 指定 `ffmpeg.exe`，默认在程序同目录的 `tools/ffmpeg/` |
-
-完整参数见 `export-replay --help`。进度显示在终端，Ctrl+C 取消。
+将第一个参数换成 `.osu` 并去掉 `--chart` 即可导出 Auto。命令行默认按 V1 计分。更多参数及单帧绘制、成绩对账、皮肤检查见[命令行工具](docs/dev/cli.md)。
 
 ## 隐私
 - 回放、谱面和皮肤都在本机处理，不会上传，也不收集使用统计。
@@ -111,7 +111,7 @@ export-replay "<回放.osr>" "<皮肤目录>" "<输出.mp4>" --osu "<osu! 安装
 - 检测到 osu!stable 时，导入传统皮肤前可选择渲染器皮肤库或游戏的 `Skins` 目录。只有选择后者才会写入游戏目录。lazer 画面使用的导入副本和导入的字体保存在本工具的数据目录。
 
 ## 从源码构建
-需要 Windows x64、Rust（stable-x86_64-pc-windows-msvc）、[wasm-pack](https://rustwasm.github.io/wasm-pack/) 和 WebView2 运行时；不需要 Node.js 和 tauri-cli。
+需要 Windows x64、Rust（stable-x86_64-pc-windows-msvc）、[wasm-pack](https://rustwasm.github.io/wasm-pack/) 和 WebView2 运行时；构建无需 Node.js 和 tauri-cli。运行前端测试需要 Node.js。
 
 ```powershell
 .\build-all.cmd
