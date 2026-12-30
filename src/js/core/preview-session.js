@@ -104,7 +104,8 @@ export async function loadPreviewData(ctx, source, skinNames) {
 // Rebuilds and Auto use the current score mode. Restore edits before settings.
 function configurePreview(next, data, actions, scoreMode) {
   try {
-    if (data.songselect) next.setSongselect(JSON.stringify(data.songselect));
+    // Use the same scene validator as export, including for a missing payload.
+    next.setSongselect(JSON.stringify(data.songselect ?? null));
     if (actions.length) next.restoreIntro(JSON.stringify(actions));
     const state = store.get();
     next.applySettings(JSON.stringify({ aspectRatio: state.aspectRatio, render: renderSettings(state, scoreMode) }));

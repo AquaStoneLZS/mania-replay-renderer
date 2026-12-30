@@ -1,6 +1,6 @@
 // Canvas ownership, frame preparation and presentation. Live playback samples
 // the audio clock, paused seeks and non-gameplay scenes use the exact timeline.
-import store from './store.js';
+import store, { pendingSceneAssets } from './store.js';
 import { errorMessage } from './ipc.js';
 import { sessionRebuildActive } from './session-gate.js';
 import { SELECT_MS, SELECT_EXIT_MS, sceneOf } from './segments.js';
@@ -363,7 +363,7 @@ function resetDeferred() {
   deferredGeneration += 1;
   selectReady = Promise.resolve();
   sceneHintShown = false;
-  store.set({ resultsReady: false, selectReady: false, deferredFailures: { select: 0, results: 0 } });
+  store.set(pendingSceneAssets());
 }
 
 function kickDeferredLoad(data) {

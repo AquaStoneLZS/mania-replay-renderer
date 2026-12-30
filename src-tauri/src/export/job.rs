@@ -69,6 +69,11 @@ pub fn run(
         return Err(format!("output already exists: {}", output.display()));
     }
     progress(Progress::Preparing);
+    // Do not start another scene or FFmpeg decode after cancellation.
+    let check_cancelled = || -> Result<(), String> {
+        if cancelled.load(Ordering::Relaxed) { Err("export cancelled".into()) } else { Ok(()) }
+    };
+    check_cancelled()?;
     let ffmpeg = encoder::ffmpeg_path(job.ffmpeg.clone())?;
     // Held for the whole run: the session and its textures are built for the
     // output resolution.
@@ -78,6 +83,7 @@ pub fn run(
         &job.source, job.osu_root.as_deref(), &job.skin_dirs, job.texture_mode,
         job.stable_skin_source, &job.profile, &job.font,
     )?;
+    check_cancelled()?;
     job.render.apply_to(&mut input.session, job.video.aspect)?;
     // The lazer scene's gameplay sample files, kept past the scene's
     // own use of its files.
@@ -91,6 +97,7 @@ pub fn run(
             &input.chart_path, job.lazer_stack.as_deref(), job.lazer_store.as_deref(), replay, auto_rate, &job.profile,
             job.texture_mode,
         )?;
+        check_cancelled()?;
         if let (Some(clock), Some(chrome)) = (
             job.lazer_clock_start.filter(|&seconds| seconds < 86_400),
             spec.select.as_mut().and_then(|s| s.chrome.as_mut()),
@@ -119,6 +126,7 @@ pub fn run(
     if let Some(setting) = playback.scroll_setting {
         input.session.set_scroll_setting(Some(setting))?;
     }
+    check_cancelled()?;
     let source = input.resources.audio_path.as_ref().ok_or("beatmap does not name a song")?;
     let song = read_audio(source)?;
     let song_ms = 1000.0 * song.frames as f64 / f64::from(song.sample_rate);
@@ -129,6 +137,7 @@ pub fn run(
         crate::intro::Audition::new(input.resources.preview_time_ms, song_ms, 0.0).source_ms,
     );
     let timeline = Timeline::new(&input.session, music_end_ms, job.include_music_edges, job.video.fps);
+    check_cancelled()?;
     // lazer's results screen plays its own applause among its samples.
     let applause = input.applause.as_deref().filter(|_| !timeline.lazer_results()).and_then(|path| match soundtrack::decode_skin_sound(&ffmpeg, path, song.sample_rate) {
         Ok(audio) => Some(audio),
@@ -142,6 +151,7 @@ pub fn run(
     let skin_sound = |name: &str| ["wav", "mp3", "ogg"].map(|ext| format!("{name}.{ext}"));
     let wanted = cues.iter().map(|cue| (cue.sample, cue.lazer)).chain([("count", false)]);
     for (name, lazer) in wanted {
+        check_cancelled()?;
         let audio = if lazer {
             crate::lazer::play::sample(name)
                 .and_then(|bytes| soundtrack::decode_sound_bytes(&ffmpeg, bytes, song.sample_rate).ok())
@@ -165,7 +175,7 @@ pub fn run(
     gameplay_audio.cues.extend(input.session.ui_audio());
     // The stable style's gameplay sounds (NC's beat) are skin samples.
     let stable = job.render.render_mode == crate::session::RenderMode::Stable;
-    let sounds: Vec<Option<DecodedAudio>> = gameplay_audio.sounds.iter().map(|name| {
+    let mut decode_sample = |name: &str| -> Option<DecodedAudio> {
         if stable {
             let (_, path) = input.skins.find_file(&skin_sound(name).each_ref().map(String::as_str))?;
             return soundtrack::decode_skin_sound(&ffmpeg, &path, song.sample_rate)
@@ -176,7 +186,13 @@ pub fn run(
         soundtrack::decode_sound_bytes(&ffmpeg, bytes, song.sample_rate)
             .map_err(|e| eprintln!("warning: skipping unreadable gameplay sample {name}: {e}"))
             .ok()
-    }).collect();
+    };
+    let mut sounds = Vec::with_capacity(gameplay_audio.sounds.len());
+    for name in &gameplay_audio.sounds {
+        check_cancelled()?;
+        sounds.push(decode_sample(name));
+    }
+    check_cancelled()?;
     let gameplay: Vec<_> = gameplay_audio.cues.iter()
         .filter(|cue| !timeline.in_cut(cue.time))
         .filter_map(|cue| Some((timeline.video_ms(cue.time), sounds.get(cue.sound)?.as_ref()?, cue.gain, f64::from(cue.rate))))
@@ -194,9 +210,7 @@ pub fn run(
         &ffmpeg, &mut input.session, &timeline, &temp.pcm, song.sample_rate, job.video, &temp.video,
         cancelled, progress,
     )?;
-    if cancelled.load(Ordering::Relaxed) {
-        return Err("export cancelled".into());
-    }
+    check_cancelled()?;
     publish(&temp.video, output, job.replace_existing)?;
     Ok(Finished { song_ms })
 }
@@ -245,4 +259,42 @@ fn publish(from: &Path, to: &Path, replace: bool) -> Result<(), String> {
 #[cfg(not(windows))]
 fn publish(_from: &Path, _to: &Path, _replace: bool) -> Result<(), String> {
     Err("export is supported on Windows".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelling_during_preparation_skips_encoder_and_input_lookup() {
+        let request: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tools/tests/fixtures/export-request.json")).unwrap();
+        let job = ExportJob {
+            source: serde_json::from_value(request["source"].clone()).unwrap(),
+            render: serde_json::from_value(request["render"].clone()).unwrap(),
+            output: "unused.mp4".into(),
+            ffmpeg: Some("missing-encoder.exe".into()),
+            replace_existing: true,
+            video: Default::default(),
+            playback: Default::default(),
+            texture_mode: Default::default(),
+            stable_skin_source: Default::default(),
+            skin_dirs: vec![],
+            osu_root: None,
+            lazer_stack: None,
+            lazer_store: None,
+            intro_actions: vec![],
+            lazer_intro_actions: None,
+            lazer_clock_start: None,
+            include_music_edges: false,
+            profile: Default::default(),
+            font: Default::default(),
+        };
+        let cancel = AtomicBool::new(false);
+        let result = run(&job, &cancel, &mut |event| {
+            assert!(matches!(event, Progress::Preparing));
+            cancel.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(result.err().as_deref(), Some("export cancelled"));
+    }
 }

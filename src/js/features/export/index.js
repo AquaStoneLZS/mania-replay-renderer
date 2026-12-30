@@ -38,6 +38,7 @@ let textureSel = null;
 let qualitySel = null;
 let resetAdvancedBtn = null;
 let submitting = false;
+let openRequest = 0;
 let activeDialog = null; // Each opening owns its own save-path and picker callbacks.
 // The cards, oldest first. phase: 'waiting' | 'running' | 'done' | 'failed';
 // text(): the detail line in the current language; renderStart = {at, done}:
@@ -184,7 +185,7 @@ function addCard(path) {
   const root = cardTemplate.content.firstElementChild.cloneNode(true);
   const part = (name) => root.querySelector(`.export-${name}`);
   const job = {
-    id: (lastJobId += 1), path, phase: 'waiting', cancelling: false, renderStart: null,
+    id: (lastJobId += 1), path, phase: 'waiting', cancelling: false, finalizing: false, renderStart: null,
     text: () => t('export.waiting'),
     root, open: part('toast-text'), detail: part('detail'), fill: part('bar-fill'), x: part('x'),
   };
@@ -381,6 +382,7 @@ function onEvent(job, msg) {
       break;
     }
     case 'finalizing':
+      job.finalizing = true;
       setProgress(job, 1, () => t('export.finalizing'));
       job.x.disabled = true; // the MP4 is being closed; nothing left to stop
       break;
@@ -411,29 +413,36 @@ function onEvent(job, msg) {
 async function openSettings() {
   const s = ctx.store.get();
   if (s.exporting || !exportable(s)) return;
+  const request = ++openRequest;
   const { osrPath, chartPath, replayChartPath, tempId } = s;
   // Closing the drawer on mousedown can start a skin rebuild before click.
   // Check the session gate only after that rebuild and any queued edits.
   ctx.skins?.applyDraft?.();
   ctx.drawer?.close?.();
+  await ctx.settings?.settled?.();
   await ctx.skins?.settled?.();
+  if (request !== openRequest) return;
   // Bundled with the page and compiled into native video validation.
   // Use fetch so WebView2 versions without JSON module imports still work.
   if (!presets) {
     try {
       const response = await fetch(new URL('../../../video-presets.json', import.meta.url));
-      presets = await response.json();
+      const options = await response.json();
+      if (request !== openRequest) return;
+      presets = options;
     } catch (e) {
-      ctx.store.setStatus(errorMessage(e));
+      if (request === openRequest) ctx.store.setStatus(errorMessage(e));
       return;
     }
   }
+  // A folder change can start a new aspect probe and a skin rebuild.
+  await ctx.settings?.settled?.();
   await ctx.aspectSettled?.();
   // Game detection may have triggered a second rebuild for the texture mode.
   await ctx.skins?.settled?.();
   if (ctx.store.get().renderMode === 'lazer') await ctx.skins?.lazerSceneReady?.();
   const now = ctx.store.get();
-  if (now.exporting || !exportable(now)) return;
+  if (request !== openRequest || now.exporting || !exportable(now) || ctx.settings?.isChanging?.()) return;
   if (now.osrPath !== osrPath || now.chartPath !== chartPath
     || now.replayChartPath !== replayChartPath || now.tempId !== tempId || sessionRebuildActive()) return;
   ctx.transport.stop();
@@ -508,7 +517,7 @@ async function startExport() {
   }
 }
 
-function onXClick(job) {
+async function onXClick(job) {
   if (job.phase === 'done' || job.phase === 'failed') {
     removeCard(job);
     return;
@@ -516,7 +525,16 @@ function onXClick(job) {
   job.cancelling = true;
   job.x.disabled = true;
   setDetail(job, () => t('export.cancelling'));
-  void invoke('export_cancel', { jobId: job.id }).catch(() => { /* the job reports its own end */ });
+  try {
+    unwrap(await invoke('export_cancel', { jobId: job.id }));
+  } catch (e) {
+    // A progress event may have completed or retired the card meanwhile.
+    if (!jobs.includes(job) || job.finalizing || !['waiting', 'running'].includes(job.phase)) return;
+    job.cancelling = false;
+    job.x.disabled = false;
+    setDetail(job, () => t('export.cancelFailed'));
+    ctx.store.setStatus(errorMessage(e));
+  }
 }
 
 function refreshLabels() {

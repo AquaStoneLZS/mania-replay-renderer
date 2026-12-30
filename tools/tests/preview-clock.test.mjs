@@ -13,7 +13,7 @@ const { transport } = app;
 let submitted;
 function open() {
   store.set({
-    pipeline: 'gpu', open: true, playing: true, selectReady: true, resultsReady: true,
+    pipeline: 'gpu', open: true, playing: true,
     playStartMs: -1000, durationMs: 100000, skipPlan: null,
   });
   setSession({
@@ -22,6 +22,7 @@ function open() {
     gpuSpriteCount() { return 1; },
     gpuDraw() {}, gpuTransferTo() {}, free() {},
   });
+  store.set({ selectReady: true, resultsReady: true });
 }
 
 function frame(nowMs) {

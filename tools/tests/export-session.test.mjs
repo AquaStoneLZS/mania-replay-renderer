@@ -43,7 +43,7 @@ async function setup(t) {
   const ui = {
     start: el('export-start-btn'), cancel: el('export-dialog-cancel-btn'), modal: el('export-overlay'),
     error: el('export-settings-error'), cards: el('export-cards').children,
-    picks: [], jobs: [], cancellations: [], skins: {},
+    picks: [], jobs: [], cancellations: [], skins: {}, settings: {},
     async open(pack) {
       store.set({ tempId: pack, osrPath: pack + '.osr', replayChartPath: pack + '.osu' });
       el('export-btn').click();
@@ -62,7 +62,10 @@ async function setup(t) {
         async invoke(cmd, args) {
           if (cmd === 'config_load') return ui.config;
           if (cmd === 'export_start') { ui.jobs.push(args); return ui.ack; }
-          if (cmd === 'export_cancel') ui.cancellations.push(args.jobId);
+          if (cmd === 'export_cancel') {
+            ui.cancellations.push(args.jobId);
+            if (ui.cancelReply) return ui.cancelReply();
+          }
           return { success: true };
         },
       },
@@ -70,7 +73,7 @@ async function setup(t) {
   };
   store.set({ exporting: false, open: true, sessionKind: 'replay', renderMode: 'stable' });
   const { default: feature } = await import('../../src/js/features/export/index.js?test=' + encodeURIComponent(t.name));
-  feature.init({ store, skins: ui.skins, transport: { stop() {} } });
+  feature.init({ store, skins: ui.skins, settings: ui.settings, transport: { stop() {} } });
   return ui;
 }
 
@@ -172,6 +175,89 @@ test('a failed enqueue can retry, holds the preview until acknowledged and cance
   assert.equal(ui.cards[1].hidden, true);
   assert.equal(ui.cards[2].dataset.phase, 'waiting');
 });
+
+test('a slower first presets read cannot reopen a dismissed second dialog', async t => {
+  const ui = await setup(t);
+  const first = Promise.withResolvers();
+  const fetchPresets = fetch;
+  t.mock.method(globalThis, 'fetch', () => first.promise, { times: 1 });
+  await ui.open('first');
+  await ui.open('first');
+  assert.ok(ui.modal.open);
+  ui.cancel.click();
+  first.resolve(await fetchPresets());
+  await flush();
+  assert.equal(ui.modal.open, false);
+  assert.equal(store.get().exporting, false);
+});
+
+test('font and directory writes settle before reading the new skin and scene', async t => {
+  const ui = await setup(t);
+  const config = Promise.withResolvers();
+  const skin = Promise.withResolvers();
+  ui.settings.settled = () => config.promise;
+  await ui.open('first');
+  assert.equal(ui.modal.open, false);
+  ui.skins.settled = () => skin.promise;
+  config.resolve();
+  await flush();
+  assert.equal(ui.modal.open, false);
+  skin.resolve();
+  await flush();
+  assert.equal(ui.modal.open, true);
+});
+
+for (const phase of ['waiting', 'running']) {
+  test(phase + ' cancellation can retry a rejected or unsuccessful command', async t => {
+    const ui = await setup(t);
+    await ui.open('first');
+    ui.start.click();
+    await flush();
+    const job = ui.jobs[0];
+    if (phase === 'running') job.onEvent.onmessage({ kind: 'preparing' });
+    const button = ui.cards[0].querySelector('.export-x');
+    ui.cancelReply = () => Promise.reject(new Error('IPC failed'));
+    button.click();
+    assert.equal(button.disabled, true);
+    await flush();
+    assert.equal(button.disabled, false);
+    assert.match(store.get().status, /IPC failed/);
+    ui.cancelReply = () => ({ success: false, error: 'refused' });
+    button.click();
+    await flush();
+    assert.equal(button.disabled, false);
+    assert.match(store.get().status, /refused/);
+    ui.cancelReply = null;
+    button.click();
+    job.onEvent.onmessage({ kind: 'error', cancelled: true });
+    await flush();
+    assert.deepEqual(ui.cancellations, Array(3).fill(job.jobId));
+    assert.equal(ui.cards[0].hidden, true);
+  });
+}
+
+for (const event of [{ kind: 'finalizing' }, { kind: 'done', path: 'out.mp4', wall_s: 1 },
+  { kind: 'error', message: 'failed' }, { kind: 'error', cancelled: true }]) {
+  test('a late cancellation failure leaves ' + JSON.stringify(event) + ' alone', async t => {
+    const ui = await setup(t);
+    await ui.open('first');
+    ui.start.click();
+    await flush();
+    const emit = ui.jobs[0].onEvent.onmessage;
+    emit({ kind: 'preparing' });
+    const pending = Promise.withResolvers();
+    ui.cancelReply = () => pending.promise;
+    const button = ui.cards[0].querySelector('.export-x');
+    button.click();
+    emit(event);
+    const status = store.get().statusSeq;
+    pending.reject(new Error('old failure'));
+    await flush();
+    assert.equal(store.get().statusSeq, status);
+    if (event.cancelled) assert.equal(ui.cards[0].hidden, true);
+    else assert.equal(button.disabled, event.kind === 'finalizing');
+  });
+}
 
 test('lazer settings wait for the preview scene before freezing the export', async t => {
   const ui = await setup(t);

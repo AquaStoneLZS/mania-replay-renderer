@@ -3,7 +3,7 @@
 //
 // Other modules reach the flows through ctx.sessions (registered in init).
 
-import store from '../../core/store.js';
+import store, { chartOffset } from '../../core/store.js';
 import { errorMessage, saveConfig, invoke, unwrap } from '../../core/ipc.js';
 import { initFiles } from './files.js';
 import { waitSongReads } from '../../core/preview-audio.js';
@@ -134,6 +134,9 @@ function commitPreview(next, data, loadedSkin, skinStack, patch) {
   } finally {
     if (tempId && tempId !== store.get().tempId) void releaseBeatmap(tempId);
   }
+  // A failed first CPU draw must not leave either scene waiting forever.
+  void kickDeferredLoad(data);
+  setBufferBackground(`data:image/png;base64,${data.images['__bg__.png'] || ''}`);
   if (renderMode !== store.get().renderMode) {
     void saveConfig({ render_mode: store.get().renderMode }).catch(e => store.setStatus(errorMessage(e)));
   }
@@ -207,8 +210,7 @@ async function openReplay(osrPath, keepSettings = false, recent = null, paths = 
       ...(lazerStack ? { lazerSkinStack: lazerStack } : {}),
       osuGlobalOffsetMs: data.global_offset_ms ?? null,
       lazerOffsets: keepSettings ? current.lazerOffsets : null,
-      osuLocalOffsetMs: Number.isInteger(data.local_offset_ms)
-        ? Math.min(1000, Math.max(-1000, data.local_offset_ms)) : null,
+      osuLocalOffsetMs: chartOffset(data.local_offset_ms),
       localOffsetOverride,
       scrollOverride,
       osrPath,
@@ -225,9 +227,6 @@ async function openReplay(osrPath, keepSettings = false, recent = null, paths = 
     });
     if (imported?.selected) ctx.skins.syncDraftTop(targetMode, imported.selected);
     ctx.transport.render(ctx.store.get().nowMs); // 游玩首帧（游玩段起点）
-    // 分批加载：缓冲门背景 + 结算/选曲家族后台分片热更新。
-    setBufferBackground(`data:image/png;base64,${data.images['__bg__.png'] || ''}`);
-    void kickDeferredLoad(data);
     store.setStatus(window.I18N.t('status.ready'));
     stepLoading(0.8, 'load.stage.gpu');
     await firstFrameAndGpu(wasGpu);
@@ -291,8 +290,6 @@ async function openAutoSession(chartPath, keepPosition, rate = store.get().autoR
       recentReplay: keepSettings ? current.recentReplay : null,
     });
     ctx.transport.render(ctx.store.get().nowMs); // 游玩首帧（游玩段起点）
-    setBufferBackground(`data:image/png;base64,${data.images['__bg__.png'] || ''}`);
-    void kickDeferredLoad(data);
     if (keepPosition) {
       const at = Math.min(resumeAt, store.get().durationMs);
       store.set({ nowMs: at });

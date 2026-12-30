@@ -30,7 +30,7 @@
 import { el, $ } from '../../core/dom.js';
 import { createQuickPicker, replaceTop, skinLabel } from './quick.js';
 import { unwrap, invoke, errorMessage, saveConfig } from '../../core/ipc.js';
-import store from '../../core/store.js';
+import store, { chartOffset } from '../../core/store.js';
 import { requestedTextureMode } from '../../core/aspect.js';
 import {
   beginSessionRebuild,
@@ -564,7 +564,10 @@ async function changeSkin(reason) {
       ? createAutoPreview(data, source.rate, s.introActions)
       : createReplayPreview(data, s.introActions);
     const wasGpu = s.pipeline === 'gpu';
-    setRebuiltSession(next, { pipeline: 'cpu', ...loadedSkin, activePreviewHeight: s.previewHeight, skinStack });
+    setRebuiltSession(next, {
+      pipeline: 'cpu', ...loadedSkin, activePreviewHeight: s.previewHeight, skinStack,
+      osuLocalOffsetMs: source.chartPath ? s.osuLocalOffsetMs : chartOffset(data.local_offset_ms),
+    });
     // 分批加载：缓冲门背景 + 结算/选曲家族后台分片热更新。
     setBufferBackground(`data:image/png;base64,${data.images['__bg__.png'] || ''}`);
     void kickDeferredLoad(data);

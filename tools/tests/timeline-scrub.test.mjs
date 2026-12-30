@@ -48,11 +48,12 @@ function replaceSession() {
     gpuTransferTo() {}, free() {}, openingCues() { starts++; return '[]'; },
     gameplayAudio: () => '{}', lazerEffectGain: () => 1,
   });
+  store.set({ selectReady: true, resultsReady: true });
 }
 
 test.beforeEach(() => {
   store.set({
-    pipeline: 'gpu', open: true, selectReady: true, resultsReady: true, playing: false,
+    pipeline: 'gpu', open: true, playing: false,
     nowMs: 0, playStartMs: 0, durationMs: 10000, skipPlan: null,
   });
   replaceSession();

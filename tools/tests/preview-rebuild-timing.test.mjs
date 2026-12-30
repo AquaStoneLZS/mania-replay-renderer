@@ -10,6 +10,7 @@ import { loadAudio, srcClock, syncSong } from '../../src/js/core/preview-audio.j
 class Preview {
   duration = 40000;
   static newAuto() { return new Preview(); }
+  setSongselect() {}
   applySettings() {}
   setBgBrightness() {}
   setSongMs(end) {
@@ -76,7 +77,7 @@ globalThis.requestAnimationFrame = () => 1;
 globalThis.cancelAnimationFrame = () => {};
 globalThis.window = {
   I18N: { t: key => key }, matchMedia: () => ({ matches: true }), clearTimeout, setTimeout: () => 1,
-  __TAURI__: { core: { convertFileSrc: path => path, invoke: () => ({ data: { osr: '', images: {} } }) } },
+  __TAURI__: { core: { convertFileSrc: path => path, invoke: () => ({ data: { osr: '', images: {}, songselect: {} } }) } },
 };
 globalThis.AudioContext = class {
   currentTime = 0;
@@ -112,6 +113,51 @@ async function openReplay() {
   await loadAudio(() => true);
   assert.equal(store.get().durationMs, 39325);
 }
+
+test('worklet registration can fail before the song read finishes and retry cleanly', async t => {
+  // Isolate the one-time registration from the other playback tests.
+  const audio = await import('../../src/js/core/preview-audio.js?registration');
+  const worklet = audio.ensureAudioContext().audioWorklet;
+  const register = t.mock.method(worklet, 'addModule');
+  register.mock.mockImplementationOnce(async () => {
+    throw new Error('registration failed');
+  });
+  t.mock.method(globalThis, 'fetch', async () => ({
+    ok: true, arrayBuffer: () => new Promise(resolve => setImmediate(() => resolve(new ArrayBuffer(8)))),
+  }));
+  const connect = t.mock.method(AudioWorkletNode.prototype, 'connect');
+  store.set({ audioPath: 'slow', audioReady: false, status: '' });
+  setSession(new Preview());
+  await audio.loadAudio(() => true);
+  assert.equal(store.get().audioReady, false);
+  assert.equal(store.get().status, 'error.songAudio');
+  assert.equal(connect.mock.callCount(), 0);
+  await audio.loadAudio(() => true);
+  assert.equal(store.get().audioReady, true);
+  assert.equal(register.mock.callCount(), 2);
+  assert.equal(connect.mock.callCount(), 1);
+});
+
+test('a failed audition setup cannot reuse or dispose the retired song twice', async t => {
+  syncSong(null);
+  store.set({ audioPath: 'retry', audioReady: false, status: '' });
+  const session = new Preview();
+  setSession(session);
+  const connected = [], disconnected = [];
+  t.mock.method(AudioWorkletNode.prototype, 'connect', function () { connected.push(this); });
+  t.mock.method(AudioWorkletNode.prototype, 'disconnect', function () { disconnected.push(this); });
+  t.mock.method(session, 'setAuditionMs', () => { throw new Error('bad audition'); }, { times: 1 });
+  await loadAudio(() => true);
+  assert.equal(store.get().audioReady, false);
+  assert.equal(connected.length, 1);
+  assert.deepEqual(disconnected, [connected[0]]);
+  await loadAudio(() => true);
+  assert.equal(store.get().audioReady, true);
+  assert.equal(connected.length, 2);
+  assert.notEqual(connected[1], connected[0]);
+  syncSong(null);
+  assert.deepEqual(disconnected, connected);
+});
 
 test('a paused skin reload restores the decoded song end and audition before repaint', async () => {
   await openReplay();
@@ -156,6 +202,35 @@ test('live skin reload keeps the running song clock and scroll rate', async t =>
   assert.equal(store.get().nowMs, 12000);
   assert.equal(getSession().scrollRate, 1.5);
   assert.deepEqual(getSession().first, [39325, 8000]);
+});
+
+test('new stable folder offsets rebase the live song while preserving a manual override', async t => {
+  await openReplay();
+  t.after(() => app.transport.stop());
+  store.set({ osuLocalOffsetMs: 5, localOffsetOverride: null });
+  app.transport.toggle();
+  await new Promise(resolve => setImmediate(resolve));
+  const original = window.__TAURI__.core.invoke;
+  let offset = 70;
+  t.mock.method(window.__TAURI__.core, 'invoke', (cmd, args) => {
+    const result = original(cmd, args);
+    if (cmd === 'preview_load_bytes') result.data.local_offset_ms = offset;
+    return result;
+  });
+  await app.skins.reload('defaults');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(store.get().osuLocalOffsetMs, 70);
+  assert.equal(store.get().durationMs, 39260);
+  assert.equal(getSession().first[0], 39260);
+  assert.equal(srcClock.musicStartMs, -40);
+  assert.equal(store.get().nowMs, 12000);
+  const clock = srcClock;
+  store.set({ localOffsetOverride: 70 });
+  offset = null;
+  await app.skins.reload('defaults');
+  assert.equal(store.get().osuLocalOffsetMs, null);
+  assert.equal(srcClock, clock);
+  assert.equal(getSession().duration, 39260);
 });
 
 test('a fresh open does not inherit decoded song timing before new metadata is published', async () => {

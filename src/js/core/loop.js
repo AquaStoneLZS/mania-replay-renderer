@@ -2,7 +2,7 @@
 // sound queues keep their own state. Store updates are synchronous, so a
 // new session must be installed before publishing the associated metadata.
 
-import store, { effectiveBgBrightness, playbackOffsets } from './store.js';
+import store, { effectiveBgBrightness, pendingSceneAssets, playbackOffsets } from './store.js';
 import { errorMessage, invoke, unwrap } from './ipc.js';
 import { sessionRebuildActive, waitSessionIdle } from './session-gate.js';
 import {
@@ -53,7 +53,10 @@ export function setSession(next, patch = {}, meta) {
   // Publish the new owner, paths, timeline and scene reset together.
   if (meta) setSceneLengths(meta);
   if (old !== next) {
-    store.set({ ...patch, scrubbing: false, lazerDimLevel: null, lazerSceneRevision: 0, activeLazerSkinStack: null });
+    store.set({
+      ...patch, ...pendingSceneAssets(), scrubbing: false,
+      lazerDimLevel: null, lazerSceneRevision: 0, activeLazerSkinStack: null,
+    });
   }
   queueMicrotask(() => {
     if (preview !== next) return;
@@ -68,12 +71,20 @@ export function setSession(next, patch = {}, meta) {
 // open still has the previous chart's metadata when setSession runs.
 export function setRebuiltSession(next, patch) {
   const s = store.get();
+  const incoming = { ...s, ...patch };
+  const rebase = playbackOffsets(s).localOffsetMs !== playbackOffsets(incoming).localOffsetMs;
   try {
-    if (s.audioReady) setSessionSong(next);
+    if (s.audioReady) setSessionSong(next, incoming);
     // In lazer mode loadLazerScene publishes the actual gameplay boundaries.
     const meta = s.renderMode === 'stable' ? next.meta() : null;
     const timing = meta ? playTimingPatch(meta) : {};
     setSession(next, { ...patch, ...timing, scrollOverride: s.scrollOverride }, meta);
+    // The outgoing clock still contains the old music start. Freeze it only
+    // once the replacement has succeeded, then restart with the new offset.
+    if (rebase && s.playing && s.audioReady) {
+      stopPlayback();
+      void resumeWhenIdle();
+    }
   } catch (error) {
     if (preview !== next) next.free();
     throw error;

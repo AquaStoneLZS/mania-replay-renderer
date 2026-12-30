@@ -47,8 +47,8 @@ export function clockIntroMs(clock) {
   return clock.intro.timelineMs + (clockSourceMs() - clock.intro.sourceMs) * clock.intro.replayRate / clock.intro.plan.rate;
 }
 
-function musicStartMs(rate) {
-  const { globalOffsetMs, localOffsetMs } = playbackOffsets(store.get());
+function musicStartMs(rate, state = store.get()) {
+  const { globalOffsetMs, localOffsetMs } = playbackOffsets(state);
   return wasmMod.musicStartMs(globalOffsetMs, localOffsetMs, rate);
 }
 
@@ -357,11 +357,10 @@ function audioError(error) {
 
 // A skin rebuild reuses the decoded song. Seed the replacement before it
 // becomes visible, without publishing its provisional duration to the UI.
-export function setSessionSong(session) {
-  const s = store.get();
+export function setSessionSong(session, s = store.get()) {
   if (!session || !currentSong || currentSong.path !== s.audioPath) return;
   const songMs = currentSong.duration * 1000;
-  const durationMs = session.setSongMs(songMs + musicStartMs(s.rate));
+  const durationMs = session.setSongMs(songMs + musicStartMs(s.rate, s));
   // The leaderboard rows pulse on the beat of the audition's start point.
   const plan = JSON.parse(wasmMod.auditionPlan(s.previewTimeMs, songMs, SELECT_MS / s.rate));
   session.setAuditionMs(plan.sourceMs);
@@ -420,8 +419,8 @@ export async function loadAudio(isCurrent) {
           throw error;
         });
     }
-    const bytes = await readSong(audioPath, tempId);
-    await workletModule;
+    // Registration may fail and clear its retry slot before the file arrives.
+    const [bytes] = await Promise.all([readSong(audioPath, tempId), workletModule]);
     if (!isCurrent()) return;
     if (ctx.state === 'suspended') await ctx.resume();
     if (!isCurrent()) return;
@@ -463,6 +462,8 @@ export async function loadAudio(isCurrent) {
     applySongLength();
     store.set({ audioReady: true });
   } catch (error) {
+    // Timing setup can fail after the node has become the cached song.
+    if (currentSong === song) currentSong = null;
     if (song) disposeSong(song);
     if (!isCurrent()) return;
     store.set({ audioReady: false });

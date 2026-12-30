@@ -168,10 +168,8 @@ impl WasmPreview {
     }
 
     #[wasm_bindgen(js_name = setSongselect)]
-    pub fn set_songselect(&mut self, json: String) {
-        if let Err(e) = self.session.set_songselect(&json) {
-            web_sys::console::error_1(&JsValue::from_str(&e));
-        }
+    pub fn set_songselect(&mut self, json: &str) -> Result<(), JsValue> {
+        self.session.set_songselect(json).map_err(|e| JsValue::from_str(&e))
     }
 
     #[wasm_bindgen(js_name = loadSkinElement)]

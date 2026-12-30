@@ -3,6 +3,7 @@ import { registerHooks } from 'node:module';
 import test from 'node:test';
 import store from '../../src/js/core/store.js';
 import { sessionRebuildActive } from '../../src/js/core/session-gate.js';
+import { localizeError } from '../../src/js/core/ipc.js';
 import { setResultsMs, setSelectMs, SELECT_MS, RESULTS_MS, LAZER_RESULTS } from '../../src/js/core/segments.js';
 import { ensureWasm, getSession, warmSceneFonts } from '../../src/js/core/preview-session.js';
 
@@ -14,6 +15,10 @@ class Preview {
   transfers = 0;
   constructor() { allocated.push(this); }
   static newAuto() { return new Preview(); }
+  setSongselect(json) {
+    const scene = JSON.parse(json);
+    if (!scene || !Array.isArray(scene.scores)) throw 'songselect: invalid scene payload';
+  }
   applySettings() {}
   setRenderMode() {}
   setLaneColours() {}
@@ -49,7 +54,7 @@ let attempt;
 function invoke(cmd, args) {
   if (cmd === 'prepare_replay') return { data: { chartPath: 'map.osu', tempId: 'pack-' + ++attempt } };
   if (cmd === 'release_beatmap') released.push(args.tempId);
-  return { data: { images: {}, osr: '' } };
+  return { data: { images: {}, osr: '', songselect: { scores: [] } } };
 }
 globalThis.document = { getElementById: id => id === 'buffer-overlay' ? null : {
   hidden: true, style: {}, classList: { add() {}, remove() {} }, setAttribute() {}, addEventListener() {},
@@ -118,6 +123,55 @@ for (const [method, auto] of [['applySettings', true], ['setRenderMode'], ['meta
     assert.deepEqual([old.freed, old.transfers, candidate.freed], [1, 1, 1]);
     assert.equal(s.tempId, auto ? 'pack-1' : 'pack-2');
     assert.deepEqual(released, auto ? ['old-pack'] : ['pack-1', 'old-pack']);
+  });
+}
+
+test('replay and Auto report unreadable charts separately from invalid charts', () => {
+  assert.equal(localizeError('cannot read chart: access denied'), 'error.cannotReadChart');
+  assert.equal(localizeError('cannot read chart file'), 'error.cannotReadChart');
+  assert.equal(localizeError('chart parse failed: bad field'), 'error.invalidChart');
+});
+
+for (const auto of [false, true]) {
+  const kind = auto ? 'Auto' : 'replay';
+  const open = () => auto ? app.sessions.openAutoSession('map.osu', false) : app.sessions.openReplay('new.osr');
+  test(kind + ' rejects missing or invalid scene data before GPU transfer and can retry', async t => {
+    const old = previousReplay();
+    for (const songselect of [undefined, { scores: 42 }]) {
+      const fail = t.mock.method(window.__TAURI__.core, 'invoke', (cmd, args) => {
+        const result = invoke(cmd, args);
+        if (cmd.startsWith('preview_load_')) result.data.songselect = songselect;
+        return result;
+      });
+      await open();
+      fail.mock.restore();
+      assert.match(store.get().status, /error.invalidSongselect/);
+      assert.equal(getSession(), old);
+      assert.equal(allocated.at(-1).freed, 1);
+      assert.equal(old.transfers, 0);
+      assert.equal(sessionRebuildActive(), false);
+    }
+    assert.ok(await open());
+    assert.equal(old.freed, 1);
+  });
+
+  test(kind + ' starts both deferred batches even if the first CPU frame fails', async t => {
+    const old = previousReplay();
+    store.set({ renderMode: 'stable', selectReady: true, resultsReady: true, deferredFailures: { select: 1, results: 2 } });
+    const failure = t.mock.method(app.transport, 'render', () => { throw new RangeError('Invalid CPU frame'); });
+    let first;
+    const unsubscribe = store.subscribe(s => {
+      if (getSession() !== old) first ??= [s.selectReady, s.resultsReady, s.deferredFailures];
+    });
+    try { await open(); } finally { unsubscribe(); }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(first, [false, false, { select: 0, results: 0 }]);
+    assert.match(store.get().status, /Invalid CPU frame/);
+    assert.equal(store.get().selectReady, true);
+    assert.equal(store.get().resultsReady, true);
+    assert.equal(sessionRebuildActive(), false);
+    failure.mock.restore();
+    assert.ok(await open());
   });
 }
 

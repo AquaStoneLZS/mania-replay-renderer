@@ -9,6 +9,11 @@
 export const DEFAULT_BG_BRIGHTNESS = 0;
 export const DEFAULT_UI_VOLUME = 0.25;
 
+// Ready releases the buffer overlay even if optional artwork failed.
+export function pendingSceneAssets() {
+  return { resultsReady: false, selectReady: false, deferredFailures: { select: 0, results: 0 } };
+}
+
 // Display mode choices shared by both panels (config.render_mode).
 export const RENDER_MODES = [
   { value: 'stable', label: 'osu!stable' },
@@ -27,6 +32,10 @@ export function effectiveBgBrightness(s) {
 export function formatScrollSetting(s) {
   const setting = s.scrollOverride ?? s.scrollSetting;
   return String(Number(setting.toFixed(s.renderMode === 'lazer' ? 1 : 0)));
+}
+
+export function chartOffset(value) {
+  return Number.isInteger(value) ? Math.min(1000, Math.max(-1000, value)) : null;
 }
 
 export function playbackOffsets(s) {
@@ -102,10 +111,7 @@ const initialState = {
   nowMs: 0,
   playing: false,
   scrubbing: false,
-  // Ready releases the buffer overlay even if optional artwork failed.
-  resultsReady: false,
-  selectReady: false,
-  deferredFailures: { select: 0, results: 0 },
+  ...pendingSceneAssets(),
   // drawer 播放页 rate slider / Auto switch：autoRate 是 Auto 会话的倍率。
   autoRate: 1.0,
   aspectChoice: 'auto',
