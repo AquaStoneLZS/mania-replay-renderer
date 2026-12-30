@@ -3,11 +3,10 @@
 //
 // Other modules reach the flows through ctx.sessions (registered in init).
 
-import store, { effectiveBgBrightness } from '../../core/store.js';
+import store from '../../core/store.js';
 import { errorMessage, saveConfig, invoke, unwrap } from '../../core/ipc.js';
 import { initFiles } from './files.js';
 import { waitSongReads } from '../../core/preview-audio.js';
-import { setSelectMs } from '../../core/segments.js';
 import { startLoading, stepLoading, finishLoading, failLoading } from '../../core/loading.js';
 import {
   beginSessionRebuild,
@@ -19,6 +18,7 @@ import {
   loadPreviewData,
   createReplayPreview,
   createAutoPreview,
+  getSession,
   setSession,
   kickDeferredLoad,
   setBufferBackground,
@@ -120,21 +120,21 @@ async function releaseBeatmap(tempId) {
 // Validate metadata before retiring the old session. Store listeners should
 // always see the path, package ownership and playback mode change together.
 function commitPreview(next, data, loadedSkin, skinStack, patch) {
-  const meta = next.meta();
-  const fields = metaPatch(meta, data, skinStack);
   const { tempId, previewHeight, renderMode } = store.get();
-  setSession(next, patch.scrollOverride);
-  setSelectMs(Number(meta.intro_ms));
   try {
-    store.set({
+    if (patch.renderMode && patch.renderMode !== renderMode) next.setRenderMode(patch.renderMode);
+    const meta = next.meta();
+    setSession(next, {
       pipeline: 'cpu', activePreviewHeight: previewHeight,
-      ...loadedSkin, ...fields, ...patch,
-    });
+      ...loadedSkin, ...metaPatch(meta, data, skinStack), ...patch,
+    }, meta);
+  } catch (error) {
+    if (getSession() !== next) next.free();
+    throw error;
   } finally {
     if (tempId && tempId !== store.get().tempId) void releaseBeatmap(tempId);
   }
   if (renderMode !== store.get().renderMode) {
-    next.setBgBrightness(effectiveBgBrightness(store.get()));
     void saveConfig({ render_mode: store.get().renderMode }).catch(e => store.setStatus(errorMessage(e)));
   }
 }
@@ -197,7 +197,6 @@ async function openReplay(osrPath, keepSettings = false, recent = null, paths = 
     const current = store.get();
     const renderMode = keepSettings ? current.renderMode
       : scoreMode === 'lazer' && current.lazerInstalled ? 'lazer' : 'stable';
-    if (renderMode !== current.renderMode) next.setRenderMode(renderMode);
     const scrollOverride = keepSettings ? current.scrollOverride : null;
     const localOffsetOverride = keepSettings ? current.localOffsetOverride : null;
     // setSession hands the GPU renderer to the new session; the first

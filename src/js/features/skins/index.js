@@ -639,7 +639,7 @@ export default {
     });
     ctx.skins = {
       initShell, refreshSkins, currentStack, refreshPreferences, reload: requestRebuild,
-      stackForOpen, syncDraftTop, useStableSkin, useLazerSkin, showImported, applyDraft, settled,
+      stackForOpen, syncDraftTop, useStableSkin, useLazerSkin, showImported, applyDraft, settled, lazerSceneReady,
     };
     renderAll();
 

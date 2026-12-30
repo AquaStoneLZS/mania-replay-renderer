@@ -17,14 +17,22 @@ class Preview {
     return this.duration;
   }
   setAuditionMs(start) { this.audition = start; }
-  setLazerScene() { this.duration = 42500; }
-  hasLazerSelect() { return false; }
+  setRenderMode() { this.lazer = false; this.duration = 40000; }
+  setLazerScene() { this.lazer = true; this.duration = 42500; }
+  hasLazerSelect() { return this.lazer; }
+  uiAudio() { return '[]'; }
+  restoreIntro() {}
   openingCues() { return '[]'; }
   gameplayAudio() { return '{}'; }
   lazerEffectGain() { return 1; }
   musicFrequency() { return 1; }
   setScrollPlaybackRate(rate) { this.scrollRate = rate; }
-  meta() { return { duration_ms: this.duration, play_start_ms: -200, scroll_setting: 28 }; }
+  meta() {
+    return {
+      duration_ms: this.duration, play_start_ms: -200, scroll_setting: 28,
+      intro_ms: this.lazer ? 5700 : 4200, outro_ms: this.lazer ? 9750 : 6500, lazer_results: !!this.lazer,
+    };
+  }
   framePrepare() { this.first ??= [this.duration, this.audition]; }
   frameWidth() { return 1; }
   frameHeight() { return 1; }
@@ -41,7 +49,9 @@ const hooks = registerHooks({
       export const WasmPreview = globalThis.Preview;
       export const cachedContentKeys = () => [];
       export const musicStartMs = (global, local, rate) => global * rate - local;
-      export const auditionPlan = ms => JSON.stringify({ sourceMs: ms });
+      export const auditionPlan = (ms, song, intro, rate) => JSON.stringify({
+        sourceMs: ms, rate: rate ?? 1, lazer: !!rate, fadeInMs: 500, fadeOutAtMs: intro - 500, endMs: intro,
+      });
     `) };
   },
 });
@@ -86,7 +96,7 @@ globalThis.AudioWorkletNode = class {
   } };
 };
 
-const { default: loop, setSession } = await import('../../src/js/core/loop.js');
+const { default: loop, setSession, applyRenderMode } = await import('../../src/js/core/loop.js');
 const { default: skins } = await import('../../src/js/features/skins/index.js');
 const app = { store };
 loop.init(app);
@@ -182,4 +192,26 @@ test('lazer scene timing wins over the stable play window after a reload', async
   assert.equal(getSession().duration, 42500);
   assert.equal(store.get().durationMs, 42500);
   assert.equal(store.get().nowMs, 17000);
+});
+
+test('switching modes during audition starts the new plan and clamps to the shorter intro', async t => {
+  await openReplay();
+  t.after(() => app.transport.stop());
+  store.set({ replayChartPath: 'map.osu', nowMs: -1500, playStartMs: -200 });
+  applyRenderMode();
+  app.transport.toggle();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(srcClock.intro.plan.lazer, false);
+  store.set({ renderMode: 'lazer' });
+  applyRenderMode();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(srcClock.intro.plan.lazer, true);
+  assert.equal(srcClock.rate, 1.5);
+  assert.equal(store.get().nowMs, -1500);
+  app.transport.stop();
+  app.transport.seekTo(-5700);
+  store.set({ renderMode: 'stable' });
+  applyRenderMode();
+  assert.equal(store.get().nowMs, -4400);
+  assert.equal(store.get().playing, false);
 });

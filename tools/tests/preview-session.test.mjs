@@ -35,12 +35,12 @@ test('GPU handover uses the newly detected client and only frees the replaced se
     laneColours, scrollOverride: 33, scrubbing: true,
   });
   log.length = 0;
-  setSession(next, 18.5);
+  setSession(next, { scrollOverride: 18.5 });
   assert.equal(getSession(), next);
   assert.equal(store.get().scrubbing, false);
   assert.equal(store.get().lazerDimLevel, null);
   assert.deepEqual(log, [
-    ['scroll', 18.5], ['transfer', next], ['brightness', 1 - 0.7], ['colours', laneColours], ['free'],
+    ['scroll', 18.5], ['brightness', 1 - 0.7], ['colours', laneColours], ['transfer', next], ['free'],
   ]);
   log.length = 0;
   setSession(next);

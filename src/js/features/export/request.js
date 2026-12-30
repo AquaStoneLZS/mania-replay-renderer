@@ -23,7 +23,9 @@ export function exportRequest(s, skinNames, outPath, aspectRatio, settings) {
       scrollSetting: s.scrollOverride,
       ...playbackOffsets(s),
     },
-    lazerStack: s.lazerSkinStack,
+    // A failed refresh leaves the previous scene visible. Its stack may
+    // itself be null when the client default was selected.
+    lazerStack: s.lazerSceneRevision ? s.activeLazerSkinStack : s.lazerSkinStack,
     introActions: s.introActions,
     lazerIntroActions: s.lazerIntroActions,
     lazerClockStart: s.lazerClockStart,

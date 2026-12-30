@@ -33,18 +33,16 @@ let playRequest = null;
 let lastWallMs = null;
 let scrubWasPlaying = false;
 
-export function setSession(next, scrollOverride = null) {
+export function setSession(next, patch = {}, meta) {
+  if (srcClock && !srcClock.intro) next.setScrollPlaybackRate(srcClock.rate);
+  const old = replaceSession(next, patch.scrollOverride ?? null, patch.renderMode);
   cancelCpuFrame();
   playRequest = null;
   resumeToken = null;
-  const old = replaceSession(next, scrollOverride);
   if (old !== next) {
     resetResults();
     resetSceneAudio();
-    if (store.get().scrubbing) {
-      scrubWasPlaying = false;
-      store.set({ scrubbing: false });
-    }
+    scrubWasPlaying = false;
   }
   resetSessionFrames();
   // The replaced session's wasm memory (decoded skin, CPU textures, GPU
@@ -52,8 +50,11 @@ export function setSession(next, scrollOverride = null) {
   // collected. Async work that captured it (deferred skin loads, the lazer
   // scene) checks `preview === session` before every call.
   if (old && old !== next) old.free();
-  if (srcClock && !srcClock.intro) preview?.setScrollPlaybackRate(srcClock.rate);
-  // The opener commits the new chart path to the store right after this.
+  // Publish the new owner, paths, timeline and scene reset together.
+  if (meta) setSceneLengths(meta);
+  if (old !== next) {
+    store.set({ ...patch, scrubbing: false, lazerDimLevel: null, lazerSceneRevision: 0, activeLazerSkinStack: null });
+  }
   queueMicrotask(() => {
     if (preview !== next) return;
     void applyLazerScene();
@@ -67,18 +68,16 @@ export function setSession(next, scrollOverride = null) {
 // open still has the previous chart's metadata when setSession runs.
 export function setRebuiltSession(next, patch) {
   const s = store.get();
-  let timing;
   try {
     if (s.audioReady) setSessionSong(next);
-    if (s.renderMode === 'stable') timing = readPlayTiming(next);
-    setSession(next, s.scrollOverride);
+    // In lazer mode loadLazerScene publishes the actual gameplay boundaries.
+    const meta = s.renderMode === 'stable' ? next.meta() : null;
+    const timing = meta ? playTimingPatch(meta) : {};
+    setSession(next, { ...patch, ...timing, scrollOverride: s.scrollOverride }, meta);
   } catch (error) {
     if (preview !== next) next.free();
     throw error;
   }
-  // In lazer mode loadLazerScene publishes the actual gameplay boundaries.
-  if (timing) refreshPlayTiming(timing, patch);
-  else store.set(patch);
 }
 
 // The latest lazer scene request (setSession's, or a lazer skin change
@@ -87,6 +86,7 @@ export function setRebuiltSession(next, patch) {
 // playback never starts on a session whose lazer scene, sounds and cues are
 // not in yet; a request that supersedes the awaited one is awaited too.
 let sceneReady = Promise.resolve();
+let supersedeScene;
 export async function lazerSceneReady() {
   let awaited;
   do {
@@ -100,8 +100,13 @@ export async function lazerSceneReady() {
 // scene arrives. A failed replacement leaves the last valid scene in use.
 let lazerSceneGeneration = 0;
 export function applyLazerScene() {
-  sceneReady = loadLazerScene();
-  return sceneReady;
+  // IPC itself cannot be cancelled. Release existing waiters so they can
+  // follow the new scene without waiting for an obsolete reply.
+  supersedeScene?.();
+  const superseded = new Promise(resolve => { supersedeScene = resolve; });
+  const loading = loadLazerScene();
+  sceneReady = Promise.race([loading, superseded]);
+  return loading;
 }
 
 async function loadLazerScene() {
@@ -113,8 +118,9 @@ async function loadLazerScene() {
   try {
     // The replay player's overlays (message, mods) need the replay.
     const osrPath = s.sessionKind === 'replay' ? s.osrPath : null;
+    const stack = s.lazerSkinStack;
     const spec = unwrap(await invoke('lazer_play_scene', {
-      chartPath, tempId: s.tempId, stack: s.lazerSkinStack, osrPath, autoRate: s.rate, cached: cachedContentKeys(),
+      chartPath, tempId: s.tempId, stack, osrPath, autoRate: s.rate, cached: cachedContentKeys(),
       textureMode: s.textureMode,
     }));
     if (generation !== lazerSceneGeneration || preview !== session || s.renderMode !== 'lazer') return;
@@ -128,6 +134,7 @@ async function loadLazerScene() {
     const settings = spec.settings || {};
     applyOffsets({
       lazerSceneRevision: generation,
+      activeLazerSkinStack: stack,
       lazerDimLevel: settings.dim_level ?? null,
       lazerOffsets: {
         globalMs: Math.min(300, Math.max(-300, Math.round((settings.audio_offset ?? 0) + (settings.platform_offset ?? 0)))),
@@ -211,47 +218,52 @@ export function applyBgBrightness() {
 
 export function applyRenderMode() {
   const s = store.get();
+  // Freeze on the old clock. The new scene can change which side of the
+  // audition/gameplay boundary we are on, even at the same chart time.
+  const resume = s.playing;
+  if (resume) stopPlayback();
   cancelCpuFrame();
+  resetResults();
   preview?.setRenderMode(s.renderMode);
   if (s.renderMode === 'stable') {
     resetSceneAudio();
-    store.set({ lazerSceneRevision: 0, lazerDimLevel: null });
+    store.set({ lazerSceneRevision: 0, lazerDimLevel: null, activeLazerSkinStack: null });
+  } else {
+    clearPlaybackCues();
   }
   preview?.setBgBrightness(effectiveBgBrightness(s));
-  // The music's pitch and offsets follow the render mode: restart the
-  // playing source.
-  if (s.audioReady) applySongLength();
-  if (s.audioReady && srcClock && !srcClock.intro) {
-    stopSource();
-    startGameplaySource(s.nowMs, s.rate);
-  }
+  if (s.audioReady) setSessionSong(preview);
   refreshPlayTiming();
-  if (s.renderMode === 'lazer' && (s.chartPath || s.replayChartPath)) clearPlaybackCues();
-  else void refreshPlaybackCues();
-  scheduleSettingsRender();
   void applyLazerScene();
+  if (resume && s.nowMs < s.durationMs + RESULTS_MS) void resumeWhenIdle();
+  scheduleSettingsRender();
 }
 
-// Parse the candidate's metadata before transferring the live GPU device.
-function readPlayTiming(session) {
-  const meta = session.meta();
-  return { meta, skipPlan: JSON.parse(meta.skip_plan || 'null') };
+function setSceneLengths(meta) {
+  setSelectMs(Number(meta.intro_ms));
+  setResultsMs(Number(meta.outro_ms), meta.lazer_results);
 }
 
 // Follow the new play start if the cursor was at the previous one.
-function refreshPlayTiming(timing, sessionPatch) {
-  if (!preview) return;
-  const { meta, skipPlan } = timing ?? readPlayTiming(preview);
+function playTimingPatch(meta) {
   const playStartMs = Number(meta.play_start_ms) || 0;
-  setSelectMs(Number(meta.intro_ms));
-  setResultsMs(Number(meta.outro_ms), meta.lazer_results);
   const s = store.get();
   const patch = {
-    ...sessionPatch, playStartMs, skipPlan, scrollSetting: Number(meta.scroll_setting),
+    playStartMs, skipPlan: JSON.parse(meta.skip_plan || 'null'), scrollSetting: Number(meta.scroll_setting),
   };
   const durationMs = Number(meta.duration_ms);
   if (Number.isFinite(durationMs) && durationMs > playStartMs) patch.durationMs = durationMs;
   if (s.nowMs === s.playStartMs) patch.nowMs = playStartMs;
+  return patch;
+}
+
+function refreshPlayTiming() {
+  if (!preview) return;
+  const meta = preview.meta();
+  const patch = playTimingPatch(meta);
+  setSceneLengths(meta);
+  const s = store.get();
+  patch.nowMs = clampToTimeline(patch.nowMs ?? s.nowMs, patch.durationMs ?? s.durationMs, patch.playStartMs);
   store.set(patch);
 }
 

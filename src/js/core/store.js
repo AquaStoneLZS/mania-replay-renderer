@@ -97,6 +97,7 @@ const initialState = {
   activeStableSkinSource: 'auto', // Preference used for the live preview.
   stableDefaults: null, // Whether that preview found the local default skin.
   lazerSkinStack: null, // lazer 模式的皮肤栈（lazer:<guid> / import:<id>）；null = 跟随 lazer 当前皮肤
+  activeLazerSkinStack: null, // Last installed scene, valid while lazerSceneRevision is nonzero.
   // transport
   nowMs: 0,
   playing: false,

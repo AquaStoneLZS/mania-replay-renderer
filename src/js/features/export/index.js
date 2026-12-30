@@ -38,7 +38,7 @@ let textureSel = null;
 let qualitySel = null;
 let resetAdvancedBtn = null;
 let submitting = false;
-let dialogOpen = false; // the settings dialog (modal)
+let activeDialog = null; // Each opening owns its own save-path and picker callbacks.
 // The cards, oldest first. phase: 'waiting' | 'running' | 'done' | 'failed';
 // text(): the detail line in the current language; renderStart = {at, done}:
 // first rendering tick, for the ETA.
@@ -259,9 +259,10 @@ function reveal(job) {
 
 function closeDialog() {
   if (submitting) return;
-  // Esc closes the native dialog before this runs: go by our own flag.
-  if (dialogOpen) playSound('UI/dialog-pop-out');
-  dialogOpen = false;
+  // Esc closes the native dialog before this runs: go by our own token.
+  if (activeDialog) playSound('UI/dialog-pop-out');
+  activeDialog = null;
+  startBtn.disabled = false;
   if (overlay.open) overlay.close();
   ctx.store.set({ exporting: false });
   exportBtn.blur();
@@ -430,6 +431,7 @@ async function openSettings() {
   await ctx.aspectSettled?.();
   // Game detection may have triggered a second rebuild for the texture mode.
   await ctx.skins?.settled?.();
+  if (ctx.store.get().renderMode === 'lazer') await ctx.skins?.lazerSceneReady?.();
   const now = ctx.store.get();
   if (now.exporting || !exportable(now)) return;
   if (now.osrPath !== osrPath || now.chartPath !== chartPath
@@ -443,7 +445,7 @@ async function openSettings() {
     /* config unreadable — defaults */
   }
   fillSettings(config);
-  dialogOpen = true;
+  activeDialog = Symbol();
   overlay.showModal();
   overlay.querySelector('.export-options').scrollTop = 0;
   playSound('UI/dialog-pop-in');
@@ -451,7 +453,9 @@ async function openSettings() {
 }
 
 async function startExport() {
-  if (!dialogOpen || startBtn.disabled) return;
+  if (!activeDialog || !overlay.open || startBtn.disabled) return;
+  const dialog = activeDialog;
+  const stillOpen = () => activeDialog === dialog && overlay.open;
   const settings = readSettings();
   if (!settings) {
     settingsErrorEl.textContent = t('export.badBitrate');
@@ -471,14 +475,16 @@ async function startExport() {
   let path;
   startBtn.disabled = true;
   try {
-    path = await pickSaveFile(await defaultSavePath(s), [{ name: 'MP4', extensions: ['mp4'] }]);
+    const defaultPath = await defaultSavePath(s);
+    if (!stillOpen()) return;
+    path = await pickSaveFile(defaultPath, [{ name: 'MP4', extensions: ['mp4'] }]);
   } catch (e) {
-    settingsErrorEl.textContent = errorMessage(e);
+    if (stillOpen()) settingsErrorEl.textContent = errorMessage(e);
     return;
   } finally {
-    startBtn.disabled = false;
+    if (stillOpen()) startBtn.disabled = false;
   }
-  if (!path || !dialogOpen) return; // dialog dismissed: stay on the settings
+  if (!path || !stillOpen()) return;
   if (!/\.mp4$/i.test(path)) path += '.mp4';
   const job = addCard(path);
   // Only unfreeze the session after the queue has retained the pack.
@@ -566,7 +572,7 @@ export default {
       if (submitting) event.preventDefault();
     });
     overlay.addEventListener('close', () => {
-      if (dialogOpen && !overlay.open) closeDialog();
+      if (activeDialog && !overlay.open) closeDialog();
     });
     // features/recent: new-replay toasts stay informational while a job runs.
     ctx.exporter = { isRunning: () => jobs.some((job) => job.phase === 'waiting' || job.phase === 'running') };
@@ -576,7 +582,7 @@ export default {
     if (key === lastKey) return;
     lastKey = key;
     refreshLabels();
-    if (dialogOpen) {
+    if (activeDialog) {
       refreshBitrates();
       syncAdvanced();
     }

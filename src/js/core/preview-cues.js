@@ -14,7 +14,14 @@ let gameplayQueue = [];
 let gameplayNext = 0;
 const gameplaySources = new Set();
 let tablesCache = null;
-export let cueToken = 0;
+// Decoding cannot be cancelled. Wake consumers immediately when the
+// scene changes, so an obsolete sample cannot block the next playback.
+function cueGeneration() {
+  let cancel;
+  const cancelled = new Promise(resolve => { cancel = resolve; });
+  return { cancel, cancelled };
+}
+export let cueToken = cueGeneration();
 
 let applauseSrc = null;
 let applausePending = null;
@@ -93,13 +100,15 @@ export async function loadPlaybackCues(s) {
   const { rate, skinStack, renderMode } = s;
   const names = gameplay.cues?.length || ui.length ? gameplay.sounds ?? [] : [];
   const token = cueToken;
-  const [opening, buffers] = await Promise.all([
+  const loading = Promise.all([
     loadOpeningCues(s, token),
     // UI and gameplay use the same file indices. Missing files keep a slot.
     Promise.all(names.map(name => renderMode === 'lazer'
       ? gameplayBuffers.get(name) ?? null : loadSkinSound(name, skinStack))),
   ]);
+  const loaded = await Promise.race([loading, token.cancelled]);
   if (token !== cueToken) return null;
+  const [opening, buffers] = loaded;
   for (const cue of ui) {
     opening.push({ timeMs: cue.time, buffer: buffers[cue.sound], gain: cue.gain, rate: cue.rate ?? 1 });
   }
@@ -144,7 +153,8 @@ export function resetSceneAudio(spec) {
 }
 
 export function clearPlaybackCues() {
-  ++cueToken;
+  cueToken.cancel();
+  cueToken = cueGeneration();
   for (const source of openingSources) {
     try { source.stop(); } catch { /* already stopped */ }
   }
