@@ -137,7 +137,6 @@ function commitPreview(next, data, loadedSkin, skinStack, patch) {
     next.setBgBrightness(effectiveBgBrightness(store.get()));
     void saveConfig({ render_mode: store.get().renderMode }).catch(e => store.setStatus(errorMessage(e)));
   }
-  ctx.flow.exitResults();
 }
 
 // Local seconds since midnight: the time on lazer's song-select toolbar.

@@ -101,9 +101,10 @@ const initialState = {
   nowMs: 0,
   playing: false,
   scrubbing: false,
-  // 分批加载：结算/选曲家族后台热更新完成标志——缓冲门消费
+  // Ready releases the buffer overlay even if optional artwork failed.
   resultsReady: false,
   selectReady: false,
+  deferredFailures: { select: 0, results: 0 },
   // drawer 播放页 rate slider / Auto switch：autoRate 是 Auto 会话的倍率。
   autoRate: 1.0,
   aspectChoice: 'auto',

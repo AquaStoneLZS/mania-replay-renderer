@@ -22,7 +22,6 @@ let applausePlayed = false;
 export let resultsEntered = false;
 
 const loadCachedSound = createSoundCache();
-let showToken = 0;
 
 function decodeSound({ b64 }) {
   return b64 ? ensureAudioContext().decodeAudioData(b64ToBytes(b64).buffer) : null;
@@ -201,22 +200,17 @@ async function loadOpeningCues({ rate, nowMs, skinStack }, token) {
 }
 
 export function stopApplause() {
+  applausePending = null;
   if (applauseSrc) {
     try { applauseSrc.stop(); } catch (e) { /* already stopped */ }
     applauseSrc = null;
   }
 }
 
-export function exitResults() {
-  showToken += 1;
-  resetResults();
-}
-
 export function resetResults() {
   stopApplause();
   resultsEntered = false;
   applausePlayed = false;
-  applausePending = null;
 }
 
 export function scheduleCues(now, s, plan) {
@@ -237,22 +231,19 @@ export function scheduleCues(now, s, plan) {
     s.playing && !s.loop && !applausePlayed && !LAZER_RESULTS &&
     now >= s.durationMs + APPLAUSE_AT_MS && !applausePending
   ) {
-    const token = showToken;
-    applausePending = loadApplause(s.skinStack).then((buffer) => {
+    // Pausing or leaving results retires this callback, even if the next
+    // playback shares the same cached load. Only the owner may clear it.
+    const pending = loadApplause(s.skinStack).then((buffer) => {
+      if (applausePending !== pending) return;
       applausePending = null;
-      if (!buffer) {
-        applausePlayed = true;
-        return;
-      }
-      if (applausePlayed) return;
-      if (token !== showToken) return;
       const cs = store.get();
-      if (!cs.playing) return;
-      if (cs.nowMs < cs.durationMs + APPLAUSE_AT_MS) return;
+      if (!cs.playing || cs.loop || LAZER_RESULTS || cs.nowMs < cs.durationMs + APPLAUSE_AT_MS) return;
       applausePlayed = true;
+      if (!buffer) return;
       // Resume at the position reached while the sample was loading.
       const offsetMs = cs.nowMs - (cs.durationMs + APPLAUSE_AT_MS);
       applauseSrc = playOneShot(buffer, Math.max(0, offsetMs) / (1000 * cs.rate));
     });
+    applausePending = pending;
   }
 }

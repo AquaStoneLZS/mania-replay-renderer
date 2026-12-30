@@ -83,7 +83,7 @@ hooks.deregister();
 const ctx = {
   store, skins: { settled() {}, currentStack: () => [] },
   transport: { stop: () => store.set({ playing: false }), render() {} },
-  gpu: { switchToGpu() {} }, flow: { exitResults() {} },
+  gpu: { switchToGpu() {} },
   library: { isChanging: () => false },
   import: { isRunning: () => false, runFile: args => calls.push({ cmd: 'import', args }) },
 };

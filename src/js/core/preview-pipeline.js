@@ -161,7 +161,8 @@ export function renderNow(ms, playbackFrame = false) {
   const lead = s.playing ? latencyMs * (s.audioReady ? srcClock?.rate ?? s.rate : 1.0) : 0;
   // Several display frames can share one audio clock sample. A shrinking
   // lead must not turn forward playback into a seek and replay all judgements.
-  const renderAt = Math.min(Math.max(ms + lead, previous ?? ms), Math.max(ms, s.durationMs - 1));
+  const capped = Math.min(ms + lead, Math.max(ms, s.durationMs - 1));
+  const renderAt = Math.max(capped, previous ?? ms);
   if (s.pipeline === 'gpu') return presentGpu(renderAt, s.playing ? renderAt : null, playbackFrame);
   return renderCpuPlay(renderAt, s, playbackFrame);
 }
@@ -363,7 +364,7 @@ function resetDeferred() {
   deferredGeneration += 1;
   selectReady = Promise.resolve();
   sceneHintShown = false;
-  store.set({ resultsReady: false, selectReady: false });
+  store.set({ resultsReady: false, selectReady: false, deferredFailures: { select: 0, results: 0 } });
 }
 
 function kickDeferredLoad(data) {
@@ -371,19 +372,33 @@ function kickDeferredLoad(data) {
   const deferred = data?.deferred ?? {};
   const generation = deferredGeneration;
   const session = preview;
+  const current = () => deferredGeneration === generation && preview === session;
   const load = async (family) => {
+    let failed = 0;
     for (const [name, bytes] of Object.entries(deferred[family] ?? {})) {
-      if (deferredGeneration !== generation || preview !== session) return;
-      const ok = session.loadSkinElement(name, b64ToBytes(bytes));
-      if (!ok) console.warn(`deferred: ${name} failed to load`);
+      if (!current()) return;
+      let reason;
+      try {
+        if (!session.loadSkinElement(name, b64ToBytes(bytes))) reason = 'texture rejected';
+      } catch (error) {
+        reason = error?.name || 'upload failed';
+      }
+      if (reason) {
+        failed++;
+        console.warn(`deferred ${family}: ${name.split(/[\\/]/).pop()} (${reason})`);
+      }
       await new Promise((r) => setTimeout(r, 0));
     }
-    if (deferredGeneration !== generation || preview !== session) return;
-    store.set(family === 'results' ? { resultsReady: true } : { selectReady: true });
+    if (!current()) return;
+    const failures = { ...store.get().deferredFailures, [family]: failed };
+    store.set({ [family + 'Ready']: true, deferredFailures: failures });
     renderNow(store.get().nowMs);
+    if (family === 'results' && current() && (failures.select || failures.results)) {
+      store.setStatus(window.I18N.t('resources.deferredFailed', failures));
+    }
   };
   selectReady = load('select');
-  void selectReady.then(() => load('results'));
+  return selectReady.then(() => load('results'));
 }
 
 let bufferEl = null;

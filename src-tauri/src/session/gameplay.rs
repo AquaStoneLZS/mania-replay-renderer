@@ -108,7 +108,7 @@ impl RenderSession {
     /// differently).
     pub(super) fn advance_rows(&mut self, now_ms: f32, rows: Option<(usize, usize)>) -> FrameParams {
         let now_rel = now_ms - self.now_offset_ms;
-        self.advance_processor(now_rel, rows.is_some());
+        self.advance_processor(now_rel);
         let processor = self.processor.as_ref().unwrap();
         // Row-visit window shared with the renderer's loop (semantics:
         // sets are never queried outside it -- see judge::render_sets).
@@ -177,25 +177,19 @@ impl RenderSession {
         )
     }
 
-    fn advance_processor(&mut self, now_rel: f32, lazer: bool) {
-        let rewind_tolerance = if lazer { 0.0 } else { crate::hub::REWIND_TOLERANCE_MS };
-        if self.processor.is_none() || now_rel < self.score.last_now_rel - rewind_tolerance {
-            // A reset stable processor replays its original frame schedule in the shared update below.
+    fn advance_processor(&mut self, now_rel: f32) {
+        // The transport filters live clock jitter. Any backward request here
+        // can cross a judgement, even when both frames are within 1 ms.
+        if self.processor.is_none() || now_rel < self.score.last_now_rel {
             if !self.processor.as_mut().is_some_and(Processor::reset_v2) {
-                let mut proc = self.new_processor(self.judge.clone());
-                proc.update(now_rel);
-                self.processor = Some(proc);
+                self.processor = Some(self.new_processor(self.judge.clone()));
             }
             self.score.reset_hub();
             self.lazer.reset_judgements();
             let rank = self.select.data.as_ref().map_or(0, |data| board::live_index(&data.play_board, 0, &self.player_name));
             self.score.ranks.reset(rank);
-            self.score.last_now_rel = now_rel;
-        } else {
-            // Consecutive small clock reversals must not add up to an
-            // unbounded rewind past the already consumed judgements.
-            self.score.last_now_rel = self.score.last_now_rel.max(now_rel);
         }
+        self.score.last_now_rel = now_rel;
         let processor = self.processor.as_mut().unwrap();
         processor.update(now_rel);
     }

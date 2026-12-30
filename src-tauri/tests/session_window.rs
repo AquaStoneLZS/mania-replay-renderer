@@ -62,22 +62,26 @@ fn play_window_brackets_the_notes_on_screen() {
 }
 
 #[test]
-fn stable_rewind_tolerance_is_relative_to_the_furthest_judgement_time() {
-    let mut s = session();
-    s.prepare_gpu(SceneFrame::Play(15_000.0));
-    let hit = s.first_hit_ms() + s.render_state()["judgements"][0][0].as_f64().unwrap() as f32;
-    s.prepare_gpu(SceneFrame::Play(hit));
-    let at_hit = s.render_state()["judgements"].clone();
-    assert!(!at_hit.as_array().unwrap().is_empty());
-
-    // The first step is within the 1 ms tolerance. The second one crosses
-    // it even though neither individual step is larger than the tolerance.
-    s.prepare_gpu(SceneFrame::Play(hit - 1.0));
-    assert_eq!(s.render_state()["judgements"], at_hit);
-    s.prepare_gpu(SceneFrame::Play(hit - 1.5));
-    assert!(s.render_state()["judgements"].as_array().unwrap().is_empty());
-    s.prepare_gpu(SceneFrame::Play(hit));
-    assert_eq!(s.render_state()["judgements"], at_hit);
+fn seeking_back_across_a_hit_matches_forward_play_even_within_one_ms() {
+    for mode in ["v1", "v2", "lazer"] {
+        let mut s = session();
+        s.set_score_mode(mode).unwrap();
+        s.prepare_gpu(SceneFrame::Play(15_000.0));
+        let hit = s.first_hit_ms() + s.render_state()["judgements"][0][0].as_f64().unwrap() as f32;
+        for delta in [0.5, 1.0, 1.5, 2.0] {
+            s.prepare_gpu(SceneFrame::Play(0.0));
+            s.prepare_gpu(SceneFrame::Play(hit - delta));
+            let before = s.render_state();
+            assert!(before["judgements"].as_array().unwrap().is_empty(), "{mode}");
+            s.prepare_gpu(SceneFrame::Play(hit));
+            let at_hit = s.render_state();
+            assert!(!at_hit["judgements"].as_array().unwrap().is_empty(), "{mode}");
+            s.prepare_gpu(SceneFrame::Play(hit - delta));
+            assert_eq!(s.render_state(), before, "{mode} rewind {delta} ms");
+            s.prepare_gpu(SceneFrame::Play(hit));
+            assert_eq!(s.render_state(), at_hit, "{mode} replay {delta} ms");
+        }
+    }
 }
 
 #[test]

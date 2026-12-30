@@ -12,11 +12,10 @@
 // draft; Apply (or closing the settings panel, via `applyDraft()`) commits
 // it, Revert drops it. The quick picker replaces the applied top skin.
 //
-// Applying a stable draft takes the light skin change
-// (session rebuild, playhead kept, chips/duration untouched, playback not
-// stopped, results overlay untouched). Changes made while a rebuild is in
-// flight coalesce into one more rebuild afterwards. The available list
-// offers every skins_list folder — NO has_skin_ini filtering.
+// Applying a stable draft rebuilds the session while keeping the playhead
+// and decoded song running. Changes made during a rebuild coalesce into one
+// more rebuild afterwards. The available list offers every skins_list
+// folder without filtering on has_skin_ini.
 //
 // lazer render mode keeps its own stack (config `lazer_skin_stack`; unset
 // = follow the skin lazer itself uses) over lazer_skins_list: built-ins,
@@ -42,7 +41,7 @@ import {
 import { startLoading, stepLoading, finishLoading, failLoading } from '../../core/loading.js';
 import {
   createReplayPreview,
-  setSession,
+  setRebuiltSession,
   kickDeferredLoad,
   setBufferBackground,
   applyLazerScene,
@@ -533,10 +532,8 @@ async function refreshSkins(targetMode = mode) {
   renderAll();
 }
 
-// Skin change on a live session: the wasm session
-// rebuilds and judgement re-advances to the playhead on the next frame.
-// Deliberately NO meta re-apply — chips/duration stay, the results overlay
-// stays, and playback is not stopped.
+// The replacement keeps the current song clock and advances judgement
+// to the playhead on the next frame.
 async function changeSkin(reason) {
   if (reason === 'skin') {
     // Keep the in-memory change if persistence fails.
@@ -567,14 +564,7 @@ async function changeSkin(reason) {
       ? createAutoPreview(data, source.rate, s.introActions)
       : createReplayPreview(data, s.introActions);
     const wasGpu = s.pipeline === 'gpu';
-    setSession(next, s.scrollOverride);
-    ctx.store.set({ pipeline: 'cpu', ...loadedSkin, activePreviewHeight: s.previewHeight });
-    const meta = next.meta();
-    ctx.flow.exitResults(); // 新会话=退出结算场景（与拖入路径同语义）
-    ctx.store.set({ skipPlan: JSON.parse(meta.skip_plan || 'null') });
-    // 换肤回写 store.skinStack：掌声 loadApplause(s.skinStack)
-    // 必须跟随当前皮肤栈（全仓唯一按皮肤取值的音频消费者）。
-    ctx.store.set({ skinStack });
+    setRebuiltSession(next, { pipeline: 'cpu', ...loadedSkin, activePreviewHeight: s.previewHeight, skinStack });
     // 分批加载：缓冲门背景 + 结算/选曲家族后台分片热更新。
     setBufferBackground(`data:image/png;base64,${data.images['__bg__.png'] || ''}`);
     void kickDeferredLoad(data);

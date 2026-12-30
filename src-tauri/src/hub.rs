@@ -407,9 +407,8 @@ impl ChaseBuffer {
                 let t01 = ((seg_end - t) / self.dur).clamp(0.0, 1.0) as f64;
                 d += (v - d) * ease_out_quad(t01);
             }
-            // Only a contiguous prefix is final. Keep the last target and
-            // allow the same small clock reversal as RenderSession.
-            if i == consumed && next.is_some_and(|end| end <= now - REWIND_TOLERANCE_MS) {
+            // Keep the last target and a small lookback for display sampling.
+            if i == consumed && next.is_some_and(|end| end <= now - CHASE_LOOKBACK_MS) {
                 self.anchor = d;
                 consumed += 1;
             }
@@ -419,7 +418,7 @@ impl ChaseBuffer {
     }
 }
 
-pub(crate) const REWIND_TOLERANCE_MS: f32 = 1.0;
+const CHASE_LOOKBACK_MS: f32 = 1.0;
 
 /// lazer Easing.Out / OutQuad 的 ease-out-quad 近似——分数被连续重定
 /// 目标时曲线差异不可辨（Wasm 会话每帧重算）。
@@ -942,7 +941,7 @@ mod tests {
                 assert!(buffer.marks.len() <= 4);
                 if i % 1000 == 0 || i == 9999 {
                     assert_eq!(shown, reference(&marks, dur, t));
-                    for now in [t - REWIND_TOLERANCE_MS, t + 5.0] {
+                    for now in [t - CHASE_LOOKBACK_MS, t + 5.0] {
                         assert_eq!(buffer.value(now), reference(&marks, dur, now));
                     }
                 }

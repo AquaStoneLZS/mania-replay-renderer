@@ -59,6 +59,7 @@ test('scrubbing, seeking and restarting can still go backwards', () => {
 test('scene boundaries and new sessions cannot inherit a later gameplay frame', () => {
   open();
   assert.equal(frame(99999.5), 99999.5);
+  assert.equal(frame(99999), 99999.5);
   assert.equal(frame(100000), 100000);
   assert.equal(frame(-1500), -1500);
   assert.ok(frame(-1000) < 0);

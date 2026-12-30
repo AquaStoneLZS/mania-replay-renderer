@@ -12,10 +12,10 @@ import {
 import { cachedContentKeys, preview, replaceSession } from './preview-session.js';
 import {
   audioCtx, srcClock, clockChartMs, clockIntroMs, applySongLength, initAudio, loadAudio,
-  startAudition, startGameplaySource, stopSource, syncSong,
+  setSessionSong, startAudition, startGameplaySource, stopSource, syncSong,
 } from './preview-audio.js';
 import {
-  clearPlaybackCues, cueToken, exitResults, installPlaybackCues, loadPlaybackCues, refreshPlaybackCues,
+  clearPlaybackCues, cueToken, installPlaybackCues, loadPlaybackCues, refreshPlaybackCues,
   resetResults, resetSceneAudio, resultsEntered, scheduleCues, stopApplause,
 } from './preview-cues.js';
 import {
@@ -39,6 +39,7 @@ export function setSession(next, scrollOverride = null) {
   resumeToken = null;
   const old = replaceSession(next, scrollOverride);
   if (old !== next) {
+    resetResults();
     resetSceneAudio();
     if (store.get().scrubbing) {
       scrubWasPlaying = false;
@@ -60,6 +61,24 @@ export function setSession(next, scrollOverride = null) {
     // is committed by the caller before this microtask.
     if (rafId !== null && store.get().renderMode === 'stable') void refreshPlaybackCues();
   });
+}
+
+// Only same-chart rebuilds can reuse the current song and offsets. A new
+// open still has the previous chart's metadata when setSession runs.
+export function setRebuiltSession(next, patch) {
+  const s = store.get();
+  let timing;
+  try {
+    if (s.audioReady) setSessionSong(next);
+    if (s.renderMode === 'stable') timing = readPlayTiming(next);
+    setSession(next, s.scrollOverride);
+  } catch (error) {
+    if (preview !== next) next.free();
+    throw error;
+  }
+  // In lazer mode loadLazerScene publishes the actual gameplay boundaries.
+  if (timing) refreshPlayTiming(timing, patch);
+  else store.set(patch);
 }
 
 // The latest lazer scene request (setSession's, or a lazer skin change
@@ -161,7 +180,7 @@ export function applyOffsets(patch) {
   store.set(patch);
   if (s.audioReady) {
     applySongLength();
-    if (resultsEntered && s.nowMs < s.durationMs) exitResults();
+    if (resultsEntered && s.nowMs < s.durationMs) resetResults();
     const clamped = clampToTimeline(s.nowMs, s.durationMs, s.playStartMs);
     if (clamped !== s.nowMs) store.set({ nowMs: clamped });
   }
@@ -213,15 +232,23 @@ export function applyRenderMode() {
   void applyLazerScene();
 }
 
+// Parse the candidate's metadata before transferring the live GPU device.
+function readPlayTiming(session) {
+  const meta = session.meta();
+  return { meta, skipPlan: JSON.parse(meta.skip_plan || 'null') };
+}
+
 // Follow the new play start if the cursor was at the previous one.
-function refreshPlayTiming() {
+function refreshPlayTiming(timing, sessionPatch) {
   if (!preview) return;
-  const meta = preview.meta();
+  const { meta, skipPlan } = timing ?? readPlayTiming(preview);
   const playStartMs = Number(meta.play_start_ms) || 0;
   setSelectMs(Number(meta.intro_ms));
   setResultsMs(Number(meta.outro_ms), meta.lazer_results);
   const s = store.get();
-  const patch = { playStartMs, skipPlan: JSON.parse(meta.skip_plan || 'null'), scrollSetting: Number(meta.scroll_setting) };
+  const patch = {
+    ...sessionPatch, playStartMs, skipPlan, scrollSetting: Number(meta.scroll_setting),
+  };
   const durationMs = Number(meta.duration_ms);
   if (Number.isFinite(durationMs) && durationMs > playStartMs) patch.durationMs = durationMs;
   if (s.nowMs === s.playStartMs) patch.nowMs = playStartMs;
@@ -440,7 +467,7 @@ function seekTo(ms) {
     clamped = skipPlan.landMs;
   }
   if (sceneOf(clamped, durationMs, playStartMs) !== 'results' && resultsEntered) {
-    exitResults();
+    resetResults();
   }
   store.set({ nowMs: clamped });
   renderNow(clamped);
@@ -480,7 +507,7 @@ function scrubMove(value) {
   const ms = Number(value);
   const { durationMs, playStartMs } = store.get();
   if (sceneOf(ms, durationMs, playStartMs) !== 'results' && resultsEntered) {
-    exitResults();
+    resetResults();
   }
   store.set({ nowMs: ms });
   renderNow(ms);
@@ -523,7 +550,7 @@ export default {
       onLoop: repeatPlayback,
     });
     initPipeline(ctx);
-    ctx.flow = { exitResults, get SELECT_MS() { return SELECT_MS; }, get RESULTS_MS() { return RESULTS_MS; } };
+    ctx.flow = { get SELECT_MS() { return SELECT_MS; }, get RESULTS_MS() { return RESULTS_MS; } };
   },
   onState(s) {
     syncSong(s.audioPath);
