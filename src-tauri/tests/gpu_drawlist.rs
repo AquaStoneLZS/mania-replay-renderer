@@ -79,6 +79,41 @@ fn build_skin(probe: &dyn Fn(&str) -> Option<Vec<u8>>) -> GpuSkin {
 }
 
 #[test]
+fn stage_bottom_covers_notes_at_native_size_and_skips_clear_frames() {
+    let probe = map_probe(vec![
+        ("skin.ini", b"[General]\nAnimationFramerate:2\n[Mania]\nKeys:4\nStageBottom:stage/mask".to_vec()),
+        ("stage/mask-0@2x.png", png(80, 800, [0, 0, 0, 255])),
+        ("stage/mask-1@2x.png", png(80, 800, [0; 4])),
+    ]);
+    let loaded = skin::load_with(&probe, 4);
+    let mut gpu = GpuSkin::build(&loaded, &probe);
+    let mut cpu = osr_reply_loader::render::StageRenderer::with_probe(&loaded, &probe);
+    let notes = chart_notes("320,192,600,1,0,0:0:0:0:\n320,192,1100,1,0,0:0:0:0:");
+    let empty = HashSet::new();
+    let mut list = Vec::new();
+    for (now, covered) in [(100.0, true), (600.0, false)] {
+        let mut p = params(now, 0);
+        p.stage_pan_x = 16.0;
+        let frame = cpu.render(&notes, &empty, &empty, &empty, &empty, &empty, &p);
+        let tap = |x| frame.pixel(x, 170).unwrap().red();
+        assert_eq!(tap(680), if covered { 0 } else { 220 });
+        assert_eq!(tap(700), 220);
+        build_frame_draw_list(&mut list, &gpu, &notes, &empty, &empty, &empty, &empty, &empty, &p, GPU_TIER_FULL);
+        let slot = gpu.meta_anim(&skin::ElementKind::StageBottom, now).unwrap().slot;
+        if covered {
+            let mask = list.last().unwrap();
+            assert_eq!(mask.tex, slot);
+            assert_eq!(mask.dst, [634.0, 120.0, 60.0, 600.0]);
+            gpu.layout.upside_down = true;
+            build_frame_draw_list(&mut list, &gpu, &notes, &empty, &empty, &empty, &empty, &empty, &p, GPU_TIER_FULL);
+            assert_eq!(list.last().unwrap().dst, [634.0, 0.0, 60.0, 600.0]);
+        } else {
+            assert!(list.iter().all(|s| s.tex != slot));
+        }
+    }
+}
+
+#[test]
 fn warning_arrow_uses_the_scroll_clock_and_mirrors_its_anchor() {
     let chart = Beatmap::parse("osu file format v14\n[General]\nMode:3\n[Difficulty]\nCircleSize:4\n[TimingPoints]\n0,500,4,2,1,100,1,0\n1000,-50,4,2,1,100,0,0\n[HitObjects]\n64,192,4000,1,0").unwrap();
     let notes = note_data(&chart).unwrap();
