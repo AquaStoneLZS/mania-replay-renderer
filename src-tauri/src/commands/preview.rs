@@ -610,6 +610,54 @@ mod tests {
     }
 
     #[test]
+    fn silver_badges_sharing_notes_follow_the_selected_difficulty_in_both_handovers() {
+        use skin::{ElementKind::{Note, SelectExtra}, SelectExtra::{SilverX, SilverS}};
+        use std::{collections::HashMap, fs};
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../temp")
+            .join(format!("silver-handover-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("skin.ini"),
+            "[Mania]\nKeys: 4\nNoteImage0: ranking-xh-small\nNoteImage1: ranking-sh-small\n").unwrap();
+        let badges = [(SilverX, "ranking-xh-small.png"), (SilverS, "ranking-sh-small.png")];
+        let png = tiny_skia::Pixmap::new(4, 1).unwrap().encode_png().unwrap();
+        for (_, name) in badges {
+            fs::write(root.join(name), &png).unwrap();
+        }
+        let stack = skin::SkinStack::new(std::slice::from_ref(&root));
+        let (chart, text) = intro::tests::chart(1000, 0);
+        let resources = beatmap_resources::collect(&text, &SetFiles::Folder(PathBuf::new()));
+        for rank in 0..2 {
+            let select = songselect_data::SongSelect {
+                payload: json!({ "diffs": [{ "rank": rank, "silver": true }] }),
+                ..Default::default()
+            };
+            let assets = load_skin_payload(&stack, &chart, &resources, None, &Default::default(), &select).unwrap();
+            let mut export = HashMap::new();
+            play_input::read_skin_files(&stack, stack.load(4), &select, |_, name, bytes| {
+                export.insert(name, bytes);
+            }).unwrap();
+            let preview = skin::load_stack(&|name| {
+                assets.images.get(name).map(|v| STANDARD.decode(v.as_str().unwrap()).unwrap())
+                    .or_else(|| assets.deferred_names.iter().any(|n| n == name).then(Vec::new))
+            }, 4);
+            let native = skin::load_stack(&|name| export.get(name).cloned(), 4);
+            for (column, (extra, name)) in badges.into_iter().enumerate() {
+                let key = skin::layer_key(0, name);
+                assert_eq!(export[&key], png);
+                assert_eq!(assets.images[&key], STANDARD.encode(&png));
+                assert!(assets.deferred["select"].get(&key).is_none());
+                let path = Path::new(&key);
+                for resolved in [&preview, &native] {
+                    assert_eq!(resolved.path_of(&Note { column }), Some(path));
+                    assert_eq!(resolved.path_of(&SelectExtra(extra)), (rank == column).then_some(path));
+                }
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn opening_payload_keeps_names_and_sends_only_visible_images() {
         let stack = skin::SkinStack::new(&[]);
         for (first, visible) in [(1000, false), (9602, true)] {

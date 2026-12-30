@@ -195,7 +195,7 @@ impl RenderSession {
                 watching_replay,
                 results_curve,
                 full_combo,
-                silver_grade,
+                mods,
                 mod_icons,
                 gpu_draw_list,
                 ..
@@ -211,12 +211,12 @@ impl RenderSession {
                 "C" => 4,
                 _ => 5,
             };
-            let kind = ElementKind::RankingGrade { grade: grade_idx, silver: *silver_grade };
-            // A seek may precede the background batch. Leave an empty
-            // placeholder pending until that batch supplies the real file.
-            if self.pending_grades.get(&kind).is_some_and(|(_, bytes)| !bytes.is_empty()) {
-                let (name, bytes) = self.pending_grades.remove(&kind).unwrap();
-                gpu_skin.load_grade(kind, &name, &bytes);
+            let silver = grade_idx < 2 && mods.silver_grades();
+            let kind = ElementKind::RankingGrade { grade: grade_idx, silver };
+            if let Some((name, image)) = self.pending_grades.remove(&kind) {
+                if !gpu_skin.load_grade(kind, &name, image.decode()) {
+                    self.failed_grade = Some(name);
+                }
             }
             let bg = gpu_skin.meta_dynamic("__bg__").map(|m| (m, m.w, m.h));
             let scene = crate::gpu::results_draw::ResultsScene {
@@ -227,7 +227,7 @@ impl RenderSession {
                 counts: snap.counts,
                 grade: grade_idx,
                 full_combo: *full_combo,
-                silver: *silver_grade,
+                silver,
                 watching_replay: *watching_replay,
                 hp_curve: results_curve.as_ref(),
                 title_text_names: ["__res_title0", "__res_title1", "__res_title2"],

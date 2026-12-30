@@ -22,9 +22,9 @@ pub(crate) fn read_skin_files(
     mut consume: impl FnMut(Option<skin::ElementKind>, String, Vec<u8>),
 ) -> Result<(), String> {
     let mut unused = 0u8;
-    for grade in 0..6 {
-        if !songselect.needs_texture(&skin::ElementKind::RankingGradeSmall { grade }) {
-            unused |= 1 << grade;
+    for (bit, badge) in skin::SMALL_GRADES.iter().enumerate() {
+        if !songselect.needs_texture(badge) {
+            unused |= 1 << bit;
         }
     }
     if unused != 0 {

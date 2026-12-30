@@ -449,12 +449,10 @@ impl StageRenderer {
     }
 
     pub(crate) fn with_pixels(skin: &LoadedSkin, pixels: &mut SkinPixels<'_>) -> StageRenderer {
-        // Decode frame sequences first; their file names are then skipped
-        // in the static walk below (an animated kind has no static entry —
-        // otherwise the HashMap insert would leave only the last frame).
+        // Skip animated kinds in the static table, not their file names.
+        // Another element may use one of the frames as a static image.
         let mut anims: std::collections::HashMap<ElementKind, ElementAnim> =
             std::collections::HashMap::new();
-        let mut frame_names: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (kind, frames) in &skin.anims {
             if frames.is_empty() {
                 continue;
@@ -466,7 +464,6 @@ impl StageRenderer {
                 .iter()
                 .map(|name| {
                     let name = name.to_string_lossy().to_string();
-                    frame_names.insert(name.clone());
                     let pixmap = pixels.element(kind, &name);
                     build_texture(kind, &name, pixmap)
                 })
@@ -476,10 +473,10 @@ impl StageRenderer {
 
         let mut textures = std::collections::HashMap::new();
         for (kind, name) in &skin.found {
-            let name = name.to_string_lossy().to_string();
-            if frame_names.contains(&name) {
+            if anims.contains_key(kind) {
                 continue;
             }
+            let name = name.to_string_lossy();
             let pixmap = pixels.element(kind, &name);
             textures.insert(kind.clone(), build_texture(kind, &name, pixmap));
         }

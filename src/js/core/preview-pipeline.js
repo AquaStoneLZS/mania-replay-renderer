@@ -102,18 +102,25 @@ function renderCpuPlay(renderAt, s, playbackFrame) {
 // Time collection and submission independently for the performance HUD.
 function presentGpu(renderAt, contentMs, playbackFrame) {
   const t0 = performance.now();
-  let t1;
+  let t1, failedGrade;
   try {
     preview.framePrepareGpu(renderAt);
     gpuSprites = preview.gpuSpriteCount();
     t1 = performance.now();
-    preview.gpuDraw();
+    failedGrade = preview.gpuDraw();
   } catch (e) {
     gpuFailed(`${e?.message ?? e}`);
     return;
   }
   if (playbackFrame) perfSample(t0, t1, performance.now());
   lastRequestedContentMs = contentMs;
+  if (failedGrade) {
+    console.warn(`deferred results: ${failedGrade.split(/[\\/]/).pop()} (grade decode failed)`);
+    const previous = store.get().deferredFailures;
+    const failures = { ...previous, results: previous.results + 1 };
+    store.set({ deferredFailures: failures });
+    store.setStatus(window.I18N.t('resources.deferredFailed', failures));
+  }
 }
 
 function renderScene(ms, ready, s, playbackFrame) {
@@ -398,7 +405,9 @@ function kickDeferredLoad(data) {
       store.setStatus(errorMessage(error));
       return;
     }
-    if (family === 'results' && current() && (failures.select || failures.results)) {
+    // A direct seek can decode the grade during the repaint and report a newer total.
+    if (family === 'results' && current() && store.get().deferredFailures === failures
+        && (failures.select || failures.results)) {
       store.setStatus(window.I18N.t('resources.deferredFailed', failures));
     }
   };

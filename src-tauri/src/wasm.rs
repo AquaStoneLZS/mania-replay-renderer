@@ -410,12 +410,15 @@ impl WasmPreview {
         self.session.render_state().to_string()
     }
 
+    /// Return a badge warning only after a successful draw. A device failure
+    /// leaves it pending for the next GPU retry.
     #[wasm_bindgen(js_name = gpuDraw)]
-    pub fn gpu_draw(&mut self) -> Result<(), JsValue> {
+    pub fn gpu_draw(&mut self) -> Result<Option<String>, JsValue> {
         let gpu = self.gpu_renderer.as_mut()
             .ok_or_else(|| JsValue::from_str("gpu: renderer not attached"))?;
         let frame = self.session.gpu_frame().map_err(|e| JsValue::from_str(&e))?;
-        gpu.render(frame).map_err(|e| JsValue::from_str(&e))
+        gpu.render(frame).map_err(|e| JsValue::from_str(&e))?;
+        Ok(self.session.failed_grade.take())
     }
 
     /// Hand this session's GPU renderer (device, surface, pipelines) to the

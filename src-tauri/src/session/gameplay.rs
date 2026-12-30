@@ -303,7 +303,7 @@ impl RenderSession {
             "board_changes": self.score.ranks.changes,
             "judgements": judgements,
             "full_combo": self.full_combo,
-            "silver": self.silver_grade,
+            "silver": self.mods.silver_grades(),
             "play_start_ms": self.play_start_ms,
             "skip": self.skip.map(|skip| serde_json::json!({ "target": skip.target_ms, "jump": skip.jump })),
         })

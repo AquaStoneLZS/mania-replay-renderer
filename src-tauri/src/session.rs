@@ -99,8 +99,8 @@ pub struct RenderSession {
     #[cfg(target_arch = "wasm32")]
     skin_texture_slots: builder::SkinTextureSlots,
     pending_grades: builder::PendingGrades,
-    /// HD/FL use silver grades in the stable results scene.
-    silver_grade: bool,
+    /// Consumed by the preview after the first draw that needed this badge.
+    pub(crate) failed_grade: Option<String>,
     mod_icons: Vec<crate::gpu::mod_icons::ModIconSlot>,
     watching_replay: bool,
     results_curve: Option<crate::gpu::results_draw::HpCurve>,
@@ -324,6 +324,11 @@ impl RenderSession {
         let pixels = skin.uploads().iter().chain(skin.lazer.active.values())
             .map(|(_, pm)| unique(pm)).sum::<u64>();
         let mut cached = skin.pending_rank_pixels().map(&mut unique).sum::<u64>();
+        for (_, image) in self.pending_grades.values() {
+            if let builder::GradeImage::Cached(pm) = image {
+                cached += unique(pm);
+            }
+        }
         crate::content_cache::preview::visit_pixels(|pm| cached += unique(pm));
         serde_json::json!({ "gpu": gpu, "pixels": pixels, "cached": cached }).to_string()
     }

@@ -160,7 +160,7 @@ impl RenderSession {
             meter_size: 1.0,
             progress_bar: Default::default(),
             full_combo: replay.is_none_or(|r| r.full_combo),
-            silver_grade: mods.has(crate::mods::bits::HIDDEN | crate::mods::bits::FLASHLIGHT),
+            failed_grade: None,
             mod_icons,
             #[cfg(target_arch = "wasm32")]
             skin_texture_slots,
@@ -199,8 +199,8 @@ impl RenderSession {
         let mut loaded = true;
         for (kind, frame) in slots {
             if matches!(kind, ElementKind::RankingGrade { .. }) {
-                if let Some((_, pending)) = self.pending_grades.get_mut(kind) {
-                    *pending = bytes.to_vec();
+                if frame.is_none() {
+                    self.pending_grades.insert(kind.clone(), (name.to_owned(), GradeImage::new(bytes.to_vec())));
                 }
                 continue;
             }
@@ -247,9 +247,33 @@ fn session_skin(
     (skin, opening)
 }
 
-// Large results badges are static. Keep their resolved names and compressed
-// bytes (or preview cache markers) out of both eager texture tables.
-pub(super) type PendingGrades = HashMap<ElementKind, (String, Vec<u8>)>;
+// Keep compressed badges lazy. A cache marker, however, must be resolved
+// before a later candidate session can evict its pixels from the cache.
+pub(super) type PendingGrades = HashMap<ElementKind, (String, GradeImage)>;
+
+pub(super) enum GradeImage {
+    Encoded(Vec<u8>),
+    #[cfg(any(target_arch = "wasm32", test))]
+    Cached(std::sync::Arc<tiny_skia::Pixmap>),
+}
+
+impl GradeImage {
+    pub(super) fn new(bytes: Vec<u8>) -> Self {
+        #[cfg(any(target_arch = "wasm32", test))]
+        if let Some(pm) = crate::content_cache::marker_key(&bytes).and_then(crate::content_cache::preview::pixmap) {
+            return Self::Cached(pm);
+        }
+        Self::Encoded(bytes)
+    }
+
+    pub(super) fn decode(self) -> Option<std::sync::Arc<tiny_skia::Pixmap>> {
+        match self {
+            Self::Encoded(bytes) => crate::render::decode_pixmap_bytes(&bytes),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Self::Cached(pm) => Some(pm),
+        }
+    }
+}
 
 fn defer_grades(skin: &mut LoadedSkin, probe: crate::skin::elements::Probe) -> PendingGrades {
     let mut grades = HashMap::new();
@@ -261,7 +285,11 @@ fn defer_grades(skin: &mut LoadedSkin, probe: crate::skin::elements::Probe) -> P
         if !skin.anims.iter().any(|(animated, _)| animated == kind) {
             let name = name.to_string_lossy().into_owned();
             if let Some(bytes) = probe(&name) {
-                grades.insert(kind.clone(), (name, bytes));
+                // The preview seeds empty placeholders before its upload batch.
+                // An actual zero-byte upload is still an invalid image.
+                if !cfg!(target_arch = "wasm32") || !bytes.is_empty() {
+                    grades.insert(kind.clone(), (name, GradeImage::new(bytes)));
+                }
             }
         }
         false

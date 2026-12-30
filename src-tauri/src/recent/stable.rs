@@ -7,7 +7,7 @@
 //! exported copies in `Replays/` are not read.
 
 use super::{BeatmapMeta, Query, RecentReplay, Source};
-use crate::mods::bits::{FADE_IN, FLASHLIGHT, HIDDEN, SCORE_V2};
+use crate::mods::bits::SCORE_V2;
 use crate::osr::Replay;
 use crate::osu_db::BeatmapEntry;
 use std::collections::{HashMap, HashSet};
@@ -194,7 +194,7 @@ fn accuracy(counts: &[u32; 6], mods: u32) -> f64 {
 /// Grade via `hub::rank_of`, silver SS/S (XH/SH) under HD/FL/FadeIn
 /// (osu 官方 wiki).
 fn rank(accuracy: f64, mods: u32) -> &'static str {
-    let silver = mods & (HIDDEN | FLASHLIGHT | FADE_IN) != 0;
+    let silver = crate::mods::ReplayMods(mods).silver_grades();
     match (crate::hub::rank_of(accuracy), silver) {
         ("SS", true) => "XH",
         ("SS", false) => "X",
@@ -219,6 +219,7 @@ pub(crate) fn meta(e: &BeatmapEntry) -> BeatmapMeta {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mods::bits::{FADE_IN, FLASHLIGHT, HIDDEN};
     use std::time::Instant;
 
     /// .NET ticks at the FILETIME epoch (1601-01-01): name number + this =

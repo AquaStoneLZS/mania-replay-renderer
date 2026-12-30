@@ -20,6 +20,8 @@
 | [dev/judging.md](dev/judging.md) | 判定与计分：三套规则的窗口、判定流程、计分公式 | 改判定或计分时 |
 | [dev/rendering.md](dev/rendering.md) | stable 模式的画面：渲染层、坐标与舞台、滚动、卷速还原、SV、背景 | 改渲染约定时 |
 | [dev/skin.md](dev/skin.md) | 皮肤的加载、取图、布局、动画帧、皮肤栈与三层回退 | 改皮肤查找或回退规则时 |
+| [dev/skin-layout-coverage.md](dev/skin-layout-coverage.md) | stable 布局字段的读取、用途和限制 | 查配置已读取但画面未变化的问题 |
+| [dev/skin-element-coverage.md](dev/skin-element-coverage.md) | stable 贴图从解析到绘制的路径与测试 | 查漏图、共享文件、延迟加载和绘制条件 |
 | [dev/lazer-mode.md](dev/lazer-mode.md) | lazer 渲染模式的设计约定，及它与 stable 模式的差异 | 改 lazer 模式行为时 |
 | [dev/frontend.md](dev/frontend.md) | 前端界面规格：布局、各悬浮窗、交互、动效、音效、i18n | 改界面行为时 |
 | [dev/audio.md](dev/audio.md) | 歌曲的解码、按需读取、变速不变调、导出混音 | 改音频时 |

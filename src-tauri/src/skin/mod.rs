@@ -616,8 +616,19 @@ pub fn layer_key(layer: usize, rel: &str) -> String {
     format!("skin{layer}/{rel}")
 }
 
-/// One bit per ordinary grade intentionally omitted from the session byte map.
+/// Bit order in the session byte map. Keep the original six ordinary grades
+/// in the low bits so older masks still leave the silver variants available.
 pub(crate) const UNUSED_SMALL_GRADES: &str = "__unused_small_grades__";
+pub(crate) const SMALL_GRADES: [ElementKind; 8] = [
+    ElementKind::RankingGradeSmall { grade: 0 },
+    ElementKind::RankingGradeSmall { grade: 1 },
+    ElementKind::RankingGradeSmall { grade: 2 },
+    ElementKind::RankingGradeSmall { grade: 3 },
+    ElementKind::RankingGradeSmall { grade: 4 },
+    ElementKind::RankingGradeSmall { grade: 5 },
+    ElementKind::SelectExtra(SelectExtra::SilverX),
+    ElementKind::SelectExtra(SelectExtra::SilverS),
+];
 
 /// (kind, resource name, source dll part). The part selects
 /// `osu!{part}.dll` and its `osu_{part}.ResourcesStore.resources`.
@@ -724,9 +735,8 @@ fn resolve_stack(probe: elements::Probe, keys: usize, valid: impl Fn(&str) -> bo
     // An omitted badge must not fall back, appear missing, or occupy a slot
     // when another element (e.g. NoteImage0) uses the same file.
     if let Some([unused]) = probe(UNUSED_SMALL_GRADES).as_deref() {
-        kinds.retain(|kind| !matches!(
-            kind, ElementKind::RankingGradeSmall { grade } if *unused & (1u8 << *grade) != 0
-        ));
+        kinds.retain(|kind| SMALL_GRADES.iter().position(|badge| badge == kind)
+            .is_none_or(|bit| *unused & (1u8 << bit) == 0));
     }
 
     let mut out = LoadedSkin {

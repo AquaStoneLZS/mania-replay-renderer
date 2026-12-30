@@ -121,6 +121,11 @@ impl ReplayMods {
         self.0 & bit != 0
     }
 
+    /// osu 官方 wiki: only SS and S have silver variants under HD, FL or FI.
+    pub fn silver_grades(self) -> bool {
+        self.has(bits::HIDDEN | bits::FLASHLIGHT | bits::FADE_IN)
+    }
+
     /// 判定窗口缩放：HR ÷1.4、EZ ×1.4（HR 优先，同 stable 的判定窗口链）。
     pub fn window_mode(self) -> WindowMode {
         if self.has(HARD_ROCK) {

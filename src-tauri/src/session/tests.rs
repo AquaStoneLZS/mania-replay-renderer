@@ -31,7 +31,7 @@ fn auto_and_replay_share_chart_defaults_but_keep_their_own_input() {
     assert_eq!(auto.rate(), 1.25);
     assert_eq!(auto.stable_scroll_setting, 28.0);
     assert!(auto.rate_mod.is_none() && auto.mod_icons.is_empty());
-    assert!(auto.full_combo && !auto.silver_grade);
+    assert!(auto.full_combo && !auto.mods.silver_grades());
 }
 
 #[test]
@@ -789,6 +789,7 @@ fn v2_rewinds_reuse_storage_and_match_forward_playback() {
 
 mod skin_loading_tests {
     use super::{RenderSession, SceneFrame};
+    use crate::session::builder::GradeImage;
     use crate::skin::ElementKind::*;
 
     #[test]
@@ -824,7 +825,7 @@ mod skin_loading_tests {
         let png = tiny_skia::Pixmap::new(8, 8).unwrap().encode_png().unwrap();
         let images = [
             "play-skip-0", "play-skip-1", "ready", "go-0", "go-1",
-            "ranking-ss@2x", "ranking-xh", "ranking-s", "ranking-x-small",
+            "ranking-ss@2x", "ranking-xh", "ranking-s", "ranking-x-small", "ranking-d",
         ].into_iter().map(|stem| (format!("{stem}.png"), png.clone())).collect();
         RenderSession::from_auto(&chart, images, 1.0, "").unwrap()
     }
@@ -884,18 +885,95 @@ mod skin_loading_tests {
     }
 
     #[test]
+    fn pending_grade_keeps_cached_pixels_until_the_results_seek() {
+        use crate::content_cache::{marker, preview};
+        use std::sync::Arc;
+
+        let pm = Arc::new(tiny_skia::Pixmap::new(2, 3).unwrap());
+        preview::store_pixmap("grade".into(), pm.clone());
+        let image = GradeImage::new(marker("grade"));
+        for _ in 0..2 {
+            preview::begin_session();
+            preview::commit_session();
+        }
+        assert!(preview::pixmap("grade").is_none());
+        assert!(Arc::ptr_eq(&pm, &image.decode().unwrap()));
+    }
+
+    #[test]
+    fn broken_grade_is_reported_once_only_if_selected() {
+        let mut s = session(1000, 0);
+        let normal = RankingGrade { grade: 0, silver: false };
+        let unused = RankingGrade { grade: 1, silver: false };
+        for kind in [&normal, &unused] {
+            s.pending_grades.get_mut(kind).unwrap().1 = GradeImage::new(b"broken".to_vec());
+        }
+        s.prepare_gpu(SceneFrame::Play(1000.0));
+        assert!(s.failed_grade.is_none());
+        let before = s.gpu_skin.uploads().len();
+        s.prepare_gpu(SceneFrame::Results(4600.0));
+        assert_eq!(s.failed_grade.take().as_deref(), Some("ranking-ss@2x.png"));
+        let meta = s.gpu_skin.meta(&normal).unwrap();
+        assert!(!meta.decoded);
+        assert!(!s.gpu_draw_list.iter().any(|sprite| sprite.tex == meta.slot));
+        s.prepare_gpu(SceneFrame::Results(4700.0));
+        assert!(s.failed_grade.is_none());
+        assert_eq!(s.gpu_skin.uploads().len(), before);
+        assert!(s.pending_grades.contains_key(&unused));
+    }
+
+    #[test]
+    fn silver_mods_do_not_hide_a_lower_results_grade() {
+        let mut s = session(1000, 0);
+        s.mods = crate::mods::ReplayMods(crate::mods::bits::HIDDEN);
+        s.key_events.clear();
+        s.processor = None;
+        s.prepare_gpu(SceneFrame::Results(4600.0));
+        assert_eq!(crate::hub::rank_of(s.score.hub.snapshot().acc), "D");
+        let meta = s.gpu_skin.meta(&RankingGrade { grade: 5, silver: false }).unwrap();
+        assert!(meta.decoded && s.gpu_draw_list.iter().any(|sprite| sprite.tex == meta.slot));
+    }
+
+    #[test]
+    fn static_side_panel_can_share_an_animated_note_frame() {
+        let (_, chart) = crate::intro::tests::chart(1000, 0);
+        let mut pm = tiny_skia::Pixmap::new(12, 12).unwrap();
+        pm.fill(tiny_skia::Color::from_rgba8(255, 0, 255, 255));
+        let png = pm.encode_png().unwrap();
+        let draw = |side: &str| {
+            let ini = format!("[Mania]\nKeys: 4\nNoteImage0: note\nStageLeft: {side}\n");
+            let images = [
+                ("skin.ini".into(), ini.into_bytes()), ("note-0.png".into(), png.clone()),
+                ("note-1.png".into(), png.clone()), ("panel.png".into(), png.clone()),
+            ].into_iter().collect();
+            let mut s = RenderSession::from_auto(&chart, images, 1.0, "").unwrap();
+            s.set_stage_layout(false, 0.0);
+            s.prepare_gpu(SceneFrame::Play(1000.0));
+            assert!(s.gpu_skin.meta_anim(&Note { column: 0 }, 0.0).unwrap().decoded);
+            s.gpu_frame().unwrap().static_layer.0.to_vec()
+        };
+        let control = draw("panel");
+        assert!(control.chunks_exact(4).any(|pixel| pixel == [255, 0, 255, 255]));
+        assert!(draw("note-0") == control);
+    }
+
+    #[test]
     fn direct_results_seek_loads_each_grade_once_and_keeps_small_badges() {
         let mut s = session(1000, 0);
         let normal = RankingGrade { grade: 0, silver: false };
         let silver = RankingGrade { grade: 0, silver: true };
         assert!(s.gpu_skin.meta(&RankingGradeSmall { grade: 0 }).unwrap().decoded);
         let before = s.gpu_skin.uploads().len();
-        for (use_silver, kind, extra) in [(false, &normal, 1), (true, &silver, 2), (false, &normal, 2)] {
-            s.silver_grade = use_silver;
+        use crate::mods::bits::{FADE_IN, FLASHLIGHT, HIDDEN};
+        for (bits, kind, extra) in [
+            (0, &normal, 1), (FADE_IN, &silver, 2), (HIDDEN, &silver, 2),
+            (FLASHLIGHT, &silver, 2), (0, &normal, 2),
+        ] {
+            s.mods = crate::mods::ReplayMods(bits);
             s.prepare_gpu(SceneFrame::Results(4600.0));
             let meta = s.gpu_skin.meta(kind).unwrap();
             assert!(meta.decoded);
-            assert_eq!(meta.is2x, !use_silver);
+            assert_eq!(meta.is2x, bits == 0);
             assert!(s.gpu_draw_list.iter().any(|sprite| sprite.tex == meta.slot));
             assert_eq!(s.gpu_skin.uploads().len(), before + extra);
             s.prepare_gpu(SceneFrame::Play(0.0));

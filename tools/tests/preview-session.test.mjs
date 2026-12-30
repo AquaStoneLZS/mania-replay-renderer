@@ -122,6 +122,45 @@ test('failed deferred uploads do not block rendering and stay visible in diagnos
   assert.doesNotMatch(summary(), /results 1/i);
 });
 
+test('a late grade decode failure joins the batch summary once and survives seeks', async t => {
+  globalThis.window = { I18N: { t: (key, args) => key + JSON.stringify(args) } };
+  t.after(() => { delete globalThis.window; store.set({ open: false, pipeline: 'cpu' }); resetDeferred(); });
+  const warnings = [];
+  t.mock.method(console, 'warn', msg => warnings.push(msg));
+  const { renderNow } = await import('../../src/js/core/preview-pipeline.js');
+  store.set({
+    open: true, pipeline: 'gpu', renderMode: 'stable', nowMs: 2500, durationMs: 2000, playStartMs: 0,
+  });
+  let badge = 'skin0/ranking-x.png';
+  let results = false;
+  setSession({
+    ...session([]),
+    loadSkinElement: name => name !== 'panel',
+    framePrepareGpu(ms) { results = ms >= 2000; },
+    gpuSpriteCount: () => 1,
+    gpuDraw() {
+      if (!results) return;
+      const failed = badge;
+      badge = undefined;
+      return failed;
+    },
+  });
+  const seq = store.get().statusSeq;
+  await kickDeferredLoad({ deferred: { results: { panel: btoa('broken'), grade: btoa('bad') } } });
+  renderNow(1000);
+  renderNow(2500);
+  assert.equal(store.get().statusSeq, seq + 1);
+  assert.deepEqual(store.get().deferredFailures, { select: 0, results: 2 });
+  assert.match(store.get().status, /"results":2/);
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[1], /ranking-x\.png/);
+  assert.doesNotMatch(warnings[1], /skin0/);
+  badge = 'skin0/ranking-s.png';
+  renderNow(2500);
+  assert.equal(store.get().deferredFailures.results, 3);
+  assert.equal(store.get().resultsReady, true);
+});
+
 test('switching textures during a load replaces stale bytes for both replay and Auto', async t => {
   const calls = [];
   const invoke = async (cmd, { textureMode }) => {

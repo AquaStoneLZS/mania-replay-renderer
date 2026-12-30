@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tiny_skia::Pixmap;
 
-use crate::render::{decode_pixmap_bytes, fallback_color, SkinPixels};
+use crate::render::{fallback_color, SkinPixels};
 use crate::skin::{ElementKind, LoadedSkin};
 
 /// Metadata for one skin texture as the draw-list builder needs it.
@@ -405,13 +405,14 @@ impl GpuSkin {
     }
 
     /// Append the chosen results badge to the same incremental upload queue.
-    pub(crate) fn load_grade(&mut self, kind: ElementKind, name: &str, bytes: &[u8]) {
-        let pm = decode_pixmap_bytes(bytes);
+    pub(crate) fn load_grade(&mut self, kind: ElementKind, name: &str, pm: Option<Arc<Pixmap>>) -> bool {
         if pm.is_none() {
             eprintln!("warning: failed to decode results badge {name}");
         }
         let meta = meta_from_pixmap(&kind, name, pm, &mut self.next_slot, &mut self.uploads);
+        let decoded = meta.decoded;
         self.textures.insert(kind, meta);
+        decoded
     }
 
     /// Replace a deferred static texture or animation frame in its original slot.
