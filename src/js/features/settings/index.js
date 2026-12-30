@@ -17,6 +17,8 @@ let fontSelect = null;
 let fontHint = null;
 let fontFamilies = [];
 let fontDefault = 'Segoe UI';
+let fontFromStable = false;
+let fontReadId = 0;
 let fontChosen = null; // config.json scene_font; null = the default
 let importBtn = null;
 let lastLocale = null;
@@ -150,34 +152,38 @@ async function initProfile() {
   });
 }
 
-// 场景字体：本机字体 + 导入的字体（应用数据目录 fonts/）。换字体后重建会话。
+// Automatic selection is distinct from pinning the same family manually.
 const isAller = (name) => name.toLowerCase().startsWith('aller');
+const selectedFont = () => fontFamilies.find(f => f.name.toLowerCase() === fontChosen?.toLowerCase());
 
 function fillFontSelect() {
   const t = window.I18N.t;
-  const options = [el('option', { value: '', text: t('sceneFont.default', { name: fontDefault }) })];
+  const name = fontFromStable ? t('sceneFont.fromStable', { name: fontDefault }) : fontDefault;
+  const options = [el('option', { value: '', text: t('sceneFont.default', { name }) })];
   for (const family of fontFamilies) {
-    if (family.name.toLowerCase() === fontDefault.toLowerCase()) continue;
     const text = family.imported ? t('sceneFont.imported', { name: family.name }) : family.name;
     options.push(el('option', { value: family.name, text }));
   }
+  const chosen = selectedFont();
+  if (fontChosen && !chosen) {
+    options.push(el('option', { value: fontChosen, text: t('sceneFont.missing', { name: fontChosen }), disabled: true }));
+  }
   fontSelect.replaceChildren(...options);
-  const chosen = fontFamilies.some((f) => f.name === fontChosen) ? fontChosen : '';
-  fontSelect.value = chosen;
-  // stable draws its scene text in Aller: when the scene uses another font
-  // (the chosen one if present, else the default — fonts.rs scene_fonts),
-  // say which, and whether Aller is here to pick or still to import.
-  const inUse = chosen || fontDefault;
-  const allerHere = fontFamilies.some((f) => isAller(f.name));
-  fontHint.hidden = isAller(inUse);
-  fontHint.textContent = t(allerHere ? 'sceneFont.allerAvailable' : 'sceneFont.allerHint', { name: inUse });
+  fontSelect.value = chosen?.name ?? fontChosen ?? '';
+  fontHint.hidden = !!chosen;
+  const hint = fontChosen ? 'sceneFont.fallback' : fontFromStable ? 'sceneFont.stableHint'
+    : isAller(fontDefault) ? 'sceneFont.localHint' : 'sceneFont.allerHint';
+  fontHint.textContent = chosen ? '' : t(hint, { name });
 }
 
 async function refreshFonts() {
+  const id = ++fontReadId;
   try {
     const data = unwrap(await invoke('fonts_list'));
+    if (id !== fontReadId) return;
     fontFamilies = data.families || [];
-    fontDefault = data.default || fontDefault;
+    fontDefault = data.default || 'Segoe UI';
+    fontFromStable = !!data.stable;
     fillFontSelect();
   } catch (e) {
     ctx.store.setStatus(errorMessage(e));
@@ -186,10 +192,10 @@ async function refreshFonts() {
 
 async function chooseFont(value) {
   fontChosen = value || null;
-  fontSelect.value = fontChosen ?? '';
+  fillFontSelect();
   try {
     await saveConfig({ scene_font: fontChosen });
-    await ctx.skins.reload();
+    await ctx.skins.reload('defaults');
   } catch (e) {
     ctx.store.setStatus(errorMessage(e));
   }
@@ -217,7 +223,9 @@ async function initFonts() {
       if (imported.some((i) => i.families.some(isAller))) {
         const aller = fontFamilies.filter((f) => isAller(f.name))
           .sort((a, b) => a.name.length - b.name.length)[0];
-        if (aller && aller.name !== fontChosen) await chooseFont(aller.name);
+        if (aller) await chooseFont(aller.name);
+      } else if (imported.some(i => i.families.includes(fontChosen))) {
+        await ctx.skins.reload('defaults');
       }
     } catch (e) {
       ctx.store.setStatus(errorMessage(e));
@@ -312,9 +320,11 @@ async function chooseDirectory(source, automatic = false) {
     if (changed && lazer && ctx.exporter?.isRunning()) throw new Error(t('lazerDir.exporting'));
     await saveConfig({ [lazer ? 'lazer_data_path' : 'osu_path']: value });
     ctx.store.set({ [key]: value });
+    if (!lazer) await refreshFonts();
     await ctx.skins.refreshSkins();
     const s = ctx.store.get();
-    if (changed && s.open && (lazer ? s.renderMode === 'lazer' : s.stableSkinSource === 'auto')) {
+    const usesDirectory = lazer ? s.renderMode === 'lazer' : s.stableSkinSource === 'auto' || !selectedFont();
+    if (changed && s.open && usesDirectory) {
       await ctx.skins.reload('defaults');
     }
     return t(adjusted ? 'osuDir.adjusted' : 'osuDir.changed', { source, path });

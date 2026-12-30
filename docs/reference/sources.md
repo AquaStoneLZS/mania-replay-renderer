@@ -25,7 +25,7 @@
 | [RustCrypto/sha2](https://github.com/RustCrypto/hashes) v0.10 | SHA-256（MIT OR Apache-2.0，仅 native 目标）：lazer 模式皮肤导入的文件库与去重哈希，与 lazer 的 `files/` 布局相同 |
 | [hsivonen/encoding_rs](https://github.com/hsivonen/encoding_rs) v0.8 | 文字编码（(Apache-2.0 OR MIT) AND BSD-3-Clause，后者覆盖 WHATWG 编码表；仅 native 目标）：lazer 模式导入 `.osk` 时，没有 UTF-8 标记的条目名按 Shift-JIS 解码，与 lazer 一致 |
 | [zip-rs/zip2](https://github.com/zip-rs/zip2) v8.6 | ZIP 读写（MIT，仅 native 目标）：导入域 .osz/.osk/.zip 解包（deflate feature，纯解压不打包） |
-| [mooman214/fontdue](https://github.com/mooman214/fontdue) v0.9 | 字体光栅化（MIT/Apache-2.0）：场景文字栅格化。字体由玩家在「设置 → 皮肤 → 场景字体」选择（本机字体或自行导入，默认系统 Segoe UI，stable 的 Aller 不随软件分发），汉字用系统微软雅黑 |
+| [mooman214/fontdue](https://github.com/mooman214/fontdue) v0.9 | 字体光栅化（MIT/Apache-2.0）。stable 场景字体可手动选择或导入。自动模式优先在运行时从本机 `osu!ui.dll` 读取 Aller，只在内存中使用，不入库、不分发。读不到时依次尝试本机 Aller 和 Segoe UI，汉字用系统微软雅黑 |
 | [RazrFalcon/ttf-parser](https://github.com/RazrFalcon/ttf-parser) v0.25 | 字体表解析（MIT/Apache-2.0；fontdue 本身也依赖它）：场景字体目录读 name/OS2 表、文字排版读 win 上升/下降与行距 |
 | [gfx-rs/wgpu](https://github.com/gfx-rs/wgpu) v30.0.1 | 共享 GPU 渲染管线（MIT OR Apache-2.0）：WebView 预览（WebGPU 优先，`webgl` 提供 WebGL2 兜底）和原生离屏导出 |
 | [microsoft/windows-rs](https://github.com/microsoft/windows-rs) 的 `windows-sys` v0.61.2 | Windows 结算日期使用系统时区和地区格式。选曲列表通过 `Win32_Graphics_Gdi` 查询主显示器刷新率（MIT OR Apache-2.0）。 |

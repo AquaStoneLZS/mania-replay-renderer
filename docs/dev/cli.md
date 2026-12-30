@@ -14,6 +14,8 @@
 
 桌面版默认使用回放原有的计分模式。命令行默认使用 V1，核对 ScoreV2 或 lazer 成绩需显式指定 `--score-mode v2` 或 `--score-mode lazer`。画面风格由 `--render-mode` 单独决定。桌面版的补谱弹窗和临时曲包管理不在命令行中运行，使用 `--chart` 时请给出解包后的 `.osu` 文件。
 
+两个渲染工具的 stable 场景文字默认优先使用本机 osu!stable 的 Aller。`--font` 可指定系统或 `--font-dir` 中的字体家族，例如 `--font "Segoe UI"`。指定字体不可用时按[自动选择规则](rendering.md#stable-场景字体)回退。默认皮肤来源只控制贴图，不影响字体。
+
 ## export-replay：导出视频
 
 ```

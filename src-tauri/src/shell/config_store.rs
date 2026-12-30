@@ -72,7 +72,7 @@ pub struct Config {
     /// stable progress bar style: pie | topright | bottomright | bottom.
     #[serde(default)]
     pub progress_bar: Option<String>,
-    /// 场景字体家族（高级页；系统字体或导入的字体）：None = Segoe UI。
+    /// None follows the local stable installation and font fallbacks.
     #[serde(default)]
     pub scene_font: Option<String>,
     /// 渲染模式（高级页）：None = "stable"；"lazer" 为开发中的 lazer 画面。

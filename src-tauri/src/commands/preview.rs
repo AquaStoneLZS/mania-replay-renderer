@@ -321,7 +321,7 @@ fn load_assets(
             Err(e) => eprintln!("warning: background unreadable: {e}"),
         }
     }
-    inject_scene_fonts(&mut assets.images, fonts, held);
+    inject_scene_fonts(&mut assets.images, fonts, osu_root, held);
     Ok(assets)
 }
 
@@ -440,15 +440,14 @@ fn ship_lazer_textures(spec: &mut lazer_play::SceneSpec, held: &HashSet<String>)
     }
 }
 
-/// Scene fonts for the preview: the family chosen in settings (system or
-/// imported) plus the CJK face; see `fonts::scene_fonts`. Missing fonts
-/// leave the scene text absent, like missing skin elements.
+/// Use the same installation and font selection as the export session.
 fn inject_scene_fonts(
     images: &mut serde_json::Map<String, Value>,
     choice: &fonts::Choice,
+    osu_root: Option<&Path>,
     held: &HashSet<String>,
 ) {
-    for (key, bytes) in fonts::scene_fonts(choice.family.as_deref(), choice.dir.as_deref()) {
+    for (key, bytes) in fonts::scene_fonts(choice, osu_root) {
         // Font files may go as cache markers; the family name always ships.
         let bytes = if key == "__font_family__" { bytes } else { content_cache::ship(bytes, held) };
         images.insert(key.to_string(), Value::String(STANDARD.encode(bytes)));
@@ -464,7 +463,8 @@ pub(crate) async fn scene_fonts(app: AppHandle, cached: Option<Vec<String>>) -> 
     run_blocking(move || {
         let config = shell::config_store::load(&app);
         let mut images = serde_json::Map::new();
-        inject_scene_fonts(&mut images, &font_choice(&app, &config), &held);
+        let path = config.osu_path.clone().or_else(shell::osu_path::auto_detect);
+        inject_scene_fonts(&mut images, &font_choice(&app, &config), path.as_deref().and_then(stable_root), &held);
         wrap_ok(json!({ "images": images }))
     })
     .await

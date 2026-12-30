@@ -78,9 +78,17 @@ fn fonts_dir(app: &AppHandle) -> Option<PathBuf> {
 
 /// Font families for the settings list (system + imported).
 #[tauri::command]
-pub(crate) fn fonts_list(app: AppHandle) -> Value {
-    let faces = fonts::scan(&fonts::font_dirs(fonts_dir(&app).as_deref()));
-    wrap_ok(json!({ "families": fonts::families(&faces), "default": fonts::DEFAULT_FAMILY }))
+pub(crate) async fn fonts_list(app: AppHandle) -> Value {
+    super::run_blocking(move || {
+        let path = shell::config_store::load(&app).osu_path.or_else(shell::osu_path::auto_detect);
+        let faces = fonts::scan(&fonts::font_dirs(fonts_dir(&app).as_deref()));
+        let auto = fonts::resolve(&faces, None, path.as_deref().and_then(super::skins::stable_root));
+        wrap_ok(json!({
+            "families": fonts::families(&faces),
+            "default": auto.as_ref().map(|font| &font.family),
+            "stable": auto.is_some_and(|font| font.stable),
+        }))
+    }).await
 }
 
 /// Copy font files the user picked into the app's font folder.

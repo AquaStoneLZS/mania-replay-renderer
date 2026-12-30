@@ -7,8 +7,8 @@
 //! out of a `.ttc` collection when needed) that the scene text renderer
 //! receives through the session byte map.
 //!
-//! stable's own font, Aller, is never bundled: users import the files they
-//! downloaded themselves (`import`).
+//! Automatic selection reads Aller from the local stable installation.
+//! Game fonts stay in memory and are never imported or bundled.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -23,7 +23,7 @@ pub struct Choice {
     pub dir: Option<PathBuf>,
 }
 
-/// The family used when nothing is chosen or the choice is unavailable.
+/// Last resort when neither the game nor the local catalogue has Aller.
 pub const DEFAULT_FAMILY: &str = "Segoe UI";
 /// stable's zh-CHS client draws any string containing CJK in this family.
 const CJK_FILE: &str = "msyh.ttc";
@@ -131,24 +131,54 @@ pub fn pick<'a>(faces: &'a [Face], family: &str) -> Option<(&'a Face, Option<&'a
     Some((regular, light, bold))
 }
 
-/// Byte-map entries for the scene text renderer: the chosen family (or the
-/// default when it is missing) plus the CJK face. `__font_family__` carries
-/// the family name (stable swaps in Aller's proportional digits by name).
-pub fn scene_fonts(family: Option<&str>, imported: Option<&Path>) -> Vec<(&'static str, Vec<u8>)> {
-    let faces = scan(&font_dirs(imported));
-    let wanted = family.filter(|f| !f.trim().is_empty()).unwrap_or(DEFAULT_FAMILY);
-    let (name, picked) = match pick(&faces, wanted) {
-        Some(picked) => (wanted, Some(picked)),
-        None => (DEFAULT_FAMILY, pick(&faces, DEFAULT_FAMILY)),
+pub(crate) struct Resolved {
+    pub family: String,
+    pub stable: bool,
+    regular: Vec<u8>,
+    light: Option<Vec<u8>>,
+    bold: Option<Vec<u8>>,
+}
+
+fn local(faces: &[Face], family: &str) -> Option<Resolved> {
+    let (regular, light, bold) = pick(faces, family)?;
+    let read = |face: &Face| {
+        let bytes = face_bytes(&face.path, face.index)?;
+        ttf_parser::Face::parse(&bytes, 0).ok()?;
+        Some(bytes)
     };
+    Some(Resolved {
+        family: regular.family.clone(), stable: false,
+        regular: read(regular)?, light: light.and_then(read), bold: bold.and_then(read),
+    })
+}
+
+/// Explicit choices always refer to installed or imported files, including
+/// a manually selected Aller. Only automatic mode consults the game.
+pub(crate) fn resolve(faces: &[Face], family: Option<&str>, root: Option<&Path>) -> Option<Resolved> {
+    if let Some(selected) = family.and_then(|name| local(faces, name)) {
+        return Some(selected);
+    }
+    if let Some([regular, light, bold]) = root.and_then(crate::skin::stable_aller) {
+        return Some(Resolved {
+            family: "Aller".into(), stable: true, regular, light: Some(light), bold: Some(bold),
+        });
+    }
+    local(faces, "Aller").or_else(|| local(faces, DEFAULT_FAMILY))
+}
+
+/// Use the resolved family name for the proportional digit lookup.
+pub fn scene_fonts(choice: &Choice, root: Option<&Path>) -> Vec<(&'static str, Vec<u8>)> {
+    let faces = scan(&font_dirs(choice.dir.as_deref()));
     let mut out = Vec::new();
-    if let Some((regular, light, bold)) = picked {
-        for (key, face) in [("__font_regular__", Some(regular)), ("__font_light__", light), ("__font_bold__", bold)] {
-            if let Some(bytes) = face.and_then(|f| face_bytes(&f.path, f.index)) {
-                out.push((key, bytes));
-            }
+    if let Some(font) = resolve(&faces, choice.family.as_deref(), root) {
+        out.push(("__font_regular__", font.regular));
+        if let Some(bytes) = font.light {
+            out.push(("__font_light__", bytes));
         }
-        out.push(("__font_family__", name.as_bytes().to_vec()));
+        if let Some(bytes) = font.bold {
+            out.push(("__font_bold__", bytes));
+        }
+        out.push(("__font_family__", font.family.into_bytes()));
     }
     if let Some(bytes) = face_bytes(&Path::new("C:/Windows/Fonts").join(CJK_FILE), 0) {
         out.push(("__font_cjk__", bytes));
@@ -190,7 +220,7 @@ pub fn import(src: &Path, dest_dir: &Path) -> Result<Imported, String> {
 /// single-face sfnt so the renderer needs no collection index).
 pub fn face_bytes(path: &Path, index: u32) -> Option<Vec<u8>> {
     let bytes = std::fs::read(path).ok()?;
-    if &bytes[..4] != b"ttcf" {
+    if bytes.get(..4)? != b"ttcf" {
         return (index == 0).then_some(bytes);
     }
     let offset = be32(&bytes, 12 + 4 * index as usize)? as usize;
@@ -299,6 +329,57 @@ mod tests {
         assert_eq!((regular.family.as_str(), light.unwrap().family.as_str(), bold.unwrap().weight), ("Aller", "Aller Light", 700));
         let listed: Vec<String> = families(&aller).into_iter().map(|f| f.name).collect();
         assert_eq!(listed, ["Aller"]);
+    }
+
+    #[test]
+    fn automatic_selection_falls_back_without_a_client_or_with_a_missing_choice() {
+        let path = Path::new("C:/Windows/Fonts/segoeui.ttf");
+        if !path.is_file() {
+            return;
+        }
+        // Stand in for catalogue entries without bundling any fonts.
+        let mut fallback = face(DEFAULT_FAMILY, 400, false);
+        fallback.path = path.into();
+        let mut aller = face("Aller", 400, false);
+        aller.path = path.into();
+        let mut broken = face("Unavailable", 400, false);
+        broken.path = path.join("missing.ttf");
+        let faces = [fallback, aller, broken];
+        assert_eq!(resolve(&faces[..1], None, None).unwrap().family, DEFAULT_FAMILY);
+        for choice in [None, Some("Missing"), Some("Unavailable")] {
+            let auto = resolve(&faces, choice, None).unwrap();
+            assert_eq!(auto.family, "Aller");
+            assert!(!auto.stable);
+        }
+        assert_eq!(resolve(&faces, Some("segoe ui"), None).unwrap().family, DEFAULT_FAMILY);
+        assert!(resolve(&[], None, None).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires OSU_STABLE_DIR with local UI resources"]
+    fn local_stable_fonts_preserve_weights_digits_and_manual_overrides() {
+        let root = PathBuf::from(std::env::var_os("OSU_STABLE_DIR").unwrap());
+        let auto = resolve(&[], None, Some(&root)).unwrap();
+        assert!(auto.stable);
+        let images: std::collections::HashMap<String, _> = scene_fonts(&Choice::default(), Some(&root))
+            .into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+        assert_eq!(images["__font_family__"], b"Aller");
+        for (key, name) in [
+            ("__font_regular__", "Aller"),
+            ("__font_light__", "Aller Light"),
+            ("__font_bold__", "Aller Bold"),
+        ] {
+            let bytes = &images[key];
+            let face = ttf_parser::Face::parse(bytes, 0).unwrap();
+            assert!(face.names().into_iter().any(|n| n.to_string().as_deref() == Some(name)));
+            assert!((0xf83c..=0xf845).all(|n| face.glyph_index(char::from_u32(n).unwrap()).is_some()));
+            assert!(crate::text::SceneFont::parse(bytes).is_some());
+        }
+        let faces = scan(&font_dirs(None));
+        let manual = resolve(&faces, Some(DEFAULT_FAMILY), Some(&root)).unwrap();
+        assert!(!manual.stable);
+        assert_eq!(manual.family, DEFAULT_FAMILY);
+        assert!(resolve(&faces, Some("Missing"), Some(&root)).unwrap().stable);
     }
 
     #[test]
