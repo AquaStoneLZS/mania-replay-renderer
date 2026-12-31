@@ -2,7 +2,7 @@
 // clock. Source transitions notify the transport to reset its frame timing.
 import store, { playbackOffsets } from './store.js';
 import { convertFileSrc } from './ipc.js';
-import { LAZER_RESULTS, SELECT_MS } from './segments.js';
+import { LAZER_RESULTS, SELECT_MS, chartAtPlayed, playedMs, visibleMs } from './segments.js';
 import { compiledWasm, ensureWasm, preview, wasmMod } from './preview-session.js';
 
 export let srcClock = null;
@@ -33,18 +33,15 @@ export function syncSong(audioPath) {
 
 // Every anchor comes from the worklet's audio frame and decoded sample
 // position. The hardware clock interpolates between those anchors.
-function clockSourceMs() {
-  const c = srcClock;
-  if (!c) return store.get().nowMs;
+function elapsedMs(c) {
   const progressed = (audioCtx.currentTime - c.ctxT0) * 1000 * c.rate;
-  if (c.prerollFrom != null) return Math.max(c.prerollFrom, progressed);
-  // Before the scheduled start time the progress reads negative — hold at
-  // the seek target until the first audible sample.
-  return c.song0Ms + Math.max(0, progressed);
+  // Before the first sample play only the requested lead-in. Hold the
+  // exact target during any additional worklet scheduling delay.
+  return Math.max(c.prerollFrom ?? 0, progressed);
 }
 
 export function clockIntroMs(clock) {
-  return clock.intro.timelineMs + (clockSourceMs() - clock.intro.sourceMs) * clock.intro.replayRate / clock.intro.plan.rate;
+  return clock.intro.timelineMs + elapsedMs(clock) * clock.intro.replayRate / clock.intro.plan.rate;
 }
 
 function musicStartMs(rate, state = store.get()) {
@@ -53,7 +50,8 @@ function musicStartMs(rate, state = store.get()) {
 }
 
 export function clockChartMs() {
-  return clockSourceMs() + srcClock.musicStartMs;
+  const c = srcClock;
+  return chartAtPlayed(c.played0Ms + elapsedMs(c), c.skipPlan);
 }
 
 export function startAudition(s) {
@@ -73,39 +71,47 @@ export function startAudition(s) {
 
 export function startGameplaySource(nowMs, rate) {
   const startMs = musicStartMs(rate);
-  const sourceMs = nowMs - startMs;
-  if (sourceMs < currentSong.duration * 1000) startSource(sourceMs, null, rate, startMs);
+  const { skipPlan } = store.get();
+  // If sample zero would fall inside the cut, wait for the click, then
+  // begin part-way through the song at the first visible chart time.
+  const first = visibleMs(Math.max(nowMs, startMs), skipPlan);
+  const sourceMs = first - startMs;
+  if (sourceMs >= currentSong.duration * 1000) return;
+  const waitMs = playedMs(first, skipPlan) - playedMs(nowMs, skipPlan);
+  startSource(sourceMs, null, rate, startMs, skipPlan, waitMs);
 }
 
-function startSource(sourceMs, intro, replayRate = store.get().rate, startMs = 0) {
+function startSource(sourceMs, intro, replayRate = store.get().rate, startMs = 0, skipPlan = null, waitMs = 0) {
   const { node, sourceRate, frames } = currentSong;
   const source = Math.min(frames, Math.max(0, Math.round(sourceMs * sourceRate / 1000)));
-  const prerollFrom = sourceMs < 0 ? sourceMs : null;
-  const delay = Math.max(0.03, -(prerollFrom ?? 0) / (1000 * replayRate));
+  const delay = Math.max(0.03, waitMs / (1000 * replayRate));
   const frame = Math.ceil((audioCtx.currentTime + delay) * audioCtx.sampleRate);
   const id = ++sourceId;
   const rate = intro?.plan.rate ?? replayRate;
   // The part of the rate played by resampling (lazer's "adjust pitch", NC/DC).
   const frequency = intro && !intro.plan.lazer ? 1 : (preview?.musicFrequency() ?? 1);
   const song0Ms = source * 1000 / sourceRate;
+  const played0Ms = playedMs(song0Ms + startMs, skipPlan);
+  const jump = skipPlan?.clickMs != null && sourceMs + startMs < skipPlan.clickMs ? {
+    afterFrames: Math.round((skipPlan.clickMs - played0Ms) * audioCtx.sampleRate / (rate * 1000)),
+    source: Math.round((skipPlan.landMs - startMs) * sourceRate / 1000),
+  } : null;
   if (intro) intro.sourceMs = song0Ms;
   srcClock = {
-    id, ctxT0: frame / audioCtx.sampleRate, song0Ms, rate, intro, prerollFrom, musicStartMs: startMs,
+    id, ctxT0: frame / audioCtx.sampleRate, played0Ms, rate, intro, prerollFrom: -waitMs,
+    musicStartMs: startMs, skipPlan,
   };
   scheduleSongGain();
   const loopSource = intro?.plan.lazer ? Math.round(intro.plan.sourceMs * sourceRate / 1000) : null;
-  node.port.postMessage({ type: 'start', id, frame, source, rate, frequency, loopSource });
+  node.port.postMessage({ type: 'start', id, frame, source, rate, frequency, loopSource, jump });
 }
 
 function songMessage(song, data) {
   if (currentSong !== song || data.id !== srcClock?.id) return;
   if (data.type === 'anchor') {
-    const { intro } = srcClock;
-    srcClock = {
-      id: data.id, ctxT0: data.frame / audioCtx.sampleRate,
-      song0Ms: data.source * 1000 / song.sourceRate, rate: data.rate, intro,
-      musicStartMs: intro ? 0 : musicStartMs(data.rate),
-    };
+    const { intro, musicStartMs, skipPlan } = srcClock;
+    const played0Ms = playedMs(data.source * 1000 / song.sourceRate + musicStartMs, skipPlan);
+    srcClock = { ...srcClock, ctxT0: data.frame / audioCtx.sampleRate, rate: data.rate, played0Ms, prerollFrom: 0 };
     scheduleSongGain();
     if (!intro) transport.onRateChange(data.rate);
   } else if (data.type === 'ended') {
@@ -116,7 +122,7 @@ function songMessage(song, data) {
       const elapsed = (data.source * 1000 / song.sourceRate - intro.sourceMs) / intro.plan.rate;
       const end = intro.timelineMs + Math.max(0, elapsed) * intro.replayRate;
       // Stay just inside select so the next tick starts gameplay's source.
-      store.set({ nowMs: Math.min(end, s.playStartMs - 0.01) });
+      store.set({ nowMs: Math.max(s.nowMs, Math.min(end, s.playStartMs - 0.01)) });
       stopSource();
       return;
     }
@@ -125,7 +131,7 @@ function songMessage(song, data) {
       return;
     }
     // The wall clock continues from the last sample through results.
-    store.set({ nowMs: data.source * 1000 / song.sourceRate + srcClock.musicStartMs });
+    store.set({ nowMs: Math.max(s.nowMs, data.source * 1000 / song.sourceRate + srcClock.musicStartMs) });
     stopSource();
   }
 }
@@ -141,7 +147,7 @@ export function stopSource() {
 
 // Volume/mute lives on a GainNode in the audio GRAPH ONLY — a pure physics
 // change to the signal, not to time: AudioContext.currentTime (the position
-// clock behind clockSourceMs) is unaffected by gain, so the servo loop
+// clock behind elapsedMs) is unaffected by gain, so the servo loop
 // (renderNow's latencyMs tracking) and the scrub semantics are untouched.
 function getMasterGain() {
   if (!masterGain) {
@@ -274,14 +280,14 @@ function scheduleSongGain() {
     gain.setValueAtTime(1, audioCtx.currentTime);
     return;
   }
-  const duckEnd = durationMs + RESULTS_DUCK_MS;
-  const chart0Ms = clock.song0Ms + clock.musicStartMs;
-  const ctxAt = (ms) => clock.ctxT0 + (ms - chart0Ms) / (clock.rate * 1000);
-  const into = Math.min(1, Math.max(0, (chart0Ms - durationMs) / RESULTS_DUCK_MS));
+  const resultsMs = playedMs(durationMs, clock.skipPlan);
+  const duckEnd = resultsMs + RESULTS_DUCK_MS;
+  const ctxAt = (ms) => clock.ctxT0 + (ms - clock.played0Ms) / (clock.rate * 1000);
+  const into = Math.min(1, Math.max(0, (clock.played0Ms - resultsMs) / RESULTS_DUCK_MS));
   gain.cancelScheduledValues(0);
   gain.setValueAtTime(1 - (1 - RESULTS_MUSIC_GAIN) * into, audioCtx.currentTime);
-  if (chart0Ms < duckEnd) {
-    if (chart0Ms < durationMs) gain.setValueAtTime(1, ctxAt(durationMs));
+  if (clock.played0Ms < duckEnd) {
+    if (clock.played0Ms < resultsMs) gain.setValueAtTime(1, ctxAt(resultsMs));
     gain.linearRampToValueAtTime(RESULTS_MUSIC_GAIN, ctxAt(duckEnd));
   }
 }
@@ -320,6 +326,7 @@ function connectStereo(src, [l, r]) {
 export function playGameplayCue(cue, when, offset) {
   const source = audioCtx.createBufferSource();
   source.buffer = cue.buffer;
+  source.playbackRate.value = cue.rate ?? 1;
   connectStereo(source, cue.gain);
   source.start(when, offset);
   return source;

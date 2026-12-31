@@ -3,7 +3,8 @@ import { registerHooks } from 'node:module';
 import test from 'node:test';
 import store from '../../src/js/core/store.js';
 import { createAutoPreview, ensureWasm, getSession, wasmMod } from '../../src/js/core/preview-session.js';
-import { loadAudio, srcClock, syncSong } from '../../src/js/core/preview-audio.js';
+import { audioCtx, clockChartMs, loadAudio, srcClock, syncSong } from '../../src/js/core/preview-audio.js';
+import { installPlaybackCues, scheduleCues } from '../../src/js/core/preview-cues.js';
 import { exportRequest } from '../../src/js/features/export/request.js';
 
 // Run the skin reload, transport and decoded-song reuse paths. The renderer
@@ -97,8 +98,10 @@ globalThis.AudioContext = class {
 globalThis.AudioWorkletNode = class {
   connect() {}
   disconnect() {}
-  port = { postMessage: ({ type }) => {
+  port = { postMessage: (data) => {
+    const { type } = data;
     if (type === 'load') this.port.onmessage({ data: { type: 'ready', sourceRate: 1000, frames: 39300 } });
+    if (type === 'start') starts.push(data);
   } };
 };
 
@@ -317,4 +320,65 @@ test('switching modes during audition starts the new plan and clamps to the shor
   applyRenderMode();
   assert.equal(store.get().nowMs, -4400);
   assert.equal(store.get().playing, false);
+});
+
+const starts = [];
+test('the song jumps once on the audio clock, preserving the offset and both edge cues', async t => {
+  await openReplay();
+  const plan = { clickMs: 1600, landMs: 6100 };
+  store.set({ playStartMs: 0, nowMs: 1450, skipPlan: plan });
+  t.after(() => {
+    app.transport.stop();
+    audioCtx.currentTime = 0;
+    store.set({ skipPlan: null });
+  });
+  app.transport.toggle();
+  await new Promise(resolve => setImmediate(resolve));
+  const start = starts.at(-1);
+  assert.equal(start.source, 1425);
+  assert.equal(start.jump.source, 6075);
+  assert.equal(start.jump.afterFrames, 4800);
+  const anchor = srcClock.ctxT0;
+  const scheduled = [];
+  audioCtx.createBufferSource = () => ({
+    playbackRate: {}, connect() {}, stop() {},
+    start(when, offset) { scheduled.push([this.buffer.time, when, offset]); },
+  });
+  audioCtx.createChannelMerger = () => ({ connect() {} });
+  installPlaybackCues({
+    opening: [],
+    gameplay: [1600, 1610, 6100, 6175].map(time => ({
+      time, gain: [1, 1], buffer: { numberOfChannels: 1, time, duration: 1 },
+    })),
+  });
+  scheduleCues(1450, store.get(), plan);
+  assert.deepEqual(scheduled.map(row => row[0]), [1600, 6100, 6175]);
+  assert.equal(scheduled[0][1], scheduled[1][1]);
+  assert.ok(Math.abs(scheduled[0][1] - anchor - 0.1) < 1e-8);
+  audioCtx.currentTime = anchor + 0.12;
+  assert.equal(clockChartMs(), 6130);
+  app.transport.stop();
+  assert.equal(store.get().nowMs, 6130);
+  app.transport.toggle();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(starts.at(-1).source, 6105);
+  assert.ok(!starts.at(-1).jump);
+});
+
+test('a music start inside the cut waits until the click then starts at the landing sample', async t => {
+  await openReplay();
+  t.after(() => {
+    app.transport.stop();
+    audioCtx.currentTime = 0;
+    store.set({ skipPlan: null });
+  });
+  store.set({ playStartMs: -200, nowMs: -200, skipPlan: { clickMs: -50, landMs: 200 } });
+  app.transport.toggle();
+  await new Promise(resolve => setImmediate(resolve));
+  const start = starts.at(-1);
+  assert.equal(start.source, 175);
+  assert.ok(!start.jump);
+  assert.equal(clockChartMs(), -200);
+  audioCtx.currentTime = srcClock.ctxT0;
+  assert.equal(clockChartMs(), 200);
 });

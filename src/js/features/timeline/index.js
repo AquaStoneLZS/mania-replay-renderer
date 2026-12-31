@@ -22,6 +22,9 @@ let lastNow = null;
 let lastDur = null;
 let lastStart = null;
 let lastPlan = null;
+let lastRate = null;
+let lastIntro = null;
+let lastOutro = null;
 let lastOpen = null;
 let drag = null;
 
@@ -122,11 +125,15 @@ export default {
       if (s.scrubbing) ctx.store.set({ scrubbing: false });
     }
     // 段宽按真实时间比例（游玩段变化即重排：倍率重建/换图/音频长度截短）。
-    const durChanged = s.durationMs !== lastDur || s.playStartMs !== lastStart || s.skipPlan !== lastPlan;
+    const durChanged = s.durationMs !== lastDur || s.playStartMs !== lastStart || s.skipPlan !== lastPlan
+      || s.rate !== lastRate || ctx.flow.SELECT_MS !== lastIntro || ctx.flow.RESULTS_MS !== lastOutro;
     if (durChanged) {
       lastDur = s.durationMs;
       lastStart = s.playStartMs;
       lastPlan = s.skipPlan;
+      lastRate = s.rate;
+      lastIntro = ctx.flow.SELECT_MS;
+      lastOutro = ctx.flow.RESULTS_MS;
       const total = span();
       selectSeg.style.flex = `0 0 ${(ctx.flow.SELECT_MS / total) * 100}%`;
       chartSeg.style.flex = `0 0 ${(playSpan(s) / total) * 100}%`;
@@ -148,7 +155,7 @@ export default {
       // 读数走全片时间轴：当前 = 距选曲段起点的时长（选曲起点=0:00），总时长 =
       // 选曲+谱面+结算（结算段内进度不得越过总时长）。
       label.textContent = s.open
-        ? `${fmtTime(played - s.playStartMs + ctx.flow.SELECT_MS)} / ${fmtTime(span())}`
+        ? `${fmtTime((played - s.playStartMs + ctx.flow.SELECT_MS) / s.rate)} / ${fmtTime(span() / s.rate)}`
         : '—'; // 空会话不显示占位时长
     }
   },

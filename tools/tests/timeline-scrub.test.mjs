@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import store from '../../src/js/core/store.js';
+import { chartAtPlayed, playedMs, skipLandingMs } from '../../src/js/core/segments.js';
 
 // Run the actual timeline and transport. The three segments are 42, 100
 // and 65 pixels wide, with one pixel representing 100 ms of video.
 const listeners = {};
 const frames = new Map();
 const draws = [];
+const label = {};
 let nextId = 0;
 let captured = null;
 let starts = 0;
@@ -29,7 +31,7 @@ const bar = {
   },
 };
 globalThis.document = {
-  getElementById: id => id === 'stagebar' ? bar : id === 'buffer-overlay' ? null
+  getElementById: id => id === 'stagebar' ? bar : id === 'time-label' ? label : id === 'buffer-overlay' ? null
     : { style: {}, hidden: true, addEventListener() {} },
 };
 globalThis.requestAnimationFrame = fn => { frames.set(nextId, fn); return nextId++; };
@@ -54,7 +56,7 @@ function replaceSession() {
 test.beforeEach(() => {
   store.set({
     pipeline: 'gpu', open: true, playing: false,
-    nowMs: 0, playStartMs: 0, durationMs: 10000, skipPlan: null,
+    nowMs: 0, playStartMs: 0, durationMs: 10000, skipPlan: null, rate: 1,
   });
   replaceSession();
   starts = 0;
@@ -144,4 +146,38 @@ test('select, results and the exact skip boundary keep the existing seek mapping
   pointer('pointerup', 62);
   assert.deepEqual(draws, [-2100, 12000, 6000, 3000]);
   assert.equal(store.get().nowMs, 3000);
+});
+
+test('the first drag frame and release show the same landing including a zero-second click', () => {
+  for (const clickMs of [0, 2000]) {
+    store.set({ durationMs: 11000, skipPlan: { clickMs, landMs: clickMs + 1000 } });
+    pointer('pointerdown', 42 + clickMs / 100);
+    pointer('pointerup', 42 + clickMs / 100);
+    assert.deepEqual(draws.splice(0), [clickMs + 1000, clickMs + 1000]);
+  }
+});
+
+test('chart and played coordinates agree across the cut, including negative times', () => {
+  const plan = { clickMs: -500, landMs: 2500 };
+  for (const t of [-1001, -500.5, -500, -499.5, 0, 2500, 3000, 40431.333]) {
+    const shown = t < -500 || t >= 2500 ? t : 2500;
+    assert.equal(chartAtPlayed(playedMs(t, plan), plan), shown);
+  }
+  assert.equal(skipLandingMs(-501, -500, plan), 2500);
+  assert.equal(skipLandingMs(-501, 3010, plan), 6010);
+  assert.equal(skipLandingMs(2500, 3010, plan), null);
+});
+
+test('relative seeks and both clock labels use elapsed video seconds at the replay rate', () => {
+  store.set({ durationMs: 11000, skipPlan: { clickMs: 2000, landMs: 3000 } });
+  for (const rate of [1.5, 0.75, 1.25]) {
+    store.set({ rate });
+    const start = Math.floor(4.2 / rate);
+    const end = Math.floor(20.7 / rate);
+    assert.equal(label.textContent, `0:0${start} / 0:${end}`);
+    app.transport.nudge(5000);
+    assert.equal(store.get().nowMs, 5000 * rate + 1000);
+    app.transport.nudge(-5000);
+    assert.equal(store.get().nowMs, 0);
+  }
 });

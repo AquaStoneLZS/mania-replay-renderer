@@ -3,7 +3,7 @@
 import store, { pendingSceneAssets } from './store.js';
 import { errorMessage } from './ipc.js';
 import { sessionRebuildActive } from './session-gate.js';
-import { SELECT_MS, SELECT_EXIT_MS, sceneOf } from './segments.js';
+import { SELECT_MS, SELECT_EXIT_MS, chartAtPlayed, playedMs, sceneOf } from './segments.js';
 import { refreshPlaybackCues } from './preview-cues.js';
 import { clockChartMs, srcClock } from './preview-audio.js';
 import { b64ToBytes, compiledWasm, ensureWasm, preview, wasmMemory, wasmMod } from './preview-session.js';
@@ -159,17 +159,18 @@ export function renderNow(ms, playbackFrame = false) {
   // latency to the ACTUAL pipeline delay (vsync-inclusive), whatever the
   // frame rate.
   const previous = s.playing ? lastRequestedContentMs : null;
+  const rate = srcClock?.rate ?? s.rate;
   if (previous !== null) {
     const chartNow = s.audioReady && srcClock ? clockChartMs() : s.nowMs;
-    const err = chartNow - previous;
+    const err = (playedMs(chartNow, s.skipPlan) - playedMs(previous, s.skipPlan)) / rate;
     latencyMs = Math.min(200, Math.max(0, latencyMs + err * 0.2));
   }
   // Latency compensation is for live presentation. The logical clock owns
   // scene switches, and paused seeks render at the requested time.
-  const lead = s.playing ? latencyMs * (s.audioReady ? srcClock?.rate ?? s.rate : 1.0) : 0;
+  const leading = s.playing ? chartAtPlayed(playedMs(ms, s.skipPlan) + latencyMs * rate, s.skipPlan) : ms;
   // Several display frames can share one audio clock sample. A shrinking
   // lead must not turn forward playback into a seek and replay all judgements.
-  const capped = Math.min(ms + lead, Math.max(ms, s.durationMs - 1));
+  const capped = Math.min(leading, Math.max(ms, s.durationMs - 1));
   const renderAt = Math.max(capped, previous ?? ms);
   if (s.pipeline === 'gpu') return presentGpu(renderAt, s.playing ? renderAt : null, playbackFrame);
   return renderCpuPlay(renderAt, s, playbackFrame);

@@ -68,3 +68,17 @@ test('scene boundaries and new sessions cannot inherit a later gameplay frame', 
   open();
   assert.ok(frame(0) < 1000);
 });
+
+test('a presentation lead crosses the cut without rendering discarded content', () => {
+  open();
+  store.set({ skipPlan: { clickMs: 1000, landMs: 15000 } });
+  const predicted = frame(999.9);
+  assert.ok(predicted >= 15000 && predicted < 15200);
+  assert.equal(frame(999.5), predicted);
+  assert.ok(frame(15010) >= predicted);
+  transport.scrubStart();
+  transport.scrubMove(999.5);
+  assert.equal(submitted, 999.5);
+  transport.scrubEnd(1000, false);
+  assert.equal(submitted, 15000);
+});

@@ -82,8 +82,17 @@ class SongTempoProcessor extends AudioWorkletProcessor {
 
     let looped = false;
     while (cursor < left.length) {
-      const wanted = Math.min(left.length - cursor, BLOCK);
+      // Split the block at the click. The next sample already belongs
+      // to the landing, without waiting for a main-thread animation frame.
+      const { jump, rate, frequency } = this.active;
+      if (jump?.afterFrames === 0) {
+        this.song.reset(jump.source, rate, sampleRate, frequency ?? 1);
+        this.active.jump = null;
+        continue;
+      }
+      const wanted = Math.min(left.length - cursor, BLOCK, jump?.afterFrames ?? BLOCK);
       const count = this.song.render(wanted);
+      if (jump) jump.afterFrames -= count;
       if (!this.pcm || this.pcm.buffer !== this.wasm.memory.buffer) {
         this.pcm = new Float32Array(this.wasm.memory.buffer, this.song.outputPtr(), BLOCK * 2);
       }
@@ -92,7 +101,7 @@ class SongTempoProcessor extends AudioWorkletProcessor {
         right[cursor] = this.pcm[i * 2 + 1];
       }
       if (count < wanted) {
-        const { loopSource, rate, frequency } = this.active;
+        const { loopSource } = this.active;
         if (loopSource != null && (!looped || count > 0)) {
           this.song.reset(loopSource, rate, sampleRate, frequency ?? 1);
           looped = true;

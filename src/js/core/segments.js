@@ -49,7 +49,17 @@ export function cutMs(plan) {
 /** 谱面时间 → 剪后时间；落在剪掉段里的时刻归到点击时刻。 */
 export function playedMs(ms, plan) {
   if (plan?.clickMs == null || ms <= plan.clickMs) return ms;
-  return ms >= plan.landMs ? ms - cutMs(plan) : plan.clickMs;
+  return plan.clickMs + Math.max(0, ms - plan.landMs);
+}
+
+// Keep both edge sounds on the same output sample. The opening countdown
+// and confirmation have their own click replacement in RenderSession.
+export function inCut(ms, plan) {
+  return plan?.clickMs != null && ms > plan.clickMs && ms < plan.landMs;
+}
+
+export function visibleMs(ms, plan) {
+  return plan?.clickMs != null && ms >= plan.clickMs && ms < plan.landMs ? plan.landMs : ms;
 }
 
 /** 播放从 prevMs 走到 nowMs 时触发跳过 → 续播的谱面时间，否则 null。
@@ -63,7 +73,7 @@ export function skipLandingMs(prevMs, nowMs, plan) {
 
 /** 剪后时间 → 谱面时间。 */
 export function chartAtPlayed(ms, plan) {
-  return plan?.clickMs != null && ms > plan.clickMs ? ms + cutMs(plan) : ms;
+  return plan?.clickMs != null && ms >= plan.clickMs ? plan.landMs + (ms - plan.clickMs) : ms;
 }
 
 /** 钳回成片全域 [playStartMs − SELECT_MS, durationMs + RESULTS_MS]（seek/nudge 共用）。 */

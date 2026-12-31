@@ -63,13 +63,11 @@ export default {
           break;
         case 'Home':
           e.preventDefault();
-          ctx.transport.nudge(ctx.store.get().playStartMs - ctx.store.get().nowMs);
+          ctx.transport.seekTo(ctx.store.get().playStartMs);
           break;
         case 'End':
           e.preventDefault();
-          // 成片时间轴上 durationMs = 结算段起点（nudge
-          // 内部 clampToTimeline 兜底）。
-          ctx.transport.nudge(ctx.store.get().durationMs - ctx.store.get().nowMs);
+          ctx.transport.seekTo(ctx.store.get().durationMs);
           break;
         case 'Escape': {
           // One Esc closes one layer: only the settings drawer is handled

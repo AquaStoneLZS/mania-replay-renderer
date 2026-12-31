@@ -7,7 +7,7 @@ import { errorMessage, invoke, unwrap } from './ipc.js';
 import { sessionRebuildActive, waitSessionIdle } from './session-gate.js';
 import {
   SELECT_MS, SELECT_EXIT_MS, RESULTS_MS, sceneOf, clampToTimeline, playedMs, chartAtPlayed, setSelectMs,
-  setResultsMs, skipLandingMs,
+  setResultsMs, skipLandingMs, visibleMs,
 } from './segments.js';
 import { cachedContentKeys, preview, replaceSession } from './preview-session.js';
 import {
@@ -53,6 +53,7 @@ export function setSession(next, patch = {}, meta) {
   // Publish the new owner, paths, timeline and scene reset together.
   if (meta) setSceneLengths(meta);
   if (old !== next) {
+    if (patch.skipPlan) patch = { ...patch, nowMs: visibleMs(patch.nowMs ?? store.get().nowMs, patch.skipPlan) };
     store.set({
       ...patch, ...pendingSceneAssets(), scrubbing: false,
       lazerDimLevel: null, lazerSceneRevision: 0, activeLazerSkinStack: null,
@@ -78,10 +79,12 @@ export function setRebuiltSession(next, patch) {
     // In lazer mode loadLazerScene publishes the actual gameplay boundaries.
     const meta = s.renderMode === 'stable' ? next.meta() : null;
     const timing = meta ? playTimingPatch(meta) : {};
+    const cutChanged = meta && (s.skipPlan?.clickMs !== timing.skipPlan?.clickMs
+      || s.skipPlan?.landMs !== timing.skipPlan?.landMs);
     setSession(next, { ...patch, ...timing, scrollOverride: s.scrollOverride }, meta);
     // The outgoing clock still contains the old music start. Freeze it only
     // once the replacement has succeeded, then restart with the new offset.
-    if (rebase && s.playing && s.audioReady) {
+    if ((rebase || cutChanged) && s.playing && s.audioReady) {
       stopPlayback();
       void resumeWhenIdle();
     }
@@ -274,7 +277,9 @@ function refreshPlayTiming() {
   const patch = playTimingPatch(meta);
   setSceneLengths(meta);
   const s = store.get();
-  patch.nowMs = clampToTimeline(patch.nowMs ?? s.nowMs, patch.durationMs ?? s.durationMs, patch.playStartMs);
+  patch.nowMs = visibleMs(clampToTimeline(
+    patch.nowMs ?? s.nowMs, patch.durationMs ?? s.durationMs, patch.playStartMs,
+  ), patch.skipPlan);
   store.set(patch);
 }
 
@@ -302,7 +307,8 @@ export function applySkip() {
   const resume = s.playing || playRequest !== null;
   if (resume) stopPlayback();
   preview.setSkipMode(s.skipMode, s.skipAtSec * 1000);
-  store.set({ skipPlan: JSON.parse(preview.skipPlan()) });
+  const skipPlan = JSON.parse(preview.skipPlan());
+  store.set({ skipPlan, nowMs: visibleMs(s.nowMs, skipPlan) });
   if (resume) void resumeWhenIdle();
   scheduleSettingsRender();
 }
@@ -341,33 +347,23 @@ function tick(ms) {
   if (!s.playing) return;
   // store.set mutates `s` in place: keep the previous frame's time.
   const prevMs = s.nowMs;
-  // The intro follows its audition clock when audible, then the wall clock.
-  if (sceneOf(s.nowMs, s.durationMs, s.playStartMs) === 'select') {
-    const wall = ms - (lastWallMs ?? ms);
+  const plan = s.skipPlan;
+  let now;
+  if (s.audioReady && srcClock && !srcClock.intro) {
+    // The worklet crosses the cut in the audio block containing the click.
+    now = Math.max(prevMs, clockChartMs());
+  } else {
+    const wall = Math.max(0, ms - (lastWallMs ?? ms));
     lastWallMs = ms;
-    const next = srcClock?.intro ? clockIntroMs(srcClock) : s.nowMs + wall * s.rate;
-    if (next >= s.playStartMs) {
+    const next = srcClock?.intro ? Math.max(prevMs, clockIntroMs(srcClock)) : prevMs + wall * s.rate;
+    now = skipLandingMs(prevMs, next, plan) ?? next;
+    if (prevMs < s.playStartMs && now >= s.playStartMs) {
       stopSource();
-      if (s.audioReady) startGameplaySource(next, s.rate);
+      if (s.audioReady) startGameplaySource(now, s.rate);
       lastWallMs = ms;
     }
-    store.set({ nowMs: next });
-  } else if (s.audioReady && srcClock) {
-    store.set({ nowMs: clockChartMs() });
-  } else {
-    const wall = ms - (lastWallMs ?? ms);
-    lastWallMs = ms;
-    store.set({ nowMs: s.nowMs + wall * s.rate });
   }
-  let now = store.get().nowMs;
-  const plan = s.skipPlan;
-  const landing = skipLandingMs(prevMs, now, plan);
-  if (landing !== null) {
-    now = landing;
-    stopSource();
-    if (s.audioReady) startGameplaySource(now, s.rate);
-    store.set({ nowMs: now });
-  }
+  store.set({ nowMs: now });
   scheduleCues(now, s, plan);
   if (s.loop && sceneOf(now, s.durationMs, s.playStartMs) === 'results') {
     repeatPlayback();
@@ -469,9 +465,10 @@ function stopPlayback() {
   if (s.audioReady && srcClock) {
     // Freeze at the current position (honest sample clock) for scrub/resume;
     // the song also plays through the results segment.
-    nowMs = srcClock.intro
+    const sampled = srcClock.intro
       ? Math.min(clockIntroMs(srcClock), s.playStartMs)
       : Math.min(clockChartMs(), s.durationMs + RESULTS_MS);
+    nowMs = visibleMs(Math.max(nowMs, sampled), s.skipPlan);
   }
   stopSource();
   stopApplause();
@@ -485,10 +482,7 @@ function stopPlayback() {
 function seekTo(ms) {
   const { durationMs, playStartMs, skipPlan } = store.get();
   // A seek into the skipped interval lands at the first frame after the cut.
-  let clamped = clampToTimeline(ms, durationMs, playStartMs);
-  if (skipPlan?.clickMs != null && clamped >= skipPlan.clickMs && clamped < skipPlan.landMs) {
-    clamped = skipPlan.landMs;
-  }
+  const clamped = visibleMs(clampToTimeline(ms, durationMs, playStartMs), skipPlan);
   if (sceneOf(clamped, durationMs, playStartMs) !== 'results' && resultsEntered) {
     resetResults();
   }
@@ -496,18 +490,14 @@ function seekTo(ms) {
   renderNow(clamped);
 }
 
-// Relative seek (dock ±5s buttons, arrow keys, Home/End). Reuses the scrub
-// contract verbatim: pause the audio ONCE here (freezing at the sampled
-// clock position), move, restart — a stop/start per keypress races the
-// audio clock and the notes visibly bounce against it.
-function nudge(deltaMs) {
+// Freeze before computing a relative move. Home/End are absolute chart
+// positions, whereas buttons and arrows move by real seconds of output.
+function movePlayhead(ms, relative = false) {
   const s = store.get();
   if (!s.open || s.scrubbing) return;
-  const wasPlaying = s.playing;
+  const wasPlaying = s.playing || playRequest !== null || resumeToken !== null;
   if (wasPlaying) stopPlayback();
-  // Move in played time so backward seeks can cross a skip.
-  const played = playedMs(store.get().nowMs, s.skipPlan) + deltaMs;
-  seekTo(chartAtPlayed(played, s.skipPlan));
+  seekTo(relative ? chartAtPlayed(playedMs(s.nowMs, s.skipPlan) + ms * s.rate, s.skipPlan) : ms);
   if (wasPlaying) void resumeWhenIdle();
 }
 
@@ -527,13 +517,7 @@ function scrubStart() {
 }
 
 function scrubMove(value) {
-  const ms = Number(value);
-  const { durationMs, playStartMs } = store.get();
-  if (sceneOf(ms, durationMs, playStartMs) !== 'results' && resultsEntered) {
-    resetResults();
-  }
-  store.set({ nowMs: ms });
-  renderNow(ms);
+  seekTo(Number(value));
 }
 
 function scrubEnd(value, resume = true) {
@@ -553,8 +537,8 @@ export default {
         else void startPlayback();
       },
       stop: stopPlayback,
-      seekTo,
-      nudge,
+      seekTo: ms => movePlayhead(ms),
+      nudge: ms => movePlayhead(ms, true),
       render: renderNow,
       scrubStart,
       scrubMove,

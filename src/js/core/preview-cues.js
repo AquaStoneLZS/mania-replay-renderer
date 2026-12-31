@@ -2,7 +2,7 @@
 // tables across pauses, but rebuild the filtered playback queues on resume.
 import store from './store.js';
 import { invoke, unwrap, errorMessage } from './ipc.js';
-import { APPLAUSE_AT_MS, LAZER_RESULTS, playedMs, sceneOf } from './segments.js';
+import { APPLAUSE_AT_MS, LAZER_RESULTS, inCut, playedMs, sceneOf } from './segments.js';
 import { createSoundCache } from './sound-cache.js';
 import { b64ToBytes, preview } from './preview-session.js';
 import { audioCtx, ensureAudioContext, playGameplayCue, playOneShot, srcClock } from './preview-audio.js';
@@ -109,18 +109,21 @@ export async function loadPlaybackCues(s) {
   const loaded = await Promise.race([loading, token.cancelled]);
   if (token !== cueToken) return null;
   const [opening, buffers] = loaded;
+  const now = playedMs(s.nowMs, s.skipPlan);
+  const audible = (ms, buffer, frequency = 1) => buffer && !inCut(ms, s.skipPlan)
+    && playedMs(ms, s.skipPlan) + buffer.duration * 1000 * rate / frequency > now;
   for (const cue of ui) {
     opening.push({ timeMs: cue.time, buffer: buffers[cue.sound], gain: cue.gain, rate: cue.rate ?? 1 });
   }
   const queue = [];
   for (const cue of gameplay.cues ?? []) {
     const buffer = buffers[cue.sound];
-    if (buffer && cue.time + buffer.duration * 1000 * rate > s.nowMs) queue.push({ ...cue, buffer });
+    if (audible(cue.time, buffer, cue.rate)) queue.push({ ...cue, buffer });
   }
   return {
     gameplay: queue,
     opening: opening
-      .filter(cue => cue.buffer && cue.timeMs + cue.buffer.duration * 1000 * rate / (cue.rate ?? 1) > s.nowMs)
+      .filter(cue => audible(cue.timeMs, cue.buffer, cue.rate))
       .sort((a, b) => a.timeMs - b.timeMs),
   };
 }
@@ -175,14 +178,13 @@ function scheduleGameplay(nowMs) {
   const queue = gameplayQueue;
   if (!clock || clock.intro || !queue.length) return;
   const ctx = audioCtx;
-  const chart0Ms = clock.song0Ms + clock.musicStartMs;
-  const horizon = nowMs + GAMEPLAY_LOOKAHEAD_MS * clock.rate;
-  const plan = store.get().skipPlan;
-  while (gameplayNext < queue.length && queue[gameplayNext].time <= horizon) {
+  const plan = clock.skipPlan;
+  const horizon = playedMs(nowMs, plan) + GAMEPLAY_LOOKAHEAD_MS * clock.rate;
+  while (gameplayNext < queue.length && playedMs(queue[gameplayNext].time, plan) <= horizon) {
     const cue = queue[gameplayNext++];
-    if (plan?.clickMs != null && cue.time > plan.clickMs && cue.time < plan.landMs) continue;
-    const at = clock.ctxT0 + (cue.time - chart0Ms) / (clock.rate * 1000);
-    const late = Math.max(0, ctx.currentTime - at);
+    if (inCut(cue.time, plan)) continue;
+    const at = clock.ctxT0 + (playedMs(cue.time, plan) - clock.played0Ms) / (clock.rate * 1000);
+    const late = Math.max(0, ctx.currentTime - at) * (cue.rate ?? 1);
     if (late >= cue.buffer.duration) continue;
     const source = playGameplayCue(cue, Math.max(at, ctx.currentTime), late);
     gameplaySources.add(source);
@@ -194,9 +196,10 @@ function loadApplause(skinNames) {
   return loadSkinSound('applause', skinNames);
 }
 
-async function loadOpeningCues({ rate, nowMs, skinStack }, token) {
+async function loadOpeningCues({ rate, nowMs, skinStack, skipPlan }, token) {
+  const now = playedMs(nowMs, skipPlan);
   const cues = JSON.parse(preview.openingCues(true))
-    .filter(({ timeMs }) => timeMs + 10000 * rate > nowMs);
+    .filter(({ timeMs }) => playedMs(timeMs, skipPlan) + 10000 * rate > now);
   const load = (name) => loadSkinSound(name, skinStack);
   // lazer's UI samples play at its effect volume relative to the music.
   const effectGain = preview.lazerEffectGain();

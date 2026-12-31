@@ -352,3 +352,13 @@ test('stable playback without a client asks the renderer library for skin sounds
     window.__TAURI__.core.invoke = previous;
   }
 });
+
+test('resume at the landing retains the click tail and omits only cues inside the cut', async () => {
+  const { loadPlaybackCues } = await import('../../src/js/core/preview-cues.js');
+  const times = [1399, 1499, 1500, 1501, 9999, 10000, 10001];
+  await open('clip', times.map(time => ({ sound: 1, time, gain: [1, 1] })));
+  store.set({ nowMs: 10040, skipPlan: { clickMs: 1500, landMs: 10000 } });
+  const queue = await loadPlaybackCues(store.get());
+  assert.deepEqual(queue.gameplay.map(cue => cue.time), [1499, 1500, 10000, 10001]);
+  assert.deepEqual(queue.opening.map(cue => cue.timeMs), [1500]);
+});
