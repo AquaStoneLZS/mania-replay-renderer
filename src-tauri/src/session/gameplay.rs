@@ -108,7 +108,7 @@ impl RenderSession {
     /// differently).
     pub(super) fn advance_rows(&mut self, now_ms: f32, rows: Option<(usize, usize)>) -> FrameParams {
         let now_rel = now_ms - self.now_offset_ms;
-        self.advance_processor(now_rel, rows.is_some());
+        self.advance_processor(now_rel);
         let processor = self.processor.as_ref().unwrap();
         // Row-visit window shared with the renderer's loop (semantics:
         // sets are never queried outside it -- see judge::render_sets).
@@ -167,30 +167,29 @@ impl RenderSession {
         }
     }
 
-    fn advance_processor(&mut self, now_rel: f32, lazer: bool) {
-        let rewind_tolerance = if lazer { 0.0 } else { crate::hub::REWIND_TOLERANCE_MS };
-        if self.processor.is_none() || now_rel < self.score.last_now_rel - rewind_tolerance {
-            // A reset V2 processor replays its original frame schedule in the shared update below.
+    fn new_processor(&self, judge: ManiaJudge) -> Processor {
+        Processor::new_with_frames(
+            judge,
+            self.notes.clone(),
+            self.rate,
+            &self.key_events,
+            &self.stable_frames,
+        )
+    }
+
+    fn advance_processor(&mut self, now_rel: f32) {
+        // The transport filters live clock jitter. Any backward request here
+        // can cross a judgement, even when both frames are within 1 ms.
+        if self.processor.is_none() || now_rel < self.score.last_now_rel {
             if !self.processor.as_mut().is_some_and(Processor::reset_v2) {
-                let mut proc = Processor::new(
-                    self.judge.clone(),
-                    self.notes.clone(),
-                    self.rate,
-                    &self.key_events,
-                );
-                proc.update(now_rel);
-                self.processor = Some(proc);
+                self.processor = Some(self.new_processor(self.judge.clone()));
             }
             self.score.reset_hub();
             self.lazer.reset_judgements();
             let rank = self.select.data.as_ref().map_or(0, |data| board::live_index(&data.play_board, 0, &self.player_name));
             self.score.ranks.reset(rank);
-            self.score.last_now_rel = now_rel;
-        } else {
-            // Consecutive small clock reversals must not add up to an
-            // unbounded rewind past the already consumed judgements.
-            self.score.last_now_rel = self.score.last_now_rel.max(now_rel);
         }
+        self.score.last_now_rel = now_rel;
         let processor = self.processor.as_mut().unwrap();
         processor.update(now_rel);
     }
@@ -200,16 +199,6 @@ impl RenderSession {
         let first = processor.first_note();
         for ev in &processor.events[self.score.consumed..] {
             self.score.update_meter(&self.judge, self.rate, ev);
-            if record_hud && self.score.mode == crate::hub::ScoreMode::V1 {
-                // Legacy hold ticks increase the highest combo between judgements.
-                // Sample the last unjudged millisecond before applying the event,
-                // so the lazer leaderboard sees the same peak after a seek.
-                let relative = self.lazer.hud_events.last()
-                    .map_or(f32::NEG_INFINITY, |last| last.time - self.now_offset_ms);
-                if ev.time > relative {
-                    self.score.hub.sample_combo(ev.time - 1.0);
-                }
-            }
             self.score.hub.apply(&self.judge, ev);
             if record_hud {
                 self.lazer.record_hud(&self.judge, &self.score.hub, ev, first, self.now_offset_ms);
@@ -224,7 +213,6 @@ impl RenderSession {
     }
 
     fn frame_hud(&mut self, now_rel: f32, now_ms: f32) -> crate::hub::HubSnapshot {
-        // Fold hold ticks into max_combo before taking the snapshot.
         let disp = self.score.hub.display(now_rel);
         let mut snap = self.score.hub.snapshot();
         snap.judgement = self.score.last_judgement.map(|(idx, t)| (idx, now_rel - t as f32));
@@ -254,7 +242,7 @@ impl RenderSession {
             .map_err(|e| format!("judge: {e}"))?;
         judge.set_rate(self.rate);
         // Keep drain and recompute the mod multiplier for the chosen ruleset.
-        let mut pre = Processor::new(judge.clone(), self.notes.clone(), self.rate, &self.key_events);
+        let mut pre = self.new_processor(judge.clone());
         pre.process_entire();
         if let Some(counts) = self.lazer.recorded_counts {
             judge.reconcile_lazer_tails(&pre.events, counts);
@@ -264,7 +252,7 @@ impl RenderSession {
             &pre.events,
             self.notes.keys,
             self.score.params.drain_rate,
-            crate::hub::mod_multiplier(self.mods.hub_mods(hub_mode)),
+            self.mods.score_multiplier(hub_mode, self.lazer.score_multiplier),
         );
         self.judge = judge;
         self.score.mode = hub_mode;
@@ -283,7 +271,7 @@ impl RenderSession {
     /// Audio and the results transition both need the last judgement
     /// without seeking the interactive playhead.
     pub(super) fn complete_judgements(&self) -> Processor {
-        let mut all = Processor::new(self.judge.clone(), self.notes.clone(), self.rate, &self.key_events);
+        let mut all = self.new_processor(self.judge.clone());
         all.update(f32::MAX / 4.0);
         all
     }

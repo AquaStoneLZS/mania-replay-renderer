@@ -47,8 +47,8 @@ export function clockIntroMs(clock) {
   return clock.intro.timelineMs + (clockSourceMs() - clock.intro.sourceMs) * clock.intro.replayRate / clock.intro.plan.rate;
 }
 
-function musicStartMs(rate) {
-  const { globalOffsetMs, localOffsetMs } = playbackOffsets(store.get());
+function musicStartMs(rate, state = store.get()) {
+  const { globalOffsetMs, localOffsetMs } = playbackOffsets(state);
   return wasmMod.musicStartMs(globalOffsetMs, localOffsetMs, rate);
 }
 
@@ -355,17 +355,21 @@ function audioError(error) {
   store.setStatus(window.I18N.t('error.songAudio', { detail: String(error?.message ?? error) }));
 }
 
-// Once the song length is known the session caps the play window's tail at
-// the audio's end and learns where the song-select audition starts (a rebuilt session reuses the decoded song, so the
-// already-loaded path applies it too).
-export function applySongLength() {
-  if (!preview || !currentSong) return;
-  const durationMs = preview.setSongMs(currentSong.duration * 1000 + musicStartMs(store.get().rate));
-  if (durationMs !== store.get().durationMs) store.set({ durationMs });
+// A skin rebuild reuses the decoded song. Seed the replacement before it
+// becomes visible, without publishing its provisional duration to the UI.
+export function setSessionSong(session, s = store.get()) {
+  if (!session || !currentSong || currentSong.path !== s.audioPath) return;
+  const songMs = currentSong.duration * 1000;
+  const durationMs = session.setSongMs(songMs + musicStartMs(s.rate, s));
   // The leaderboard rows pulse on the beat of the audition's start point.
-  const s = store.get();
-  const plan = JSON.parse(wasmMod.auditionPlan(s.previewTimeMs, currentSong.duration * 1000, SELECT_MS / s.rate));
-  preview.setAuditionMs(plan.sourceMs);
+  const plan = JSON.parse(wasmMod.auditionPlan(s.previewTimeMs, songMs, SELECT_MS / s.rate));
+  session.setAuditionMs(plan.sourceMs);
+  return durationMs;
+}
+
+export function applySongLength() {
+  const durationMs = setSessionSong(preview);
+  if (durationMs != null && durationMs !== store.get().durationMs) store.set({ durationMs });
 }
 
 // The asset protocol reads the file outside the native preview command.
@@ -415,8 +419,8 @@ export async function loadAudio(isCurrent) {
           throw error;
         });
     }
-    const bytes = await readSong(audioPath, tempId);
-    await workletModule;
+    // Registration may fail and clear its retry slot before the file arrives.
+    const [bytes] = await Promise.all([readSong(audioPath, tempId), workletModule]);
     if (!isCurrent()) return;
     if (ctx.state === 'suspended') await ctx.resume();
     if (!isCurrent()) return;
@@ -458,6 +462,8 @@ export async function loadAudio(isCurrent) {
     applySongLength();
     store.set({ audioReady: true });
   } catch (error) {
+    // Timing setup can fail after the node has become the cached song.
+    if (currentSong === song) currentSong = null;
     if (song) disposeSong(song);
     if (!isCurrent()) return;
     store.set({ audioReady: false });

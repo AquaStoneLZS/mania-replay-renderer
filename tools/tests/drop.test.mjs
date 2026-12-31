@@ -58,6 +58,7 @@ globalThis.window = {
 };
 globalThis.load = (_, source) => load(source);
 globalThis.waitReads = id => reads?.(id);
+globalThis.publishSession = store.set;
 const hooks = registerHooks({
   load(url, context, next) {
     if (url.endsWith('/core/preview-audio.js')) {
@@ -70,7 +71,8 @@ const hooks = registerHooks({
       export const createReplayPreview = createAutoPreview;
       export function ensureWasm() {}
       export function warmSceneFonts() {}
-      export function setSession() {}
+      export function getSession() {}
+      export function setSession(next, patch) { globalThis.publishSession(patch); }
       export function setScoreMode() {}
       export function kickDeferredLoad() {}
       export function setBufferBackground() {}
@@ -83,7 +85,7 @@ hooks.deregister();
 const ctx = {
   store, skins: { settled() {}, currentStack: () => [] },
   transport: { stop: () => store.set({ playing: false }), render() {} },
-  gpu: { switchToGpu() {} }, flow: { exitResults() {} },
+  gpu: { switchToGpu() {} },
   library: { isChanging: () => false },
   import: { isRunning: () => false, runFile: args => calls.push({ cmd: 'import', args }) },
 };

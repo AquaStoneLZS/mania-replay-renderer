@@ -1,6 +1,7 @@
 // Canvas ownership, frame preparation and presentation. Live playback samples
 // the audio clock, paused seeks and non-gameplay scenes use the exact timeline.
-import store from './store.js';
+import store, { pendingSceneAssets } from './store.js';
+import { errorMessage } from './ipc.js';
 import { sessionRebuildActive } from './session-gate.js';
 import { SELECT_MS, SELECT_EXIT_MS, sceneOf } from './segments.js';
 import { refreshPlaybackCues } from './preview-cues.js';
@@ -19,7 +20,7 @@ const pipelineBtn = document.getElementById('pipeline-btn');
 
 let cpuCtx = null;
 let gpuSprites = null;
-let gpuProbePromise = null;
+let needsFreshCanvas = false;
 let sceneHintShown = false;
 const perf = new PreviewPerf();
 
@@ -161,7 +162,8 @@ export function renderNow(ms, playbackFrame = false) {
   const lead = s.playing ? latencyMs * (s.audioReady ? srcClock?.rate ?? s.rate : 1.0) : 0;
   // Several display frames can share one audio clock sample. A shrinking
   // lead must not turn forward playback into a seek and replay all judgements.
-  const renderAt = Math.min(Math.max(ms + lead, previous ?? ms), Math.max(ms, s.durationMs - 1));
+  const capped = Math.min(ms + lead, Math.max(ms, s.durationMs - 1));
+  const renderAt = Math.max(capped, previous ?? ms);
   if (s.pipeline === 'gpu') return presentGpu(renderAt, s.playing ? renderAt : null, playbackFrame);
   return renderCpuPlay(renderAt, s, playbackFrame);
 }
@@ -169,7 +171,8 @@ export function renderNow(ms, playbackFrame = false) {
 // GPU pipeline failure path: drop to CPU, repaint, surface the reason.
 // Never a blank canvas — the CPU pipeline is always one call away.
 function gpuFailed(reason) {
-  store.set({ pipeline: 'cpu' }); // onState swaps the canvases
+  needsFreshCanvas = true;
+  store.set({ pipeline: 'cpu', gpuBackend: null });
   renderNow(store.get().nowMs);
   store.setStatus(`${window.I18N.t('gpu.initFailed')}: ${reason}`);
 }
@@ -208,11 +211,20 @@ function bindGpuCanvas() {
   });
 }
 
-async function attachGpu(backend) {
-  const result = await attachPreviewGpu(gpuCanvas, backend, async (canvas, webglOnly) => {
+async function attachGpu(session, backend) {
+  // A failed or abandoned request can leave a canvas bound to a lost context.
+  const target = needsFreshCanvas ? gpuCanvas.cloneNode(false) : gpuCanvas;
+  needsFreshCanvas = true;
+  const result = await attachPreviewGpu(target, backend, async (canvas, webglOnly) => {
+    if (preview !== session) return null;
     const device = await wasmMod.gpuInit(canvas, webglOnly);
-    return preview.gpuAttach(device);
+    if (preview !== session) {
+      device.free();
+      return null;
+    }
+    return session.gpuAttach(device);
   });
+  if (preview !== session) return null;
   if (result.canvas !== gpuCanvas) {
     gpuCanvas.replaceWith(result.canvas);
     gpuCanvas = result.canvas;
@@ -220,8 +232,7 @@ async function attachGpu(backend) {
     syncCanvases(store.get());
     bindGpuCanvas();
   }
-  // Reuse the working backend across G toggles and session changes.
-  gpuProbePromise = Promise.resolve(result.backend);
+  needsFreshCanvas = false;
   return result.backend;
 }
 
@@ -265,58 +276,47 @@ function queuedGpuBringUp(run) {
 // 3 = full shipping path). Any failure lands back on CPU with the reason
 // in the status line. (The session-open auto-entry and the G key both
 // land here.)
-function switchToGpu(tier) {
+function switchToGpu(tier, reattach = false) {
+  const session = preview;
   return queuedGpuBringUp(async () => {
-    const backend = await (gpuProbePromise ??= probeGpuBackend());
+    if (!session || preview !== session) return;
+    // Only remember a backend that actually worked. A later G can probe again.
+    const backend = store.get().gpuBackend ?? await probeGpuBackend();
+    if (preview !== session) return;
     if (!backend) {
       store.setStatus(window.I18N.t('gpu.unavailable'));
       return;
     }
-    store.setStatus(window.I18N.t('gpu.init'));
     try {
-      await ensureWasm();
-      const granted = await attachGpu(backend);
+      let granted = backend;
+      if (!reattach || !session.gpuAttached()) {
+        store.setStatus(window.I18N.t('gpu.init'));
+        await ensureWasm();
+        if (preview !== session) return;
+        granted = await attachGpu(session, backend);
+        if (preview !== session) return;
+      }
       store.set({ pipeline: 'gpu', gpuBackend: granted || backend, gpuTier: tier });
-      preview.setGpuTier(tier);
+      session.setGpuTier(tier);
       renderNow(store.get().nowMs);
       if (store.get().pipeline !== 'gpu') return;
-      store.setStatus(window.I18N.t('gpu.active', { backend: store.get().gpuBackend ?? '?' }));
+      store.setStatus(window.I18N.t(reattach ? 'gpu.tierActive' : 'gpu.active', {
+        tier, backend: store.get().gpuBackend, n: gpuSprites,
+      }));
     } catch (e) {
-      store.set({ pipeline: 'cpu', gpuBackend: null });
-      renderNow(store.get().nowMs);
-      store.setStatus(`${window.I18N.t('gpu.initFailed')}: ${e?.message ?? e}`);
+      if (preview !== session) return;
+      gpuFailed(e?.message ?? e);
     }
+    updatePerfHud();
   });
 }
 
 // A rebuilt WasmPreview (replay open / skin change) loses its GPU side:
 // drop to CPU for the repaint, then try to bring the pipeline back up.
 function reattachAfterReload(wasGpu) {
-  return queuedGpuBringUp(async () => {
-    const s = store.get();
-    if (!wasGpu || !s.gpuBackend) return;
-    try {
-      // The renderer handed over by setSession, else a fresh bring-up.
-      let granted = null;
-      if (!preview.gpuAttached()) {
-        granted = await attachGpu(s.gpuBackend);
-      }
-      store.set({ pipeline: 'gpu', gpuBackend: granted || s.gpuBackend });
-      preview.setGpuTier(s.gpuTier); // fresh session — re-apply the tier
-      renderNow(store.get().nowMs);
-      if (store.get().pipeline !== 'gpu') return;
-      store.setStatus(window.I18N.t('gpu.tierActive', {
-        tier: s.gpuTier,
-        backend: store.get().gpuBackend ?? '?',
-        n: gpuSprites,
-      }));
-    } catch (e) {
-      store.set({ pipeline: 'cpu', gpuBackend: null });
-      renderNow(store.get().nowMs);
-      store.setStatus(`${window.I18N.t('gpu.initFailed')}: ${e?.message ?? e}`);
-    }
-    updatePerfHud();
-  });
+  const s = store.get();
+  if (!wasGpu || !s.gpuBackend) return Promise.resolve();
+  return switchToGpu(s.gpuTier, true);
 }
 
 // --- debug HUD ----------------------------------------------------------------
@@ -363,7 +363,7 @@ function resetDeferred() {
   deferredGeneration += 1;
   selectReady = Promise.resolve();
   sceneHintShown = false;
-  store.set({ resultsReady: false, selectReady: false });
+  store.set(pendingSceneAssets());
 }
 
 function kickDeferredLoad(data) {
@@ -371,19 +371,39 @@ function kickDeferredLoad(data) {
   const deferred = data?.deferred ?? {};
   const generation = deferredGeneration;
   const session = preview;
+  const current = () => deferredGeneration === generation && preview === session;
   const load = async (family) => {
+    let failed = 0;
     for (const [name, bytes] of Object.entries(deferred[family] ?? {})) {
-      if (deferredGeneration !== generation || preview !== session) return;
-      const ok = session.loadSkinElement(name, b64ToBytes(bytes));
-      if (!ok) console.warn(`deferred: ${name} failed to load`);
+      if (!current()) return;
+      let reason;
+      try {
+        if (!session.loadSkinElement(name, b64ToBytes(bytes))) reason = 'texture rejected';
+      } catch (error) {
+        reason = error?.name || 'upload failed';
+      }
+      if (reason) {
+        failed++;
+        console.warn(`deferred ${family}: ${name.split(/[\\/]/).pop()} (${reason})`);
+      }
       await new Promise((r) => setTimeout(r, 0));
     }
-    if (deferredGeneration !== generation || preview !== session) return;
-    store.set(family === 'results' ? { resultsReady: true } : { selectReady: true });
-    renderNow(store.get().nowMs);
+    if (!current()) return;
+    const failures = { ...store.get().deferredFailures, [family]: failed };
+    store.set({ [family + 'Ready']: true, deferredFailures: failures });
+    // A repaint error must not reject selectReady and skip the results batch.
+    try {
+      renderNow(store.get().nowMs);
+    } catch (error) {
+      store.setStatus(errorMessage(error));
+      return;
+    }
+    if (family === 'results' && current() && (failures.select || failures.results)) {
+      store.setStatus(window.I18N.t('resources.deferredFailed', failures));
+    }
   };
   selectReady = load('select');
-  void selectReady.then(() => load('results'));
+  return selectReady.then(() => load('results'));
 }
 
 let bufferEl = null;

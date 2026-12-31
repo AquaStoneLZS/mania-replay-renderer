@@ -54,7 +54,11 @@ export function warmSceneFonts() {
       const { images } = unwrap(await invoke('scene_fonts', { cached: cachedContentKeys() }));
       const { names, bytes } = imageTable(images);
       wasmMod.warmSceneFonts(names, bytes);
-    })().catch((e) => console.warn(`scene fonts: ${e?.message ?? e}`));
+    })().catch((e) => {
+      // Font warm-up is optional. A later open can retry a failed request.
+      sceneFontsWarm = null;
+      console.warn(`scene fonts: ${e?.message ?? e}`);
+    });
   }
   return sceneFontsWarm;
 }
@@ -99,11 +103,18 @@ export async function loadPreviewData(ctx, source, skinNames) {
 // Explicit replay scoring takes precedence over the live setting on a new open.
 // Rebuilds and Auto use the current score mode. Restore edits before settings.
 function configurePreview(next, data, actions, scoreMode) {
-  if (data.songselect) next.setSongselect(JSON.stringify(data.songselect));
-  if (actions.length) next.restoreIntro(JSON.stringify(actions));
-  const state = store.get();
-  next.applySettings(JSON.stringify({ aspectRatio: state.aspectRatio, render: renderSettings(state, scoreMode) }));
-  return next;
+  try {
+    // Use the same scene validator as export, including for a missing payload.
+    next.setSongselect(JSON.stringify(data.songselect ?? null));
+    if (actions.length) next.restoreIntro(JSON.stringify(actions));
+    const state = store.get();
+    next.applySettings(JSON.stringify({ aspectRatio: state.aspectRatio, render: renderSettings(state, scoreMode) }));
+    return next;
+  } catch (error) {
+    // The caller never received this allocation and cannot retire it.
+    next.free();
+    throw error;
+  }
 }
 
 export function createReplayPreview(data, introActions = [], scoreMode) {
@@ -139,21 +150,18 @@ export function createAutoPreview(data, rate, introActions = []) {
 
 // Return the previous owner so the playback loop can retire it after
 // cancelling any dependent render and audio work.
-export function replaceSession(next, scrollOverride) {
+export function replaceSession(next, scrollOverride, renderMode = store.get().renderMode) {
   if (scrollOverride !== null) next.setScrollSetting(scrollOverride);
   const old = preview;
+  if (old === next) return old;
+  // Finish fallible settings before moving the renderer. The incoming
+  // session has no lazer scene yet, even when the previous one did.
+  const state = store.get();
+  next.setBgBrightness(effectiveBgBrightness({ ...state, renderMode, lazerDimLevel: null }));
+  if (state.laneColours.mode !== 'skin') next.setLaneColours(JSON.stringify(state.laneColours));
   // A GPU session hands its renderer (device, surface, pipelines) on, so
   // reattachAfterReload skips the bring-up.
-  if (old && old !== next && store.get().pipeline === 'gpu') old.gpuTransferTo(next);
+  if (old && state.pipeline === 'gpu') old.gpuTransferTo(next);
   preview = next;
-  if (old !== next) {
-    // Replay auto-detection can change the render mode after construction.
-    if (store.get().lazerDimLevel !== null || store.get().lazerSceneRevision) {
-      store.set({ lazerDimLevel: null, lazerSceneRevision: 0 });
-    }
-    next.setBgBrightness(effectiveBgBrightness(store.get()));
-    const { laneColours } = store.get();
-    if (laneColours.mode !== 'skin') next.setLaneColours(JSON.stringify(laneColours));
-  }
   return old;
 }

@@ -120,7 +120,7 @@ pub fn load(
         skins = skins.with_stable_effects(root).with_default_source(root, stable_skin_source);
     }
     let mut images = HashMap::new();
-    images.extend(crate::fonts::scene_fonts(font.family.as_deref(), font.dir.as_deref())
+    images.extend(crate::fonts::scene_fonts(font, osu_root)
         .into_iter().map(|(name, bytes)| (name.to_string(), bytes)));
     if let Some(bg) = &resources.background {
         match fs::read(&bg.path) {

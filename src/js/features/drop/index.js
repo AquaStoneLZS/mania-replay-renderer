@@ -3,11 +3,10 @@
 //
 // Other modules reach the flows through ctx.sessions (registered in init).
 
-import store, { effectiveBgBrightness } from '../../core/store.js';
+import store, { chartOffset } from '../../core/store.js';
 import { errorMessage, saveConfig, invoke, unwrap } from '../../core/ipc.js';
 import { initFiles } from './files.js';
 import { waitSongReads } from '../../core/preview-audio.js';
-import { setSelectMs } from '../../core/segments.js';
 import { startLoading, stepLoading, finishLoading, failLoading } from '../../core/loading.js';
 import {
   beginSessionRebuild,
@@ -19,6 +18,7 @@ import {
   loadPreviewData,
   createReplayPreview,
   createAutoPreview,
+  getSession,
   setSession,
   kickDeferredLoad,
   setBufferBackground,
@@ -120,24 +120,26 @@ async function releaseBeatmap(tempId) {
 // Validate metadata before retiring the old session. Store listeners should
 // always see the path, package ownership and playback mode change together.
 function commitPreview(next, data, loadedSkin, skinStack, patch) {
-  const meta = next.meta();
-  const fields = metaPatch(meta, data, skinStack);
   const { tempId, previewHeight, renderMode } = store.get();
-  setSession(next, patch.scrollOverride);
-  setSelectMs(Number(meta.intro_ms));
   try {
-    store.set({
+    if (patch.renderMode && patch.renderMode !== renderMode) next.setRenderMode(patch.renderMode);
+    const meta = next.meta();
+    setSession(next, {
       pipeline: 'cpu', activePreviewHeight: previewHeight,
-      ...loadedSkin, ...fields, ...patch,
-    });
+      ...loadedSkin, ...metaPatch(meta, data, skinStack), ...patch,
+    }, meta);
+  } catch (error) {
+    if (getSession() !== next) next.free();
+    throw error;
   } finally {
     if (tempId && tempId !== store.get().tempId) void releaseBeatmap(tempId);
   }
+  // A failed first CPU draw must not leave either scene waiting forever.
+  void kickDeferredLoad(data);
+  setBufferBackground(`data:image/png;base64,${data.images['__bg__.png'] || ''}`);
   if (renderMode !== store.get().renderMode) {
-    next.setBgBrightness(effectiveBgBrightness(store.get()));
     void saveConfig({ render_mode: store.get().renderMode }).catch(e => store.setStatus(errorMessage(e)));
   }
-  ctx.flow.exitResults();
 }
 
 // Local seconds since midnight: the time on lazer's song-select toolbar.
@@ -198,7 +200,6 @@ async function openReplay(osrPath, keepSettings = false, recent = null, paths = 
     const current = store.get();
     const renderMode = keepSettings ? current.renderMode
       : scoreMode === 'lazer' && current.lazerInstalled ? 'lazer' : 'stable';
-    if (renderMode !== current.renderMode) next.setRenderMode(renderMode);
     const scrollOverride = keepSettings ? current.scrollOverride : null;
     const localOffsetOverride = keepSettings ? current.localOffsetOverride : null;
     // setSession hands the GPU renderer to the new session; the first
@@ -209,8 +210,7 @@ async function openReplay(osrPath, keepSettings = false, recent = null, paths = 
       ...(lazerStack ? { lazerSkinStack: lazerStack } : {}),
       osuGlobalOffsetMs: data.global_offset_ms ?? null,
       lazerOffsets: keepSettings ? current.lazerOffsets : null,
-      osuLocalOffsetMs: Number.isInteger(data.local_offset_ms)
-        ? Math.min(1000, Math.max(-1000, data.local_offset_ms)) : null,
+      osuLocalOffsetMs: chartOffset(data.local_offset_ms),
       localOffsetOverride,
       scrollOverride,
       osrPath,
@@ -227,9 +227,6 @@ async function openReplay(osrPath, keepSettings = false, recent = null, paths = 
     });
     if (imported?.selected) ctx.skins.syncDraftTop(targetMode, imported.selected);
     ctx.transport.render(ctx.store.get().nowMs); // 游玩首帧（游玩段起点）
-    // 分批加载：缓冲门背景 + 结算/选曲家族后台分片热更新。
-    setBufferBackground(`data:image/png;base64,${data.images['__bg__.png'] || ''}`);
-    void kickDeferredLoad(data);
     store.setStatus(window.I18N.t('status.ready'));
     stepLoading(0.8, 'load.stage.gpu');
     await firstFrameAndGpu(wasGpu);
@@ -293,8 +290,6 @@ async function openAutoSession(chartPath, keepPosition, rate = store.get().autoR
       recentReplay: keepSettings ? current.recentReplay : null,
     });
     ctx.transport.render(ctx.store.get().nowMs); // 游玩首帧（游玩段起点）
-    setBufferBackground(`data:image/png;base64,${data.images['__bg__.png'] || ''}`);
-    void kickDeferredLoad(data);
     if (keepPosition) {
       const at = Math.min(resumeAt, store.get().durationMs);
       store.set({ nowMs: at });

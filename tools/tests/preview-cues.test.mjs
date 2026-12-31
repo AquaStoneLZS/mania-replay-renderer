@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import store from '../../src/js/core/store.js';
+import { exportRequest } from '../../src/js/features/export/request.js';
 
 // Exercise the production transport. The stand-ins record WASM table reads
 // and Web Audio starts, including the original sample index across a hole.
@@ -33,7 +34,7 @@ globalThis.AudioContext = class {
   createChannelMerger() { return { connect() {} }; }
 };
 
-const { default: loop, setSession, applyLazerScene, applyRenderMode, applyBgBrightness, applySkip, setScoreMode } =
+const { default: loop, setSession, applyLazerScene, lazerSceneReady, applyRenderMode, applyBgBrightness, applySkip, setScoreMode } =
   await import('../../src/js/core/loop.js');
 const app = {};
 loop.init(app);
@@ -237,6 +238,8 @@ test('a skin change during decode replaces both queues before the first frame', 
   assert.equal(store.get().playing, false);
   scene = skin('new');
   await applyLazerScene();
+  await flush();
+  assert.equal(store.get().playing, true, 'obsolete audio must not hold playback');
   delayed.resolve();
   decode = null;
   await flush();
@@ -244,6 +247,46 @@ test('a skin change during decode replaces both queues before the first frame', 
   tick(1);
   assert.deepEqual(played, ['new']);
   assert.deepEqual(reads, { gameplay: 2, ui: 2, scenes: 2 });
+});
+
+test('the latest scene releases open and playback even when an old IPC read is pending', async () => {
+  const reads = await open();
+  const slow = Promise.withResolvers();
+  scene = slow.promise;
+  const stale = applyLazerScene();
+  let ready = false;
+  const opening = lazerSceneReady().then(() => { ready = true; });
+  transport.toggle();
+  await flush();
+  assert.equal(ready, false);
+  assert.equal(store.get().playing, false);
+  scene = skin('replacement');
+  await applyLazerScene();
+  await flush();
+  assert.equal(ready, true);
+  assert.equal(store.get().playing, true);
+  slow.reject(new Error('obsolete'));
+  await Promise.all([opening, stale]);
+  tick(1);
+  assert.equal(reads.scenes, 2);
+  assert.deepEqual(played, ['replacement']);
+});
+
+test('export uses the displayed lazer stack after a failed refresh, including the client default', async t => {
+  window.I18N = { t: key => key };
+  t.after(() => { delete window.I18N; store.set({ lazerSkinStack: null }); });
+  const stack = () => exportRequest(store.get(), [], 'out.mp4', '16:9', {}).lazerStack;
+  for (const active of [null, ['first']]) {
+    store.set({ lazerSkinStack: active });
+    await open();
+    store.set({ lazerSkinStack: ['other'] });
+    scene = Promise.reject(new Error('unavailable'));
+    await applyLazerScene();
+    assert.deepEqual(stack(), active);
+    scene = skin('recovered');
+    await applyLazerScene();
+    assert.deepEqual(stack(), ['other']);
+  }
 });
 
 test('cancelled startup cannot read or start a replacement session after decode', async () => {

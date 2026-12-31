@@ -79,6 +79,9 @@ export function resourceLines(s, report) {
     `${t('pixels')}  ${mib(pixels)}`,
     `${t('cached')}  ${mib(cached)}`,
   ];
+  if (s.deferredFailures.select || s.deferredFailures.results) {
+    lines.push(window.I18N.t('resources.deferredFailed', s.deferredFailures));
+  }
   if (!gpu) return lines;
   lines.push('', `${gpu.backend} · ${gpu.width}×${gpu.height} · ${t('limit')} ${gpu.limit}`,
     `${t('total')}  ${mib(gpu.total)}`, `${t('unused')}  ${mib(gpu.unused)}`,

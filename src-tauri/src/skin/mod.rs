@@ -13,6 +13,8 @@ pub mod builtin;
 pub mod elements;
 #[cfg(not(target_arch = "wasm32"))]
 mod stable_effects;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use stable_effects::stable_aller;
 pub mod layout;
 
 use std::path::{Path, PathBuf};

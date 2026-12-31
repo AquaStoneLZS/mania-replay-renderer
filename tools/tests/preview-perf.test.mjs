@@ -34,6 +34,7 @@ function open() {
     framePrepareGpu() { clock += 2; }, gpuDraw() { clock += 1; },
     gpuSpriteCount: () => 42, gpuTransferTo() {}, free() {},
   });
+  store.set({ selectReady: true, resultsReady: true });
 }
 
 async function play() {
@@ -54,7 +55,7 @@ test.beforeEach(async () => {
   store.set({
     open: true, pipeline: 'gpu', gpuTier: 3, gpuBackend: 'WebGPU', locale: 'zh-CN',
     renderMode: 'stable', scoreMode: 'v1',
-    selectReady: true, resultsReady: true, nowMs: 2000, playStartMs: 0, durationMs: 100000,
+    nowMs: 2000, playStartMs: 0, durationMs: 100000,
   });
   open();
   await play();

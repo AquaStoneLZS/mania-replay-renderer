@@ -88,6 +88,7 @@ impl RenderSession {
             Some(r) => decode_osr_key_events(r),
             None => crate::judge::auto_key_events(&notes),
         };
+        let stable_frames = replay.map(crate::judge::decode_stable_frames).unwrap_or_default();
         let hub_mod_multiplier =
             crate::hub::mod_multiplier(mods.hub_mods(crate::hub::ScoreMode::V1));
         let hub_params = crate::hub::HubParams::precompute(
@@ -95,6 +96,7 @@ impl RenderSession {
             &notes,
             rate,
             &key_events,
+            &stable_frames,
             mods.hp_drain(chart.hp_drain),
             hub_mod_multiplier,
         );
@@ -130,6 +132,7 @@ impl RenderSession {
             notes,
             renderer,
             key_events,
+            stable_frames,
             judge,
             processor: None,
             score: ScoreState::new(hub_params),

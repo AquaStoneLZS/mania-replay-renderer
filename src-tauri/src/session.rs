@@ -58,6 +58,7 @@ pub struct RenderSession {
     pub(crate) notes: crate::judge::NoteData,
     renderer: StageRenderer,
     key_events: Vec<(i64, u16)>,
+    stable_frames: Vec<(i64, u16)>,
     judge: ManiaJudge,
     processor: Option<Processor>,
     score: ScoreState,

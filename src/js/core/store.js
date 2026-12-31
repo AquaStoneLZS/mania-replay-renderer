@@ -9,6 +9,11 @@
 export const DEFAULT_BG_BRIGHTNESS = 0;
 export const DEFAULT_UI_VOLUME = 0.25;
 
+// Ready releases the buffer overlay even if optional artwork failed.
+export function pendingSceneAssets() {
+  return { resultsReady: false, selectReady: false, deferredFailures: { select: 0, results: 0 } };
+}
+
 // Display mode choices shared by both panels (config.render_mode).
 export const RENDER_MODES = [
   { value: 'stable', label: 'osu!stable' },
@@ -27,6 +32,10 @@ export function effectiveBgBrightness(s) {
 export function formatScrollSetting(s) {
   const setting = s.scrollOverride ?? s.scrollSetting;
   return String(Number(setting.toFixed(s.renderMode === 'lazer' ? 1 : 0)));
+}
+
+export function chartOffset(value) {
+  return Number.isInteger(value) ? Math.min(1000, Math.max(-1000, value)) : null;
 }
 
 export function playbackOffsets(s) {
@@ -97,13 +106,12 @@ const initialState = {
   activeStableSkinSource: 'auto', // Preference used for the live preview.
   stableDefaults: null, // Whether that preview found the local default skin.
   lazerSkinStack: null, // lazer 模式的皮肤栈（lazer:<guid> / import:<id>）；null = 跟随 lazer 当前皮肤
+  activeLazerSkinStack: null, // Last installed scene, valid while lazerSceneRevision is nonzero.
   // transport
   nowMs: 0,
   playing: false,
   scrubbing: false,
-  // 分批加载：结算/选曲家族后台热更新完成标志——缓冲门消费
-  resultsReady: false,
-  selectReady: false,
+  ...pendingSceneAssets(),
   // drawer 播放页 rate slider / Auto switch：autoRate 是 Auto 会话的倍率。
   autoRate: 1.0,
   aspectChoice: 'auto',

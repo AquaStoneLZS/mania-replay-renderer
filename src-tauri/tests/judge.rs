@@ -45,8 +45,8 @@ fn windows_at_od8() {
         (-164.0, 102.0),
         "note window = miss 窗 / w_ok−1（整数域减一）"
     );
-    // LN 释放的搜索/接受界（整数域）：(−miss 窗, w_ok−1)。
-    assert_eq!((j.release_windows().0, j.release_windows().1), (-164.0, 102.0));
+    // Release before the early 50 boundary drops the hold.
+    assert_eq!((j.release_windows().0, j.release_windows().1), (-127.0, 102.0));
     // 整数误差边界（NM、rate=1）：16 仍 300g、17 落 300；102 仍 100、
     // 103 落 miss。早侧 −meh..−ok 即 50 带（stable parity：hehehe 样本
     // 的 50×21 即落在该带）。
@@ -59,6 +59,22 @@ fn windows_at_od8() {
     assert_eq!(j.ms_to_judgement(103.0), DEFAULT_JUDGEMENT);
     assert_eq!(j.ms_to_judgement(-127.0), 4);
     assert_eq!(j.ms_to_judgement(-165.0), DEFAULT_JUDGEMENT);
+}
+
+#[test]
+fn v1_preserves_fractional_od_across_window_sets() {
+    use osr_reply_loader::judge::WindowSet;
+    for set in [WindowSet::ScoreV2, WindowSet::Lazer] {
+        let other = ManiaJudge::create_with(0.021, WindowMode::NoMod, set).unwrap();
+        let zero = ManiaJudge::create_with(0.0, WindowMode::NoMod, set).unwrap();
+        assert_eq!(other.note_windows(), zero.note_windows());
+        assert_eq!(other.release_windows(), zero.release_windows());
+        let v1 = ManiaJudge::create(other.od, other.mode).unwrap();
+        assert_eq!(v1.note_windows(), (-187.0, 125.0));
+        assert_eq!(v1.release_windows().0, -150.0);
+        assert_eq!(v1.ms_to_judgement(63.0), 1);
+        assert_eq!(v1.ms_to_judgement(-64.0), 2);
+    }
 }
 
 #[test]
@@ -108,6 +124,8 @@ fn ln_tail_grade_cases() {
     // −128 钉 LN 长（ln_len_minus_1 = 50）→ head_off = 50 ≤ w200 → 200。
     assert_eq!(j.ln_tail_grade(-127.0, 0.0, 50.0, false, false), 4);
     assert_eq!(j.ln_tail_grade(-128.0, 0.0, 50.0, false, false), 2);
+    // For a zero-length hold, the clamped head is 1 ms before the head.
+    assert_eq!(j.ln_tail_grade(-128.0, 38.0, -1.0, false, false), 1);
     // 档梯边界的乘法口径（1.2 乘在整数化 w300g=16 上 → 界 19.2，非 19）：
     // head_off = 19 仍 300g、20 落 300。
     assert_eq!(j.ln_tail_grade(19.0, 0.0, 500.0, false, false), 0);
@@ -140,8 +158,22 @@ fn judge_columns(osu: &str, osr: &str, rate: f32, order: Option<&[usize]>) -> [u
         notes.reorder_columns(order);
     }
     let key_events = decode_osr_key_events(&replay);
-    let mut processor = Processor::new(judge, notes, rate, &key_events);
+    let frames = osr_reply_loader::judge::decode_stable_frames(&replay);
+    let mut processor = Processor::new_with_frames(judge, notes, rate, &key_events, &frames);
     processor.process_entire();
+
+    if replay.mods == 0 || replay.mods == 64 {
+        let params = osr_reply_loader::hub::HubParams::from_events(
+            processor.judge(), &processor.events, chart.circle_size as usize, 8.0, 1.0,
+        );
+        let mut hub = params.calculator();
+        for event in &processor.events {
+            hub.apply(processor.judge(), event);
+        }
+        let state = hub.snapshot();
+        assert_eq!(state.score.round() as i32, replay.total_score);
+        assert_eq!(state.max_combo, i32::from(replay.max_combo));
+    }
 
     let mut counts = [0usize; 6];
     for ev in &processor.events {
@@ -173,10 +205,6 @@ fn parity_hehehe_full_combo_of_counts() {
     assert_eq!(judge_fixture(HEHEHE_OSU, HEHEHE_OSR, 1.0), [1263, 735, 271, 69, 21, 34]);
 }
 
-/// Aleph-0 回归（OD6.9，881 tap + 119 LN）：与 stable
-/// 头差 200+2/100−2——全部来自 held 到期事件的 total_off 相位歧义（stable 的
-/// 判定帧 = 到期后 60fps 网格点，`now − tail` 比闸界多 0..16.7ms 且不可
-/// 从 .osr 反推；本实现用固定闸界 106 → total_off 偏小 1 档，见 pitfalls §17）。
 #[test]
 fn parity_aleph0_ln_release() {
     const ALEPH_OSU: &str = "../testdata/fixtures/aleph-0.osu";
@@ -184,12 +212,9 @@ fn parity_aleph0_ln_release() {
     if !private_fixtures_present(&[ALEPH_OSU, ALEPH_OSR]) {
         return;
     }
-    assert_eq!(judge_fixture(ALEPH_OSU, ALEPH_OSR, 1.0), [607, 328, 51, 7, 3, 4]);
+    assert_eq!(judge_fixture(ALEPH_OSU, ALEPH_OSR, 1.0), [607, 328, 49, 9, 3, 4]);
 }
 
-/// Gems LN Master 5th（OD6，611 tap + 1002 超短 LN）：对象级候选 + 时间
-/// 驱动处理（head+w50）下 L1=10——300g 精确、
-/// 残差集中在极少数重叠极值（stable 头 = [883, 626, 75, 9, 6, 14]）。
 #[test]
 fn parity_gems_ln_master() {
     const GEMS_OSU: &str = "../testdata/fixtures/gems-ln-master-5th.osu";
@@ -198,11 +223,7 @@ fn parity_gems_ln_master() {
         return;
     }
     let counts = judge_fixture(GEMS_OSU, GEMS_OSR, 1.0);
-    // 与 stable 头精确的桶：300g
-    assert_eq!(counts[0], 883);
-    // 文档化残差：300 −3、200 +1、100 +3、50 −2、miss +1。
-    assert_eq!(counts[1], 623);
-    assert_eq!(&counts[2..], &[76, 12, 4, 15]);
+    assert_eq!(counts, [883, 626, 75, 9, 6, 14]);
 }
 
 /// Random（4K，单点谱）：按回放里的种子换列后，六档计数与 stable 头逐项
@@ -223,17 +244,7 @@ fn parity_random_restores_the_shuffled_columns() {
 
 #[test]
 fn parity_donut_hole_with_dt() {
-    // LN 和制模型（stable 实机行为）：DT 下
-    // [1315, 772, 41, 2, 1, 5] vs stable 头
-    // [1315, 772, 40, 3, 1, 5]：300g/300/50/miss 精确，残差 = 1 个 held
-    // 到期事件的 total_off 相位歧义（200↔100，pitfalls §17）。
-    let counts = judge_fixture(DONUT_OSU, DONUT_OSR, 1.5);
-    // 与 header 精确的桶：300g / 300 / 50 / miss
-    assert_eq!(counts[0], 1315);
-    assert_eq!(counts[1], 772);
-    assert_eq!(&counts[4..], &[1, 5]);
-    // 文档化残差：200 +1 / 100 −1（相位歧义）。
-    assert_eq!(&counts[2..4], &[41, 2]);
+    assert_eq!(judge_fixture(DONUT_OSU, DONUT_OSR, 1.5), [1315, 772, 40, 3, 1, 5]);
 }
 
 // ---------------------------------------------------------------------------
@@ -248,6 +259,216 @@ fn chart_from_objects(objects: &str, keys: usize) -> osr_reply_loader::judge::No
     );
     let chart = Beatmap::parse(&text).unwrap();
     note_data(&chart).unwrap()
+}
+
+#[test]
+fn overlapping_holds_keep_their_own_tails_across_column_remapping() {
+    use osr_reply_loader::judge::NoteCell::{HoldHead, HoldTail, Normal};
+    let mut notes = chart_from_objects(
+        "64,192,1000,128,0,1200:0:0:0:\n\
+         64,192,1050,128,0,1150:0:0:0:\n\
+         64,192,1200,128,0,1200:0:0:0:\n\
+         64,192,1200,1,0,0:0:0:0:", 4,
+    );
+    notes.reorder_columns(&[2, 0, 1, 3]);
+    assert_eq!(notes.max_hold_ms, 200.0);
+    let cells: Vec<_> = notes.rows.iter().enumerate()
+        .map(|(i, row)| (row.time, row.cells[2], notes.tail_row[i][2])).collect();
+    assert_eq!(cells, [
+        (1000.0, HoldHead, 3),
+        (1050.0, HoldHead, 2),
+        (1150.0, HoldTail, -1),
+        (1200.0, HoldTail, -1),
+        (1200.0, HoldHead, 5),
+        (1200.0, HoldTail, -1),
+        (1200.0, Normal, -1),
+    ]);
+}
+
+#[test]
+fn reversed_hold_cannot_take_another_heads_tail() {
+    let notes = chart_from_objects(
+        "64,192,1000,128,0,1300:0:0:0:\n64,192,1200,128,0,1100:0:0:0:", 4,
+    );
+    assert_eq!(notes.tail_row[0][0], 3);
+    assert_eq!(notes.tail_row[2][0], -1);
+}
+
+#[test]
+fn stable_preserves_object_order_across_same_time_rows_after_mirror() {
+    use osr_reply_loader::judge::WindowSet;
+    let mut notes = chart_from_objects(
+        "128,192,1000,1,0,0:0:0:0:\n\
+         384,192,1000,1,0,0:0:0:0:\n\
+         128,192,1000,1,0,0:0:0:0:", 2,
+    );
+    notes.reorder_columns(&[1, 0]);
+    for set in [WindowSet::V1, WindowSet::ScoreV2] {
+        let judge = ManiaJudge::create_with(8.0, WindowMode::NoMod, set).unwrap();
+        let mut p = Processor::new(judge, notes.clone(), 1.0, &[]);
+        p.process_entire();
+        assert_eq!(p.events.iter().map(|e| e.column).collect::<Vec<_>>(), [1, 0, 1]);
+    }
+}
+
+#[test]
+fn v1_held_tail_uses_actual_poll_and_ticks_ignore_render_cadence() {
+    use osr_reply_loader::judge::EventInner;
+    let frames = [
+        (1010, 1), (1090, 1), (1110, 1), (1210, 1), (1310, 1), (1410, 1),
+        (1610, 0), (1639, 0),
+    ];
+    for stepped in [false, true] {
+        let notes = chart_from_objects("64,192,1000,128,0,1500:0:0:0:", 4);
+        let judge = ManiaJudge::create(8.0, WindowMode::NoMod).unwrap();
+        let mut p = Processor::new_with_frames(judge, notes, 1.0, &[], &frames);
+        if stepped {
+            for t in 0..639 {
+                p.update(t as f32);
+            }
+            assert_eq!(p.events.len(), 5);
+        }
+        p.process_entire();
+        let ticks: Vec<_> = p.events.iter().filter_map(|e| {
+            matches!(e.inner, EventInner::HoldTick).then_some(e.time as i64)
+        }).collect();
+        assert_eq!(ticks, [110, 210, 310, 410]);
+        let tail = p.events.last().unwrap();
+        assert!(matches!(tail.inner, EventInner::Release { held: true, release_delta: 139.0, .. }));
+        assert_eq!(p.judge().judgement_of_event(tail), Some(3));
+    }
+}
+
+#[test]
+fn v1_regrab_restarts_ticks_and_release_does_not_pay_a_tick() {
+    use osr_reply_loader::judge::EventInner;
+    let frames = [(1000, 1), (1100, 0), (1200, 1), (1390, 1), (1500, 0)];
+    let notes = chart_from_objects("64,192,1000,128,0,1500:0:0:0:", 4);
+    let judge = ManiaJudge::create(8.0, WindowMode::NoMod).unwrap();
+    let mut p = Processor::new_with_frames(judge, notes, 1.0, &[], &frames);
+    p.process_entire();
+    assert!(matches!(p.events[1].inner, EventInner::DropHold));
+    assert!(matches!(p.events[2].inner, EventInner::RegrabHold));
+    let ticks: Vec<_> = p.events.iter().filter_map(|e| {
+        matches!(e.inner, EventInner::HoldTick).then_some(e.time as i64)
+    }).collect();
+    assert_eq!(ticks, [390]);
+    assert!(matches!(p.events.last().unwrap().inner, EventInner::Release { dropped: true, .. }));
+}
+
+#[test]
+fn stable_dropped_hold_can_latch_between_recorded_frames() {
+    use osr_reply_loader::judge::{EventInner, WindowSet};
+    // OD 6: a dropped hold may dim at 1134..=1137, before tail polling.
+    for set in [WindowSet::V1, WindowSet::ScoreV2] {
+        for (prev, now, step, regrab) in [
+            (1122, 1140, 3, true),
+            (1133, 1139, 3, true),
+            (1132, 1138, 3, false),
+            (1101, 1138, 3, false),
+            (1133, 1138, 5, false),
+        ] {
+            let mut frames: Vec<_> = (1..=30).rev().map(|i| (1000 - i * step, 0)).collect();
+            frames.extend([(1000, 1), (prev, 0), (now, 0), (1203, 1), (1271, 0)]);
+            for stepped in [false, true] {
+                let notes = chart_from_objects("64,192,1000,128,0,1271:0:0:0:", 4);
+                let judge = ManiaJudge::create_with(6.0, WindowMode::NoMod, set).unwrap();
+                let mut p = Processor::new_with_frames(judge, notes, 1.0, &[], &frames);
+                if stepped {
+                    for t in -150..=300 {
+                        p.update(t as f32);
+                    }
+                }
+                p.process_entire();
+                let found = p.events.iter().any(|e| matches!(e.inner, EventInner::RegrabHold));
+                assert_eq!(found, regrab, "{set:?} {prev}..{now}");
+                assert_eq!(p.events.iter().filter(|e| matches!(e.inner, EventInner::Release { .. })).count(), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn stable_inferred_break_precedes_another_columns_release() {
+    use osr_reply_loader::judge::{EventInner, WindowSet};
+    let notes = chart_from_objects(
+        "64,192,1000,128,0,1140:0:0:0:\n192,192,1000,128,0,1271:0:0:0:", 4,
+    );
+    for set in [WindowSet::V1, WindowSet::ScoreV2] {
+        for history in [0, 30] {
+            let mut frames: Vec<_> = (1..=history).rev().map(|i| (1000 - i * 3, 0)).collect();
+            frames.extend([(1000, 3), (1122, 1), (1122, 1), (1140, 0)]);
+            let judge = ManiaJudge::create_with(6.0, WindowMode::NoMod, set).unwrap();
+            let mut p = Processor::new_with_frames(judge, notes.clone(), 1.0, &[], &frames);
+            p.update(140.0);
+            let at_tail: Vec<_> = p.events.iter().filter(|e| e.time == 140.0).collect();
+            assert_eq!(at_tail.len(), 2);
+            let first = at_tail[0];
+            if history == 0 {
+                assert_eq!(first.column, 0);
+                assert!(matches!(first.inner, EventInner::Release { .. }));
+            } else {
+                assert_eq!(first.column, 1);
+                assert!(matches!(first.inner, EventInner::ComboBreak));
+                assert!(matches!(at_tail[1].inner, EventInner::Release { .. }));
+            }
+        }
+    }
+}
+
+#[test]
+fn v1_missed_head_on_the_50_boundary_can_still_be_regrabbed() {
+    use osr_reply_loader::judge::EventInner;
+    let frames = [(1127, 0), (1140, 0), (1187, 1), (1267, 0)];
+    let notes = chart_from_objects("64,192,1000,128,0,1267:0:0:0:", 4);
+    let judge = ManiaJudge::create(8.0, WindowMode::NoMod).unwrap();
+    let mut p = Processor::new_with_frames(judge, notes, 1.0, &[], &frames);
+    p.process_entire();
+    assert_eq!(p.events.len(), 3);
+    assert!(matches!(p.events[0].inner, EventInner::Hold { missed: true, .. }));
+    assert!(matches!(p.events[1].inner, EventInner::RegrabHold));
+    assert_eq!(p.judge().judgement_of_event(&p.events[2]), Some(4));
+}
+
+#[test]
+fn v1_only_skips_leading_clock_markers_before_column_nine() {
+    let mut replay = load_replay(HEHEHE_OSR);
+    replay.frames.truncate(4);
+    for (frame, mask) in replay.frames.iter_mut().zip([256, 256, 0, 256]) {
+        frame.delta_ms = 10;
+        frame.x = mask as f32;
+    }
+    assert_eq!(osr_reply_loader::judge::decode_stable_frames(&replay), [(30, 0), (40, 256)]);
+}
+
+#[test]
+fn v1_orders_objects_within_one_input_frame_only() {
+    let events = |keys: &[(i64, u16)]| {
+        let notes = chart_from_objects(
+            "384,192,1000,1,0,0:0:0:0:\n128,192,1100,1,0,0:0:0:0:", 2,
+        );
+        let judge = ManiaJudge::create(8.0, WindowMode::NoMod).unwrap();
+        let mut p = Processor::new(judge, notes, 1.0, keys);
+        p.process_entire();
+        p.events.iter().map(|e| (e.column, p.judge().judgement_of_event(e))).collect::<Vec<_>>()
+    };
+    assert_eq!(events(&[(967, 3)]), [(1, Some(1)), (0, Some(5))]);
+    assert_eq!(events(&[(967, 1), (967, 3)]), [(0, Some(5)), (1, Some(1))]);
+    assert_eq!(events(&[(1104, 1)]), [(1, Some(5)), (0, Some(0))]);
+}
+
+#[test]
+fn v1_orders_simultaneous_releases_by_chart_order_even_after_mirror() {
+    let mut notes = chart_from_objects(
+        "128,192,1000,128,0,1600:0:0:0:\n384,192,1000,128,0,1550:0:0:0:", 2,
+    );
+    notes.reorder_columns(&[1, 0]);
+    let judge = ManiaJudge::create(8.0, WindowMode::NoMod).unwrap();
+    let mut p = Processor::new(judge, notes, 1.0, &[(1000, 3), (1550, 0)]);
+    p.update(0.0);
+    p.update(550.0);
+    assert_eq!(p.events.iter().filter(|e| !matches!(e.inner, osr_reply_loader::judge::EventInner::HoldTick))
+            .map(|e| e.column).collect::<Vec<_>>(), [1, 0, 1, 0]);
 }
 
 #[test]
@@ -336,18 +557,15 @@ fn auto_stream_perfect_on_synthetic_edge_cases() {
     // (where lazer's double-axis 10% slack floors to 0 in the integer-ms
     // domain): the stream must still play itself clean — every head at its
     // exact time, every release at/next-to its tail.
-    // Out of scope, both pre-existing note_data limits: a tap on the SAME
-    // instant as an LN tail in the same column overwrites the tail row
-    // (HoldTail < Normal precedence), and zero-length holds collapse
-    // head+tail into one row — tails the generator cannot see.
     let notes = chart_from_objects(
         "64,192,1000,1,0,0:0:0:0:\n\
          64,192,1001,1,0,0:0:0:0:\n\
          448,192,1100,1,0,0:0:0:0:\n\
          64,192,1200,128,0,2000:0:0:0:0:\n\
-         64,192,2001,1,0,0:0:0:0:\n\
+         64,192,2000,1,0,0:0:0:0:\n\
          64,192,2100,1,0,0:0:0:0:\n\
          64,192,2102,1,0,0:0:0:0:\n\
+         64,192,2500,128,0,2500:0:0:0:\n\
          256,192,3100,1,0,0:0:0:0:\n",
         4,
     );
@@ -389,7 +607,8 @@ fn auto_stream_perfect_on_synthetic_edge_cases() {
                 releases += 1;
             }
             // A hold-period keydown on the same column (stable ignores it).
-            osr_reply_loader::judge::EventInner::GhostTap => {}
+            osr_reply_loader::judge::EventInner::GhostTap
+            | osr_reply_loader::judge::EventInner::HoldTick => {}
             other => panic!("auto stream must stay clean, got {other:?}"),
         }
     }
@@ -640,6 +859,7 @@ fn render_sets_flags_visual_miss_at_own_window() {
         keys: 4,
         rows: vec![NoteRow {
             time: 1000.0,
+            object_order: [0; osr_reply_loader::judge::MAX_KEYS],
             cells: vec![
                 NoteCell::Normal,
                 NoteCell::Nothing,
@@ -742,6 +962,53 @@ fn lazer_scores_both_ends_and_caps_broken_holds() {
     assert_eq!(grades(&[(1000, 1), (1300, 0), (1500, 1), (2000, 0)]), [0, 4]);
     assert_eq!(grades(&[(1000, 1), (1800, 0), (1900, 1), (2000, 0)]), [0, 5]);
     assert_eq!(grades(&[(1000, 1), (2250, 0)]), [0, 5]);
+}
+
+#[test]
+fn lazer_a_regrab_can_end_without_breaking_combo_again() {
+    use osr_reply_loader::hub::{HubParams, ScoreMode};
+    use osr_reply_loader::judge::{EventInner, WindowSet};
+    use osr_reply_loader::score::ScoreProcessor;
+
+    let objects = format!("{V2_LN}\n192,192,1250,1,0,0:0:0:0:\n192,192,1450,1,0,0:0:0:0:");
+    // The body can break combo even when the head expired before the press.
+    for down in [1000, 1200] {
+        let keys = [
+            (down, 1), (1250, 3), (1270, 1), (1300, 0),
+            (1400, 1), (1450, 3), (1470, 1), (1500, 0),
+            (1600, 1), (2000, 0),
+        ];
+        let judge = ManiaJudge::create_with(8.0, WindowMode::NoMod, WindowSet::Lazer).unwrap();
+        let mut p = Processor::new(judge, chart_from_objects(&objects, 4), 1.0, &keys);
+        p.process_entire();
+        let mut hub = HubParams::from_events(p.judge(), &p.events, 4, 8.0, 1.0).calculator();
+        hub.set_mode(ScoreMode::Lazer);
+        let mut drops = Vec::new();
+        for ev in &p.events {
+            let before = hub.snapshot();
+            hub.apply(p.judge(), ev);
+            match ev.inner {
+                EventInner::DropHold => {
+                    drops.push(ev.time);
+                    assert_eq!(hub.snapshot().combo, 0);
+                    assert!(hub.snapshot().hp < before.hp);
+                }
+                EventInner::RepeatDropHold => {
+                    drops.push(ev.time);
+                    assert_eq!(before.combo, 1);
+                    assert_eq!(hub.snapshot(), before);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(drops, [300.0, 500.0]);
+        assert_eq!(hub.snapshot().combo, 2);
+        assert_eq!(hub.snapshot().counts[4], 1);
+        let mut score = ScoreProcessor::default();
+        score.process(p.judge(), &p.events);
+        assert_eq!(score.current_combo, 2);
+        assert_eq!(score.combo_breaks, if down == 1000 { 1 } else { 2 });
+    }
 }
 
 #[test]

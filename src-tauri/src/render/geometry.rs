@@ -50,6 +50,17 @@ impl StageGeometry {
         self.origin_x + (self.stage_x + offset) * self.scale
     }
 
+    // osu 官方 wiki (Skinning/osu!mania, mania-stage-bottom) and lazer 源码
+    // osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyStageForeground.cs:
+    // native 480-unit artwork, centred without stretching to the lanes.
+    pub fn stage_bottom(&self, width: u32, height: u32, is2x: bool, upside_down: bool) -> [f32; 4] {
+        let scale = if is2x { self.scale / 2.0 } else { self.scale };
+        let (w, h) = (width as f32 * scale, height as f32 * scale);
+        let x = self.pixel_x(self.total_w / 2.0) - w / 2.0;
+        let y = if upside_down { 0.0 } else { PLAYFIELD_H * self.scale - h };
+        [x, y, w, h]
+    }
+
     // Accumulate in skin units and project each boundary independently.
     // Adding rounded pixel widths would make the last lanes drift.
     pub fn edges(&self) -> impl ExactSizeIterator<Item = (f32, f32)> + '_ {

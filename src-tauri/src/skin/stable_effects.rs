@@ -1,5 +1,5 @@
-//! Index the user's stable .resources stores. Only selected PNGs are read;
-//! the serialized bitmap objects enclosing them are never instantiated.
+//! Read selected PNGs and font byte arrays from local stable resources.
+//! Never instantiate serialized objects from the resource store.
 
 use std::{
     collections::HashMap,
@@ -42,6 +42,29 @@ pub(super) fn defaults(root: &Path) -> Option<StableDefaults> {
         Some(store)
     });
     stores.iter().any(Option::is_some).then_some(StableDefaults(stores))
+}
+
+/// Keep all three faces from the same UI resource store. Font selection
+/// is independent of the preference for built-in or local skin textures.
+pub(crate) fn stable_aller(root: &Path) -> Option<[Vec<u8>; 3]> {
+    let stores = defaults(root)?;
+    let ui = stores.0[0].as_ref()?;
+    let font = |key: &str| {
+        let record = ui.record(ui.entries.get(key)?)?;
+        let bytes = byte_array(&record)?;
+        let face = ttf_parser::Face::parse(bytes, 0).ok()?;
+        face.tables().glyf?;
+        face.tables().cmap?;
+        Some(bytes.to_vec())
+    };
+    Some([font("aller")?, font("aller_lt")?, font("aller_bd")?])
+}
+
+// ResourceReader v2 ByteArray: type code, little-endian length, raw bytes.
+fn byte_array(record: &[u8]) -> Option<&[u8]> {
+    let [32, rest @ ..] = record else { return None };
+    let len = read_u32(rest, 0)?;
+    rest.get(4..)?.get(..len)
 }
 
 impl StableDefaults {
@@ -111,10 +134,7 @@ struct Entry {
 }
 
 impl Store {
-    fn read<'a>(&self, entry: &'a Entry) -> Option<&'a [u8]> {
-        if let Some(bytes) = entry.png.get() {
-            return Some(bytes);
-        }
+    fn record(&self, entry: &Entry) -> Option<Vec<u8>> {
         // Reopen on a cache miss only. Don't apply stale offsets to a
         // different DLL installed after the skin stack was constructed.
         let mut file = File::open(&self.path).ok()?;
@@ -128,6 +148,14 @@ impl Store {
         let mut record = vec![0; len as usize];
         file.seek(SeekFrom::Start(entry.range.start)).ok()?;
         file.read_exact(&mut record).ok()?;
+        Some(record)
+    }
+
+    fn read<'a>(&self, entry: &'a Entry) -> Option<&'a [u8]> {
+        if let Some(bytes) = entry.png.get() {
+            return Some(bytes);
+        }
+        let record = self.record(entry)?;
         let bytes = embedded_png(&record)?;
         // A corrupt image must fall through before the selected filename
         // and bytes are handed to the preview or export session.
@@ -248,6 +276,17 @@ mod tests {
         index.extend(((index.len() + 4 + table.len()) as u32).to_le_bytes());
         index.extend(table);
         index
+    }
+
+    #[test]
+    fn font_records_require_a_bounded_byte_array() {
+        let record = [32, 3, 0, 0, 0, 10, 20, 30];
+        assert_eq!(byte_array(&record), Some(&record[5..]));
+        for length in 0..record.len() {
+            assert!(byte_array(&record[..length]).is_none());
+        }
+        assert!(byte_array(&[33, 1, 0, 0, 0, 1]).is_none());
+        assert!(byte_array(&[32, 255, 255, 255, 255]).is_none());
     }
 
     #[test]

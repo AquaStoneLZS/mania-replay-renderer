@@ -9,17 +9,13 @@
 //!   clamp[0,100]、**先更新 bonus 再按新 bonus 计分**。自检锚
 //!   点：全 MAX FC = 恰 1,000,000；全 300 FC = 968,750（与物件数无关）
 //!   ——两条单测封死。LN = 1 次结算（Release 携带合并判定）。
-//! - **HP：mania 零被动掉血**（stable 官方 bug 被 lazer 原样保留），
-//!   血量 100% 判定驱动；逐判定增量表只依赖 HP 值；
-//!   `HpMultiplierNormal` 逐图满分模拟迭代预计算（确定性）；
-//!   fail = 触 0 即终（pass 成绩曲线恒 >0）。
-//! - combo 口径 = stable V1：LN 1 单位
-//!   （头 +1）+ hold tick 按住期每 100ms 一格（锚=press/regrab，格点须在
-//!   [head, tail] 内且早于松手帧；仅 HUD combo，不进分/acc——#8076/#24618；
-//!   重算 max combo 与 .osr 头精确一致）。
+//! - HP has no passive drain. V1 applies the merged grade once and
+//!   grants a separate, unscaled recovery for each sustained hold tick.
+//! - V1 combo includes the tail and recorded ticks after a press or regrab.
+//!   Ticks count towards bonus recovery but have no judgement of their own.
 
 use crate::judge::{
-    EventInner, GameplayEvent, ManiaJudge, NoteData, Processor, WindowSet, DEFAULT_JUDGEMENT,
+    EventInner, GameplayEvent, ManiaJudge, Processor, WindowSet, DEFAULT_JUDGEMENT,
 };
 
 /// ScoreV1 满分（1.0x mod）。
@@ -179,12 +175,16 @@ fn hp_ln_half_miss(drain_rate: f64) -> f64 {
 /// 满分模拟 = 每个判定对象都按 PERFECT 计（lazer 按 beatmap 结构模拟，
 /// 与玩家表现无关 → 确定性）。
 pub fn hp_multiplier(events: &[GameplayEvent], drain_rate: f64) -> f64 {
-    let thresholds = hp_thresholds(drain_rate);
-    // 满分模拟的事件权重：每个 Hit/Release/Hold 对象各一次 PERFECT 回血。
+    // V1 has a single recovery per LN in the perfect-play simulation.
     let objects = events
         .iter()
-        .filter(|ev| matches!(ev.inner, EventInner::Hit { .. } | EventInner::Hold { .. } | EventInner::Release { .. }))
+        .filter(|ev| matches!(ev.inner, EventInner::Hit { .. } | EventInner::Release { .. }))
         .count();
+    hp_multiplier_for_objects(objects, drain_rate)
+}
+
+fn hp_multiplier_for_objects(objects: usize, drain_rate: f64) -> f64 {
+    let thresholds = hp_thresholds(drain_rate);
     if objects == 0 {
         return 1.0;
     }
@@ -220,7 +220,6 @@ pub struct HubParams {
     pub mod_multiplier: f64,
     pub drain_rate: f64,
     pub hp_multiplier: f64,
-    /// 列数（hold tick 计格状态按列）。
     pub keys: usize,
 }
 
@@ -231,10 +230,11 @@ impl HubParams {
         notes: &crate::judge::NoteData,
         rate: f32,
         key_events: &[(i64, u16)],
+        frames: &[(i64, u16)],
         drain_rate: f64,
         mod_multiplier: f64,
     ) -> Self {
-        let mut pre = Processor::new(judge.clone(), notes.clone(), rate, key_events);
+        let mut pre = Processor::new_with_frames(judge.clone(), notes.clone(), rate, key_events, frames);
         pre.update(f32::MAX / 4.0);
         Self::from_events(judge, &pre.events, notes.keys, drain_rate, mod_multiplier)
     }
@@ -261,7 +261,7 @@ impl HubParams {
             total_scoring_objects,
             mod_multiplier,
             drain_rate,
-            hp_multiplier: hp_multiplier(events, drain_rate),
+            hp_multiplier: hp_multiplier_for_objects(total_scoring_objects, drain_rate),
             keys,
         }
     }
@@ -407,9 +407,8 @@ impl ChaseBuffer {
                 let t01 = ((seg_end - t) / self.dur).clamp(0.0, 1.0) as f64;
                 d += (v - d) * ease_out_quad(t01);
             }
-            // Only a contiguous prefix is final. Keep the last target and
-            // allow the same small clock reversal as RenderSession.
-            if i == consumed && next.is_some_and(|end| end <= now - REWIND_TOLERANCE_MS) {
+            // Keep the last target and a small lookback for display sampling.
+            if i == consumed && next.is_some_and(|end| end <= now - CHASE_LOOKBACK_MS) {
                 self.anchor = d;
                 consumed += 1;
             }
@@ -419,7 +418,7 @@ impl ChaseBuffer {
     }
 }
 
-pub(crate) const REWIND_TOLERANCE_MS: f32 = 1.0;
+const CHASE_LOOKBACK_MS: f32 = 1.0;
 
 /// lazer Easing.Out / OutQuad 的 ease-out-quad 近似——分数被连续重定
 /// 目标时曲线差异不可辨（Wasm 会话每帧重算）。
@@ -535,15 +534,7 @@ pub struct HubCalculator {
     score_marks: ChaseBuffer,
     acc_marks: ChaseBuffer,
     combo_display: ComboDisplayState,
-    /// 每列当前按住 LN 的头命中时刻（hold tick 计格锚）。
-    hold_start: Vec<Option<f32>>,
-    /// 每列当前按住 LN 的头/尾行时刻（stable tick 网格的 `now ≥ head` /
-    /// `now ≤ tail` 门，随 hold_start 同生命周期）。
-    hold_head: Vec<Option<f32>>,
-    hold_tail: Vec<Option<f32>>,
-    /// 每列 LN 头是否真实命中过（miss 头后的重抓是死 note，不得计 tick）。
-    head_hit: Vec<bool>,
-    /// 诊断：全图累计折入的 tick 总数（replay-check --hub-max 打印）。
+    /// V1 ticks emitted by the processor, used by replay-check.
     pub tick_granted: i64,
     /// 诊断：max_combo 最后一次刷新的判定轴时刻。
     pub max_combo_time: f32,
@@ -555,7 +546,7 @@ impl HubCalculator {
         mod_multiplier: f64,
         drain_rate: f64,
         hp_multiplier: f64,
-        keys: usize,
+        _keys: usize,
     ) -> Self {
         let objects = total_scoring_objects.max(1) as f64;
         // V2/V3 的满分预演分母（解析等价）：满 300g（hitValue 300）满连击
@@ -586,10 +577,6 @@ impl HubCalculator {
             score_marks: ChaseBuffer::new(1000.0),
             acc_marks: ChaseBuffer::new(375.0),
             combo_display: ComboDisplayState::default(),
-            hold_start: vec![None; keys.max(1)],
-            hold_head: vec![None; keys.max(1)],
-            hold_tail: vec![None; keys.max(1)],
-            head_hit: vec![false; keys.max(1)],
             tick_granted: 0,
             max_combo_time: 0.0,
         }
@@ -600,31 +587,18 @@ impl HubCalculator {
         self.mode = mode;
     }
 
-    /// stable tick 网格（stable 实机行为）：锚 t0（press/regrab 时
-    /// 刻），格点 = t0 + 100k（k ≥ 1），须落在 `[head, tail]` 内（头未到 /
-    /// 尾已过不发），且须在松手帧 t1 之前（列按住才被发）——tick 数 =
-    /// 落在 `[max(head, t0+100), min(tail, t1−1)]` 的格点数。
-    /// 不能只用 (t0, t1) 数格：晚松越过 tail、提前于 head 的格点会被
-    /// 多计，combo 虚高。
-    fn hold_ticks(&self, t0: f32, t1: f32, head: f32, tail: f32) -> i32 {
-        let hi = tail.min(t1 - 1.0);
-        let lo = head.max(t0 + 100.0);
-        if hi < lo {
-            return 0;
-        }
-        (((hi - t0) / 100.0).floor() - ((lo - t0) / 100.0).ceil() + 1.0) as i32
-    }
-
     /// 消费一个判定事件（判定值由 judge 的 stable 合并语义给出）。
     pub fn apply(&mut self, judge: &ManiaJudge, ev: &GameplayEvent) {
         // ---- 计分对象：V1 = Hit/Release（LN 合并判定由 Release 携带）；
         //      V2/V3 = 另加 Hold 头（头尾各 1 个计分单位；头零贡献时判定
         //      为 None、自然流）。----
         let v2 = self.mode != ScoreMode::V1;
+        let recovery = !v2 && self.combo > 0 && self.combo % 384 == 0;
         let scored = matches!(ev.inner, EventInner::Hit { .. } | EventInner::Release { .. })
             || (v2 && matches!(ev.inner, EventInner::Hold { .. }));
+        let judgement = judge.judgement_of_event(ev);
         if scored {
-            if let Some(j) = judge.judgement_of_event(ev) {
+            if let Some(j) = judgement {
                 // 计数与 300 制点比（V1 的 acc/显示沿用；V2/V3 的显示走
                 // display_acc 的 305 支）——各体系共用同一六桶累加。
                 self.counts[j.min(5)] += 1;
@@ -644,6 +618,11 @@ impl HubCalculator {
                     } else {
                         self.bonus = (self.bonus + h.bonus_change()).clamp(0.0, 100.0);
                     }
+                    // On the boundary itself recovery follows the grade change,
+                    // even for a miss, and precedes both scoring and combo update.
+                    if recovery {
+                        self.bonus = 100.0;
+                    }
                     self.score += self.unit * (h.hit_value() / 320.0)
                         + self.unit * (h.bonus_value() * self.bonus.sqrt() / 320.0);
                 }
@@ -653,133 +632,34 @@ impl HubCalculator {
             }
         }
 
-        // ---- combo（stable V1 语义）：LN =
-        //      1 个合并判定（头命中 +1，尾非 miss 不再加）；hold tick =
-        //      锚（press/regrab）定格的 t0+100k 格点，须落在 [head, tail]
-        //      内且早于松手帧（仅 HUD combo，不进 score/acc/counts——
-        //      #8076/#24618），尾结算时折入；miss/drop 归零。
-        //      V2（stable ScoreV2）：无 tick 连击、头/尾各为独立计分对象
-        //      （头零贡献——头到期/掉落史——不参与 combo；press 但超窗的
-        //      miss 档断连）。----
+        // Ticks are real combo events, not a display-time estimate. A break
+        // in another column can never count previously earned ticks again.
         let prev_combo = self.combo;
-        match &ev.inner {
-            EventInner::Hit { .. } | EventInner::Release { .. } => {
-                let j = judge.judgement_of_event(ev).unwrap_or(DEFAULT_JUDGEMENT);
-                if j == DEFAULT_JUDGEMENT {
-                    self.combo = 0;
-                    // 防御清理：miss 分支不得残留 tick 锚。
-                    self.hold_start[ev.column] = None;
-                    self.hold_head[ev.column] = None;
-                    self.hold_tail[ev.column] = None;
-                    self.head_hit[ev.column] = false;
-                } else if matches!(ev.inner, EventInner::Hit { .. }) {
-                    self.combo += 1;
-                    if self.combo > self.max_combo {
-                        self.max_combo = self.combo;
-                        self.max_combo_time = ev.time;
-                    }
-                } else if v2 {
-                    // V2 的尾 = 独立计分对象（非 miss 已由上方筛掉；无
-                    // tick 参与）。
-                    self.combo += 1;
-                    if self.combo > self.max_combo {
-                        self.max_combo = self.combo;
-                        self.max_combo_time = ev.time;
-                    }
-                } else if let Some(t0) = self.hold_start[ev.column].take() {
-                    // 尾结算：折入按住段 tick（网格与 head/tail 门见 hold_ticks）。
-                    // 尾门取**事件自带**的 tail_time（权威值——drop+regrab 段
-                    // 的槽在 Drop 保留、此处也不依赖其新鲜度）。
-                    let head = self.hold_head[ev.column].take().unwrap_or(t0);
-                    self.hold_tail[ev.column] = None;
-                    let tail = if let EventInner::Release { tail_time, .. } = &ev.inner {
-                        *tail_time
-                    } else {
-                        f32::INFINITY
-                    };
-                    let ticks = self.hold_ticks(t0, ev.time, head, tail);
-                    self.combo += ticks;
-                    self.tick_granted += ticks as i64;
-                    if self.combo > self.max_combo {
-                        self.max_combo = self.combo;
-                        self.max_combo_time = ev.time;
-                    }
-                    self.head_hit[ev.column] = false;
-                } else {
-                    self.head_hit[ev.column] = false;
-                    self.hold_head[ev.column] = None;
-                    self.hold_tail[ev.column] = None;
-                }
+        let change = match ev.inner {
+            EventInner::HoldTick => {
+                self.tick_granted += 1;
+                1
             }
-            EventInner::Hold {
-                missed,
-                head_time,
-                tail_time,
-                ..
-            } => {
-                if v2 {
-                    // V2：头 = 独立计分对象（有判定且非 miss → +1；零贡献
-                    // 不参与；press 超窗的 miss 档断连）；无 tick 槽。
-                    match judge.judgement_of_event(ev) {
-                        Some(DEFAULT_JUDGEMENT) => self.combo = 0,
-                        Some(_) => {
-                            self.combo += 1;
-                            if self.combo > self.max_combo {
-                                self.max_combo = self.combo;
-                                self.max_combo_time = ev.time;
-                            }
-                        }
-                        None => {}
-                    }
-                    self.head_hit[ev.column] = false;
-                    self.hold_start[ev.column] = None;
-                    self.hold_head[ev.column] = None;
-                    self.hold_tail[ev.column] = None;
-                } else if *missed {
-                    self.head_hit[ev.column] = false;
-                    self.combo = 0;
-                    self.hold_start[ev.column] = None;
-                    self.hold_head[ev.column] = None;
-                    self.hold_tail[ev.column] = None;
-                } else {
-                    self.head_hit[ev.column] = true;
-                    self.combo += 1;
-                    self.hold_start[ev.column] = Some(ev.time);
-                    self.hold_head[ev.column] = Some(*head_time);
-                    self.hold_tail[ev.column] = Some(*tail_time);
-                    if self.combo > self.max_combo {
-                        self.max_combo = self.combo;
-                        self.max_combo_time = ev.time;
-                    }
-                }
+            EventInner::DropHold | EventInner::ComboBreak => -1,
+            EventInner::Hold { missed: true, .. } if !v2 => -1,
+            _ if scored => match judgement {
+                Some(DEFAULT_JUDGEMENT) => -1,
+                Some(_) => 1,
+                None => 0,
+            },
+            _ => 0,
+        };
+        if recovery && !scored && change != 0 {
+            self.bonus = 100.0;
+        }
+        if change < 0 {
+            self.combo = 0;
+        } else if change > 0 {
+            self.combo += 1;
+            if self.combo > self.max_combo {
+                self.max_combo = self.combo;
+                self.max_combo_time = ev.time;
             }
-            EventInner::DropHold => {
-                // 同帧漏峰：drop 前的 tick 先折入 max 再归零。
-                // head/tail 槽**保留**：drop+regrab 的后续段/display 需要
-                // 尾门——若此处整体 take，regrab 段丢失尾门，越过 tail
-                // 的格点被多计并永久写入 max_combo。
-                if let Some(t0) = self.hold_start[ev.column].take() {
-                    let head = self.hold_head[ev.column].unwrap_or(t0);
-                    let tail = self.hold_tail[ev.column].unwrap_or(f32::INFINITY);
-                    let ticks = self.hold_ticks(t0, ev.time, head, tail);
-                    self.combo += ticks;
-                    self.tick_granted += ticks as i64;
-                    if self.combo > self.max_combo {
-                        self.max_combo = self.combo;
-                        self.max_combo_time = ev.time;
-                    }
-                }
-                self.combo = 0;
-            }
-            EventInner::RegrabHold => {
-                // 重抓重锚——门控：头真实命中过才计 tick（miss 头重抓是死
-                // note）；V2 无 tick 参与。
-                if !v2 && self.head_hit[ev.column] {
-                    self.hold_start[ev.column] = Some(ev.time);
-                }
-            }
-            EventInner::ComboBreak => self.combo = 0,
-            EventInner::GhostTap => {}
         }
         // ---- V2/V3 计分（每事件重算；stable 公式：组合份 + acc^(2+2acc) 份
         //      乘进度，两份相加得 double × mod 倍率后**一次性 round**
@@ -787,7 +667,7 @@ impl HubCalculator {
         //      DT/HR/HD/FL 不改 V2 mania 分数）。组合份累加用**判定后
         //      combo**。----
         if v2 {
-            if let Some(j) = judge.judgement_of_event(ev) {
+            if let Some(j) = judgement {
                 if scored && j != DEFAULT_JUDGEMENT {
                     self.v2_combo_sum +=
                         V2_COMBO_HIT_VALUE[j.min(5)] * v2_combo_weight(self.combo as f64);
@@ -812,10 +692,15 @@ impl HubCalculator {
                 ScoreMode::Lazer => (150000.0, 850000.0),
                 _ => (200000.0, 800000.0),
             };
-            self.score = ((share_c * combo_part
-                + share_a * acc.powf(2.0 + 2.0 * acc) * acc_progress)
-                * self.mod_multiplier)
-                .round();
+            let raw = share_c * combo_part + share_a * acc.powf(2.0 + 2.0 * acc) * acc_progress;
+            // Lazer source (MIT, 2026.1117.0-lazer):
+            // osu.Game/Rulesets/Scoring/ScoreProcessor.cs rounds the standardised
+            // score before applying mods, then rounds the result to even again.
+            self.score = if self.mode == ScoreMode::Lazer {
+                (raw.round_ties_even() * self.mod_multiplier).round_ties_even()
+            } else {
+                (raw * self.mod_multiplier).round()
+            };
         }
         // 追赶显示缓冲（1000ms Out / 375ms OutQuad 重定目标；push 在
         // score 最终确定之后——V2 的 score 在此刻才更新）。
@@ -829,11 +714,17 @@ impl HubCalculator {
             self.acc_marks.push(ev.time, self.display_acc());
         }
 
-        // ---- HP（mania 零被动掉血；LN 头/尾半额 miss = lazer 拆分语义）----
+        // V1 uses the same merged grade as the score. Drops only break combo.
+        // V2 and lazer keep their split head and tail penalties.
         let dr = self.drain_rate;
         let delta = match &ev.inner {
+            EventInner::HoldTick if !v2 => (0.5 - 0.05 * dr) / 200.0,
+            _ if !v2 && scored => judgement.map_or(0.0, |j| {
+                hp_increase(HubJudgement::from_index(j), dr, self.hp_multiplier)
+            }),
+            _ if !v2 => 0.0,
             EventInner::Hit { missed, .. } => {
-                let j = HubJudgement::from_index(judge.judgement_of_event(ev).unwrap_or(DEFAULT_JUDGEMENT));
+                let j = HubJudgement::from_index(judgement.unwrap_or(DEFAULT_JUDGEMENT));
                 if *missed {
                     -(dr + 1.0) * 0.0075
                 } else {
@@ -854,12 +745,13 @@ impl HubCalculator {
                 } else if *missed {
                     hp_ln_half_miss(dr) // 尾 miss（overhold/掉落）
                 } else {
-                    let j = HubJudgement::from_index(judge.judgement_of_event(ev).unwrap_or(DEFAULT_JUDGEMENT));
+                    let j = HubJudgement::from_index(judgement.unwrap_or(DEFAULT_JUDGEMENT));
                     hp_increase(j, dr, self.hp_multiplier)
                 }
             }
             EventInner::DropHold => hp_ln_half_miss(dr),
-            EventInner::RegrabHold | EventInner::GhostTap | EventInner::ComboBreak => 0.0,
+            EventInner::HoldTick | EventInner::RepeatDropHold | EventInner::RegrabHold
+            | EventInner::GhostTap | EventInner::ComboBreak => 0.0,
         };
         self.hp = (self.hp + delta).clamp(0.0, 1.0);
         self.curve.push((ev.time, self.hp));
@@ -921,33 +813,8 @@ impl HubCalculator {
         }
     }
 
-    /// Sample the peak between judgements without running the score animations.
-    pub(crate) fn sample_combo(&mut self, now: f32) -> i32 {
-        // 按住中的列：按住期 tick 折入 max_combo（stable max combo
-        // 含 tick——#24584）。进行中按住取"格点 ≤ now"口径
-        // （`t1 = now + 1` 即含 now 的格点），与尾结算式同族。
-        let active: i32 = self
-            .hold_start
-            .iter()
-            .enumerate()
-            .filter_map(|(col, t)| {
-                t.map(|t0| {
-                    let head = self.hold_head[col].unwrap_or(t0);
-                    let tail = self.hold_tail[col].unwrap_or(f32::INFINITY);
-                    self.hold_ticks(t0, now + 1.0, head, tail)
-                })
-            })
-            .sum();
-        let target = self.combo + active;
-        if target > self.max_combo {
-            self.max_combo = target;
-            self.max_combo_time = now;
-        }
-        target
-    }
-
     pub fn display(&mut self, now: f32) -> HubDisplay {
-        let target = self.sample_combo(now);
+        let target = self.combo;
         let (combo, combo_alpha, pop_elapsed, brk_ghost) =
             self.combo_display.display(now, target);
         HubDisplay {
@@ -1074,7 +941,7 @@ mod tests {
                 assert!(buffer.marks.len() <= 4);
                 if i % 1000 == 0 || i == 9999 {
                     assert_eq!(shown, reference(&marks, dur, t));
-                    for now in [t - REWIND_TOLERANCE_MS, t + 5.0] {
+                    for now in [t - CHASE_LOOKBACK_MS, t + 5.0] {
                         assert_eq!(buffer.value(now), reference(&marks, dur, now));
                     }
                 }
@@ -1085,24 +952,65 @@ mod tests {
     }
 
     #[test]
-    fn sampling_combo_tracks_hold_ticks_without_advancing_the_chases() {
+    fn hold_ticks_update_the_peak_without_advancing_score_chases() {
         let mut hub = HubCalculator::new(2, 1.0, 8.0, 1.0, 4);
-        hub.combo = 1;
-        hub.hold_start[0] = Some(0.0);
-        hub.hold_head[0] = Some(0.0);
-        hub.hold_tail[0] = Some(500.0);
-        for t in [0.0, 25.0] {
-            hub.score_marks.push(t, 100.0);
-            hub.acc_marks.push(t, 0.8);
+        let judge = ManiaJudge::create(8.0, crate::judge::WindowMode::NoMod).unwrap();
+        for time in [100.0, 200.0, 300.0] {
+            hub.apply(&judge, &GameplayEvent { time, column: 0, inner: EventInner::HoldTick });
         }
-        assert_eq!(hub.sample_combo(299.0), 3);
         assert_eq!(hub.snapshot().max_combo, 3);
-        assert_eq!(hub.max_combo_time, 299.0);
-        assert_eq!(hub.score_marks.marks.len(), 2);
-        assert_eq!(hub.acc_marks.marks.len(), 2);
-        assert_eq!(hub.display(300.0).combo, 4);
-        assert_eq!(hub.snapshot().max_combo, 4);
         assert_eq!(hub.max_combo_time, 300.0);
+        assert!(hub.score_marks.marks.is_empty());
+        assert!(hub.acc_marks.marks.is_empty());
+        assert_eq!(hub.display(800.0).combo, 3);
+    }
+
+    #[test]
+    fn v1_hp_recovers_on_ticks_and_applies_only_the_merged_grade() {
+        let judge = ManiaJudge::create(8.0, crate::judge::WindowMode::NoMod).unwrap();
+        let mut hub = HubCalculator::new(3, 1.0, 8.0, 4.0, 4);
+        let mut check = |time, inner, hp: f64| {
+            hub.apply(&judge, &GameplayEvent { time, column: 0, inner });
+            assert!((hub.snapshot().hp - hp).abs() < 1e-10, "HP at {time} ms");
+        };
+        check(0.0, EventInner::Hit { delta: 400.0, missed: true, note_time: 0.0 }, 0.9325);
+        check(200.0, EventInner::Hold {
+            delta: 0.0, missed: false, head_time: 200.0, tail_time: 900.0, dropped_before: false,
+        }, 0.9325);
+        check(300.0, EventInner::HoldTick, 0.933);
+        check(400.0, EventInner::DropHold, 0.933);
+        check(500.0, EventInner::RegrabHold, 0.933);
+        check(600.0, EventInner::RepeatDropHold, 0.933);
+        check(700.0, EventInner::ComboBreak, 0.933);
+        check(900.0, EventInner::Release {
+            head_ref_delta: 0.0, release_delta: 0.0, ln_len_minus_1: 699.0,
+            held: false, dropped: true, missed: false, missed_head: false, tail_time: 900.0,
+        }, 0.9362);
+        check(1200.0, EventInner::Hold {
+            delta: 200.0, missed: true, head_time: 1000.0, tail_time: 1400.0, dropped_before: false,
+        }, 0.9362);
+        check(1600.0, EventInner::Release {
+            head_ref_delta: 200.0, release_delta: 200.0, ln_len_minus_1: 399.0,
+            held: false, dropped: true, missed: true, missed_head: true, tail_time: 1400.0,
+        }, 0.8687);
+    }
+
+    #[test]
+    fn split_modes_keep_their_head_penalty_and_ignore_v1_ticks() {
+        for (mode, set) in [(ScoreMode::V2, WindowSet::ScoreV2), (ScoreMode::Lazer, WindowSet::Lazer)] {
+            let judge = ManiaJudge::create_with(8.0, crate::judge::WindowMode::NoMod, set).unwrap();
+            let mut hub = HubCalculator::new(2, 1.0, 8.0, 4.0, 4);
+            hub.set_mode(mode);
+            hub.apply(&judge, &GameplayEvent {
+                time: 200.0, column: 0,
+                inner: EventInner::Hold {
+                    delta: 200.0, missed: true, head_time: 0.0, tail_time: 900.0, dropped_before: false,
+                },
+            });
+            assert!((hub.snapshot().hp - 0.96625).abs() < 1e-10);
+            hub.apply(&judge, &GameplayEvent { time: 300.0, column: 0, inner: EventInner::HoldTick });
+            assert!((hub.snapshot().hp - 0.96625).abs() < 1e-10);
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@ import { initLibrary } from './library.js';
 import { el, $ } from '../../core/dom.js';
 import { pickDirectory, pickFile, pickFiles, errorMessage, saveConfig, invoke, unwrap } from '../../core/ipc.js';
 import { applyOffsets, applyRenderMode } from '../../core/loop.js';
+import { sessionRebuildActive } from '../../core/session-gate.js';
 import { playbackOffsets, RENDER_MODES } from '../../core/store.js';
 import { resourceLines } from '../../core/preview-perf.js';
 
@@ -17,7 +18,12 @@ let fontSelect = null;
 let fontHint = null;
 let fontFamilies = [];
 let fontDefault = 'Segoe UI';
-let fontChosen = null; // config.json scene_font; null = the default
+let fontFromStable = false;
+let fontReadId = 0;
+let fontChosen = null;
+let savedFont = null; // Last successful scene_font write, null = automatic.
+let fontWrite = Promise.resolve();
+let fontImportId = 0;
 let importBtn = null;
 let lastLocale = null;
 let lastLazerInstalled = null;
@@ -31,6 +37,22 @@ let offsetReadId = 0;
 let globalOffsetControl;
 let localOffsetControl;
 let offsetSave = Promise.resolve();
+
+// Export must wait from the first config write through the resulting rebuild.
+// Native pickers aren't changes until the user confirms a selection.
+const pendingChanges = new Set();
+async function trackChange(task) {
+  pendingChanges.add(task);
+  try {
+    return await task;
+  } finally {
+    pendingChanges.delete(task);
+  }
+}
+
+async function settled() {
+  while (pendingChanges.size) await Promise.allSettled(pendingChanges);
+}
 
 function offsetControl(ids, commit) {
   const controls = ids.map(id => ({
@@ -150,77 +172,106 @@ async function initProfile() {
   });
 }
 
-// 场景字体：本机字体 + 导入的字体（应用数据目录 fonts/）。换字体后重建会话。
+// Automatic selection is distinct from pinning the same family manually.
 const isAller = (name) => name.toLowerCase().startsWith('aller');
+const selectedFont = () => fontFamilies.find(f => f.name.toLowerCase() === fontChosen?.toLowerCase());
 
 function fillFontSelect() {
   const t = window.I18N.t;
-  const options = [el('option', { value: '', text: t('sceneFont.default', { name: fontDefault }) })];
+  const name = fontFromStable ? t('sceneFont.fromStable', { name: fontDefault }) : fontDefault;
+  const options = [el('option', { value: '', text: t('sceneFont.default', { name }) })];
   for (const family of fontFamilies) {
-    if (family.name.toLowerCase() === fontDefault.toLowerCase()) continue;
     const text = family.imported ? t('sceneFont.imported', { name: family.name }) : family.name;
     options.push(el('option', { value: family.name, text }));
   }
+  const chosen = selectedFont();
+  if (fontChosen && !chosen) {
+    options.push(el('option', { value: fontChosen, text: t('sceneFont.missing', { name: fontChosen }), disabled: true }));
+  }
   fontSelect.replaceChildren(...options);
-  const chosen = fontFamilies.some((f) => f.name === fontChosen) ? fontChosen : '';
-  fontSelect.value = chosen;
-  // stable draws its scene text in Aller: when the scene uses another font
-  // (the chosen one if present, else the default — fonts.rs scene_fonts),
-  // say which, and whether Aller is here to pick or still to import.
-  const inUse = chosen || fontDefault;
-  const allerHere = fontFamilies.some((f) => isAller(f.name));
-  fontHint.hidden = isAller(inUse);
-  fontHint.textContent = t(allerHere ? 'sceneFont.allerAvailable' : 'sceneFont.allerHint', { name: inUse });
+  fontSelect.value = chosen?.name ?? fontChosen ?? '';
+  fontHint.hidden = !!chosen;
+  const hint = fontChosen ? 'sceneFont.fallback' : fontFromStable ? 'sceneFont.stableHint'
+    : isAller(fontDefault) ? 'sceneFont.localHint' : 'sceneFont.allerHint';
+  fontHint.textContent = chosen ? '' : t(hint, { name });
 }
 
 async function refreshFonts() {
+  const id = ++fontReadId;
   try {
     const data = unwrap(await invoke('fonts_list'));
+    if (id !== fontReadId) return;
     fontFamilies = data.families || [];
-    fontDefault = data.default || fontDefault;
+    fontDefault = data.default || 'Segoe UI';
+    fontFromStable = !!data.stable;
     fillFontSelect();
+    return true;
   } catch (e) {
-    ctx.store.setStatus(errorMessage(e));
+    if (id === fontReadId) ctx.store.setStatus(errorMessage(e));
   }
 }
 
-async function chooseFont(value) {
-  fontChosen = value || null;
-  fontSelect.value = fontChosen ?? '';
-  try {
-    await saveConfig({ scene_font: fontChosen });
-    await ctx.skins.reload();
-  } catch (e) {
-    ctx.store.setStatus(errorMessage(e));
+function chooseFont(value) {
+  const choice = value || null;
+  fontChosen = choice;
+  fillFontSelect();
+  // Serialize writes, leaving the skin queue free to coalesce rebuilds.
+  const write = fontWrite.then(async () => {
+    try {
+      await saveConfig({ scene_font: choice });
+      savedFont = choice;
+      return true;
+    } catch (e) {
+      if (fontWrite === write) {
+        fontChosen = savedFont;
+        fillFontSelect();
+        ctx.store.setStatus(errorMessage(e));
+      }
+      return false;
+    }
+  });
+  fontWrite = write;
+  return trackChange(write.then(saved => saved && ctx.skins.reload('defaults')).catch(e => {
+    if (fontWrite === write) ctx.store.setStatus(errorMessage(e));
+  }));
+}
+
+async function importFonts(paths, id, previousWrite) {
+  const { imported } = unwrap(await invoke('fonts_import', { paths }));
+  const names = [...new Set(imported.flatMap((i) => i.families))].join(', ');
+  const key = imported.some((i) => i.aller_digits_missing) ? 'sceneFont.allerDigits' : 'sceneFont.done';
+  if (id === fontImportId) ctx.store.setStatus(window.I18N.t(key, { names }));
+  if (!(await refreshFonts())) return;
+  // An import may add files even after a newer choice has taken priority.
+  if (id === fontImportId && previousWrite === fontWrite && imported.some(i => i.families.some(isAller))) {
+    const aller = fontFamilies.filter(f => isAller(f.name)).sort((a, b) => a.name.length - b.name.length)[0];
+    if (aller) await chooseFont(aller.name);
+  } else if (imported.some(i => i.families.includes(fontChosen))) {
+    await ctx.skins.reload('defaults');
   }
 }
 
 async function initFonts() {
   try {
-    fontChosen = unwrap(await invoke('config_load')).scene_font ?? null;
+    savedFont = unwrap(await invoke('config_load')).scene_font ?? null;
   } catch (e) {
-    /* config unreadable — default font */
+    savedFont = null;
   }
+  fontChosen = savedFont;
   await refreshFonts();
   fontSelect.addEventListener('change', () => chooseFont(fontSelect.value));
   $('scene-font-import').addEventListener('click', async (event) => {
     event.currentTarget.blur(); // keep Space = play/pause (docs/dev/frontend.md §14)
+    const previousWrite = fontWrite;
+    let id = fontImportId;
     try {
       const picked = await pickFiles([{ name: 'Fonts', extensions: ['ttf', 'otf', 'ttc'] }]);
       if (!picked || picked.length === 0) return;
-      const { imported } = unwrap(await invoke('fonts_import', { paths: picked }));
-      const names = [...new Set(imported.flatMap((i) => i.families))].join(', ');
-      const key = imported.some((i) => i.aller_digits_missing) ? 'sceneFont.allerDigits' : 'sceneFont.done';
-      ctx.store.setStatus(window.I18N.t(key, { names }));
-      await refreshFonts();
-      // Importing Aller selects it (stable's own scene font).
-      if (imported.some((i) => i.families.some(isAller))) {
-        const aller = fontFamilies.filter((f) => isAller(f.name))
-          .sort((a, b) => a.name.length - b.name.length)[0];
-        if (aller && aller.name !== fontChosen) await chooseFont(aller.name);
-      }
+      if (ctx.store.get().exporting) throw new Error(window.I18N.t('settings.exporting'));
+      id = ++fontImportId;
+      await trackChange(importFonts(picked, id, previousWrite));
     } catch (e) {
-      ctx.store.setStatus(errorMessage(e));
+      if (id === fontImportId) ctx.store.setStatus(errorMessage(e));
     }
   });
 }
@@ -297,30 +348,40 @@ function fillLangSelect() {
 // A failed scan or a cancelled picker preserves the current folder.
 async function chooseDirectory(source, automatic = false) {
   if (picking) return false;
-  const lazer = source === 'lazer';
-  const t = window.I18N.t;
   picking = true;
   try {
     const picked = automatic ? null : await pickDirectory();
     if (!automatic && !picked) return false;
-    const cmd = lazer ? 'lazer_resolve_path' : automatic ? 'osu_detect_path' : 'osu_resolve_path';
-    const { path, adjusted } = unwrap(await invoke(cmd, { path: picked }));
-    if (!path) throw new Error(t('recent.notDetected', { source }));
-    const key = lazer ? 'lazerDataPath' : 'osuPath';
-    const value = lazer && automatic ? null : path;
-    const changed = ctx.store.get()[key] !== value;
-    if (changed && lazer && ctx.exporter?.isRunning()) throw new Error(t('lazerDir.exporting'));
-    await saveConfig({ [lazer ? 'lazer_data_path' : 'osu_path']: value });
-    ctx.store.set({ [key]: value });
-    await ctx.skins.refreshSkins();
-    const s = ctx.store.get();
-    if (changed && s.open && (lazer ? s.renderMode === 'lazer' : s.stableSkinSource === 'auto')) {
-      await ctx.skins.reload('defaults');
-    }
-    return t(adjusted ? 'osuDir.adjusted' : 'osuDir.changed', { source, path });
+    return await trackChange(applyDirectory(source, automatic, picked));
   } finally {
     picking = false;
   }
+}
+
+async function applyDirectory(source, automatic, picked) {
+  const lazer = source === 'lazer';
+  const t = window.I18N.t;
+  const cmd = lazer ? 'lazer_resolve_path' : automatic ? 'osu_detect_path' : 'osu_resolve_path';
+  const { path, adjusted } = unwrap(await invoke(cmd, { path: picked }));
+  if (!path) throw new Error(t('recent.notDetected', { source }));
+  const key = lazer ? 'lazerDataPath' : 'osuPath';
+  const value = lazer && automatic ? null : path;
+  const changed = ctx.store.get()[key] !== value;
+  if (ctx.store.get().exporting) throw new Error(t('settings.exporting'));
+  if (changed && lazer && ctx.exporter?.isRunning()) throw new Error(t('lazerDir.exporting'));
+  await saveConfig({ [lazer ? 'lazer_data_path' : 'osu_path']: value });
+  ctx.store.set({ [key]: value });
+  if (!lazer) await refreshFonts();
+  await ctx.skins.refreshSkins();
+  const s = ctx.store.get();
+  // Even with built-in defaults and a pinned font, the stable folder
+  // supplies custom skins, effects and local scores. A first open may
+  // already be reading the previous folder before publishing s.open.
+  const opening = sessionRebuildActive();
+  if (changed && (opening || (s.open && (!lazer || s.renderMode === 'lazer')))) {
+    await ctx.skins.reload('defaults');
+  }
+  return t(adjusted ? 'osuDir.adjusted' : 'osuDir.changed', { source, path });
 }
 
 async function pickFromSettings(button, source, automatic = false) {
@@ -349,7 +410,7 @@ export default {
     dirBtn = $('osu-dir-btn');
     langSelect = $('lang-select');
     importBtn = $('import-btn');
-    ctx.settings = { fillLangSelect, chooseDirectory };
+    ctx.settings = { fillLangSelect, chooseDirectory, settled, isChanging: () => pendingChanges.size > 0 };
     ctx.library = initLibrary(ctx);
 
     globalOffsetControl = offsetControl(['global-offset'], setGlobalOffset);
@@ -474,7 +535,7 @@ export default {
     }
     if (s.osuPath !== lastOsuPath) {
       lastOsuPath = s.osuPath;
-      void refreshOsuOffset(s.osuPath);
+      void trackChange(refreshOsuOffset(s.osuPath));
     }
     if (s.locale !== lastLocale) {
       lastLocale = s.locale;

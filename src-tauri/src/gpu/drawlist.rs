@@ -495,6 +495,13 @@ pub fn build_frame_draw_list(
         push_receptors(out, skin, layout, &col_x_px, widths, scale, p);
     }
 
+    if tier == GPU_TIER_FULL {
+        if let Some(m) = skin.meta_anim(&ElementKind::StageBottom, p.now_ms).filter(|m| m.decoded && m.paints_any) {
+            let [x, y, w, h] = geometry.stage_bottom(m.w, m.h, m.is2x, layout.upside_down);
+            out.push(textured(m.slot, x, y, w, h, UV_FULL));
+        }
+    }
+
     // --- hit/hold lighting (lightingN / lightingL) ------------------------
     // Additive glows centred on the column × judgement-line point (draw()
     // mirror — see render/mod.rs for the full story): size = texture 1x

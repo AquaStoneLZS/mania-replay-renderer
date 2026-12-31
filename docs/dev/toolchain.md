@@ -12,7 +12,7 @@
 | WebView2 运行时 | 前端内核 |
 | UPX、随包的 FFmpeg | 只在打包发布包时需要，见 §4、§5 |
 
-不需要 Node.js（仓库没有 `package.json`），也不需要 tauri-cli。
+构建不依赖 Node.js 或 tauri-cli。运行前端测试需安装支持 `node --test` 的 Node.js。
 
 ## 2. 安装 Rust
 
@@ -41,6 +41,28 @@
 - **`THIRD_PARTY_LICENSES.txt`** 列出编进程序（含 WASM 预览）的 Rust crate 及其许可原文。crate 的包里没有许可文件的，原文取自 `tools/licenses/`；遇到新的这种 crate，脚本报错。
 - 同一工作区不要同时跑两个 `build-all.cmd`：两边都写 `src/wasm/`，发版 exe 可能嵌进 `fast` 档的预览。
 
+### 发版前验收
+
+以下命令从仓库根目录运行。先确认 `Cargo.toml`、`Cargo.lock`、`tauri.conf.json` 和打包脚本的版本一致。正式版清单在发布后单独更新。
+
+```powershell
+.\build-all.cmd -Dist -Tools
+$env:CARGO_TARGET_DIR = (Resolve-Path temp/build-cache).Path
+cargo test --manifest-path src-tauri/Cargo.toml --profile fast -j 2 -- --test-threads=1
+node --test tools/tests/*.test.mjs
+.\package-release.cmd
+```
+
+- Rust 测试使用 `fast` 档，打包使用 `-Dist` 产物。最近回放的扫描测试需要至少三份真实 mania 回放，会读取 `src-tauri/tests/fixtures/` 和 `testdata/` 顶层的 `.osr`。额外素材只放在忽略的 `testdata/`。
+- 单独运行无客户端测试前，将环境变量 `MRR_TEST_OSR` 和 `MRR_TEST_OSZ` 指向匹配的真实回放和曲包的绝对路径。可用 `MRR_TEST_OSK` 加测传统皮肤。该测试检查导入、重复保存、导出队列持有的临时资源及清理，实际视频还需另行导出。
+
+```powershell
+cargo test --manifest-path src-tauri/Cargo.toml --profile fast --lib local_replay_without_clients -- --ignored
+```
+
+- 用 [replay-check](cli.md#replay-check对账) 核对真实 SS 成绩。完整解压 `temp/release/` 下的 ZIP，检查主程序版本、使用说明、许可和随包 FFmpeg。用真实回放分别核对 stable 与 lazer 画面、预览与导出同帧、成片音画同步。
+- 发布标签指向通过验收的提交。上传 ZIP 后，核对下载文件和本地产物的 SHA-256。
+
 ### 发布后核对更新提醒
 
 正式版成为 GitHub [最新 Release](https://github.com/AquaStoneLZS/mania-replay-renderer/releases/latest) 后，在发布检查中同步 `main` 根目录的 [version.json](../../version.json)。将标签 `vX.Y.Z` 去掉开头的 `v`，写成 `{"version":"X.Y.Z"}`，再核对[线上正式版清单](https://raw.githubusercontent.com/AquaStoneLZS/mania-replay-renderer/main/version.json)与最新正式版一致。开发版改号、草稿和预发布版沿用当前正式版号。构建与打包脚本生成本地产物，清单按发布流程单独更新。
@@ -51,7 +73,7 @@
 2. 核对 SHA256：`9ff51d1646153b33e8c595b02a4f042fe76be6e7f0abcb752918373ac1f9af04`（与 [GitHub Release API 的资产摘要](https://api.github.com/repos/upx/upx/releases/tags/v5.3.1)一致）。
 3. 把原版 `upx.exe` 解压到 `tools/upx/upx.exe`。
 
-压缩并校验的是暂存副本，原始构建产物不动。缺少 UPX、压缩失败、自检失败或压缩后超过 10 MiB，打包都会报错，不会产出未压缩的包。
+打包只压缩暂存副本，保留原始构建产物。脚本报告压缩前后的主程序大小和 ZIP 大小，体积仅供比较。缺少 UPX、压缩失败或完整性自检失败时停止打包。
 
 ## 5. 随包的 FFmpeg
 

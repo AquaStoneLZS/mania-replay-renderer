@@ -12,6 +12,12 @@
 
 [StageGeometry](../../src-tauri/src/render/geometry.rs) 统一计算 stable 的列宽、列间距与屏幕边界。静态层按目标纹理尺寸计算，CPU 与 GPU 的动态内容按当前帧尺寸计算。各列的位置先在皮肤坐标中累加，再分别投影到像素坐标，避免逐列取整造成错位。
 
+### stable 场景字体
+
+[场景字体](../../src-tauri/src/fonts.rs)用于选曲、排行榜和结算文字。手动指定的本机或导入字体优先。选择「自动」或指定字体不可用时，先从本机 stable 的 `osu!ui.dll` 读取 `Aller`、`Aller_Lt`、`Aller_Bd` 三份字体。三份中有缺失或无法解析的文件时，整组回退到已导入或系统安装的 Aller，最后使用 Segoe UI。切换游戏目录不改写手动选择。
+
+设置页、预览预热、回放、Auto 和导出共用同一套选择规则。预览和导出传递实际字体家族名，让 [SceneFont](../../src-tauri/src/text.rs) 在 Aller 下使用比例数字。包含汉字的场景文字仍优先整行使用微软雅黑。皮肤分数、连击贴图和 lazer 的字体来源保持独立。
+
 ### 轨道颜色与透明度
 
 [静态底图](../../src-tauri/src/render/mod.rs)先画经过暗化的谱面背景，再按列叠加底色。全透明的列直接保留背景。相邻列的边界按屏幕坐标取整，避免半像素交界处两次抗锯齿留下亮线。分隔线、舞台和长条贴图各自绘制，贴图自带的不透明黑色像素保持原样。
@@ -19,6 +25,12 @@
 - 按 osu 官方 wiki，`[Mania]` 的 `Colour1` 至 `ColourN` 从 1 开始编号，缺省为 `0,0,0,255`，三通道写法补 A = 255。
 - 跟随皮肤时，按 lazer 源码 `osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyStageBackground.cs` 和 `osu.Game/Skinning/LegacyColourCompatibility.cs` 的 `ApplyWithDoubledAlpha` 处理。颜色和绘制对象各应用一次 Alpha，转成 8 位有效不透明度时取 `round(A² / 255)`。
 - 手动输入的 A 直接表示不透明度，128 约为 50%。[设置面板](frontend.md#7-设置面板左侧滑出)与导出共用同一份覆盖值。静态层缓存键只加入当前键数对应的覆盖，切换回跟随皮肤会清除当前覆盖。
+
+### 舞台前景与皮肤上隐
+
+按 osu 官方 wiki [mania-stage-bottom](https://osu.ppy.sh/wiki/en/Skinning/osu%21mania) 和 lazer 源码 `osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyStageForeground.cs`、`osu.Game.Rulesets.Mania/UI/Stage.cs`，`[Mania]` 的 `StageBottom`（默认 `mania-stage-bottom`）覆盖音符和键位，击打光效和 HUD 叠在前景之上。它随轨道水平居中，默认贴底，`UpsideDown: 1` 时贴顶。按 480 高的坐标系保留原图宽高，`@2x` 尺寸减半，不拉伸到轨道宽度。
+
+CPU 和 GPU 在绘制当前帧时按谱面时间选取动画帧，使用同一个 `StageGeometry::stage_bottom` 计算位置。黑色不透明区域可以遮住音符，透明区域保留下面的画面。例如四列各宽 52、列间距为零时，使用 208 × 480 的普通图，上半部填黑、下半部透明，即可做出固定的上隐。
 
 ### CPU 预览如何读帧
 

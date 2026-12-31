@@ -129,7 +129,7 @@ impl Processor {
     fn lazer_miss_tail(&mut self, row: usize, k: usize, time: f32) {
         if self.rows[row].status[k] == HitFlag::ReleaseRequired {
             if let Some(head) = self.head_of(k, row) {
-                self.settle_tail_expired(time, k, head, row, Some(time));
+                self.settle_tail_expired(time, k, head, row);
             }
         }
     }

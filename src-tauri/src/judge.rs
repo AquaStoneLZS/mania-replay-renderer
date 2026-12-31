@@ -8,22 +8,62 @@
 //! - `Gameplay/Scoring/OsuHolds.fs` — LN release judgement
 //! - `Gameplay/Replays/KeyPressReader.fs` — replay frame → key events
 //!
-//! Every odd corner is copied verbatim — the 1ms-shorter late windows, the
-//! +0.5ms clipping, the LN head/tail combining — because those ARE stable's
-//! observable behaviour. Parity against real replays is proven in
-//! `tests/judge.rs` (fixture replays judged to the exact counts stored in
-//! their `.osr` headers).
-//!
-//! Time model (matches prelude): windows are chart-time milliseconds
-//! (f32); the processor scales windows and replay event times by `rate`,
-//! so a DT replay (rate 1.5) is judged on the chart timeline. Deltas kept
-//! on events are chart-time ms (unscaled).
+//! Native stable replays drive the V1 and V2 engines in file order.
+//! Timestamps and windows use chart milliseconds. Event deltas use real
+//! milliseconds, divided by playback rate. See tests/judge.rs for parity.
 
 use crate::osr;
 use crate::osu::Beatmap;
 
 mod lazer;
+mod v1;
 mod v2;
+
+/// A dropped LN can stop polling before the early tail window, even if
+/// neither recorded frame shows that state. Estimate only that transition,
+/// never key edges. The local cadence and gap limits are empirical.
+fn dropped_hold_dimmed<M>(
+    frames: &[(i64, M)],
+    pos: usize,
+    head_limit: i64,
+    tail_limit: i64,
+) -> bool {
+    if pos < 2 || pos > frames.len() || tail_limit - head_limit < 2 {
+        return false;
+    }
+    let prev = frames[pos - 2].0;
+    let dt = frames[pos - 1].0 - prev;
+    if prev > head_limit || !(2..=33).contains(&dt) {
+        return false;
+    }
+
+    // Use the fifth percentile of nearby positive intervals, excluding
+    // this gap. Keep the recording itself in file order.
+    const SIDE: usize = 200;
+    let before = &frames[pos.saturating_sub(SIDE + 2)..pos - 1];
+    let after = &frames[pos - 1..frames.len().min(pos + SIDE)];
+    let mut samples = [0; 2 * SIDE];
+    let mut len = 0;
+    for pair in before.windows(2).chain(after.windows(2)) {
+        let delta = pair[1].0 - pair[0].0;
+        if delta > 0 {
+            samples[len] = delta;
+            len += 1;
+        }
+    }
+    if len < 20 {
+        return false;
+    }
+    let step = *samples[..len].select_nth_unstable(len / 20).1;
+    let count = (dt as f64 / step as f64).round_ties_even() as i64;
+    // One estimated interior poll suffices only if the recording already
+    // reached the head boundary. Otherwise require two to bridge it.
+    let minimum = if prev == head_limit { 2 } else { 3 };
+    count >= minimum && (1..count).any(|i| {
+        let t = prev + ((i * dt) as f64 / count as f64).round_ties_even() as i64;
+        head_limit < t && t < tail_limit
+    })
+}
 
 // ---------------------------------------------------------------------------
 // Windows (osu!mania.fs)
@@ -107,8 +147,7 @@ impl ManiaJudge {
         mode: WindowMode,
         set: WindowSet,
     ) -> Result<ManiaJudge, String> {
-        let od = (od * 10.0).round() / 10.0;
-        if !(0.0..=10.0).contains(&od) {
+        if !(0.0..=10.0).contains(&((od * 10.0).round() / 10.0)) {
             return Err(format!("overall difficulty must be 0..10, was {od}"));
         }
         let mut judge = ManiaJudge {
@@ -120,7 +159,8 @@ impl ManiaJudge {
             note_late: 0.0,
             release_early: 0.0,
             release_late: 0.0,
-            od,
+            // Preserve V1 precision across score mode changes.
+            od: od.clamp(0.0, 10.0),
             mode,
             set,
         };
@@ -162,7 +202,7 @@ impl ManiaJudge {
                 (w, w[5])
             }
             WindowSet::ScoreV2 | WindowSet::Lazer => {
-                let od = f64::from(self.od);
+                let od = f64::from((self.od * 10.0).round() / 10.0);
                 let at = |a: f64, b: f64, c: f64| -> f64 {
                     if od > 5.0 {
                         b + (c - b) * (od - 5.0) / 5.0
@@ -205,9 +245,8 @@ impl ManiaJudge {
         self.note_late = wok - 1.0;
         match self.set {
             WindowSet::V1 => {
-                // LN 释放的搜索/接受界（谱面轴整数域）：从 head 起搜索
-                // 尾行的下界（`now − miss 窗`）；更早的松键按掉落处理。
-                self.release_early = -wmiss;
+                // Earlier releases drop the hold and allow another press.
+                self.release_early = -wmeh;
                 self.release_late = wok - 1.0;
             }
             WindowSet::ScoreV2 | WindowSet::Lazer => {
@@ -309,15 +348,12 @@ impl ManiaJudge {
     /// 镜像两次在 |·| 下不改变 head_off/tail_off（只影响 miss 闸的符号），实现上
     /// 已折叠：miss 闸 ⇔ 非 held 且 |rd| > w50。到期按住（held）时
     /// rel_ref = now（判定帧）——档梯照常走（头准 → 200/100，头偏 → 50）；
-    /// 深早按的头不打回 miss，只钉 head_off = LN 长 − 1 → 50 封顶。
+    /// A deep early press uses |tail - 1 - head| as the head offset.
     ///
-    /// 参数：`head_ref_delta` = 最终 pressTime − head（regrab 覆盖后；
-    /// 未按过时 pressTime = 0）、`release_delta` = rel_ref − tail 的原始值
-    /// （held 到期 = 计划到期偏移）、`ln_len_minus_1` = tail − head − 1
-    /// （谱面轴）、`held` = 判定瞬间仍按住、`dropped` = 曾掉落（含头未判
-    /// 后重抓的 MissedHead* 态——赎回线对"头滑过再救回"的 LN 同样生效）。
-    /// `head_ref_delta`/`release_delta` 为 real 轴（事件存储轴），
-    /// `ln_len_minus_1` 为谱面轴；内部一律还原谱面轴整数域比较。
+    /// Both offsets use real milliseconds. The head uses the last press
+    /// (including regrabs), and the tail uses the release or actual held
+    /// poll. Convert both back to chart time before comparing windows.
+    /// The length clamp is already in chart milliseconds.
     pub fn ln_tail_grade(
         &self,
         head_ref_delta: f32,
@@ -330,16 +366,12 @@ impl ManiaJudge {
         let hr = head_ref_delta * self.rate;
         let rd = release_delta * self.rate;
 
-        // 前置 miss 闸：rel_ref < tail − w50。非 held 时镜像折叠为
-        // |rd| > w50（晚松超 50 窗 / 掉落后到期）。本实现中 held 只出现在
-        // 到期路径（判定帧 now ≥ tail + 100 窗 > tail + w50），恒不触发。
+        // A held poll can overshoot the 50 window without a miss.
         if !held && rd.abs() > w50 {
             return DEFAULT_JUDGEMENT;
         }
-        // 深早按（超 50 窗）：头参照钉到 tail−1——head_off = LN 长 − 1（谱面轴；
-        // 零长 LN 会给出 -1，但该形态在 note_data 已塌缩为单行，不可达）。
         let head_off = if hr < -w50 {
-            ln_len_minus_1
+            ln_len_minus_1.abs()
         } else {
             hr.abs()
         };
@@ -416,8 +448,10 @@ impl ManiaJudge {
                 Some(judgement)
             }
             EventInner::DropHold
+            | EventInner::RepeatDropHold
             | EventInner::RegrabHold
             | EventInner::GhostTap
+            | EventInner::HoldTick
             | EventInner::ComboBreak => None,
         }
     }
@@ -450,8 +484,10 @@ impl ManiaJudge {
                 Some(if *dropped && tier < 4 { 4 } else { tier })
             }
             EventInner::DropHold
+            | EventInner::RepeatDropHold
             | EventInner::RegrabHold
             | EventInner::GhostTap
+            | EventInner::HoldTick
             | EventInner::ComboBreak => None,
         }
     }
@@ -474,6 +510,8 @@ pub struct NoteRow {
     /// Absolute chart time, ms (i32-exact in f32).
     pub time: f32,
     pub cells: Vec<NoteCell>,
+    /// Object order in the chart, preserved across column remapping.
+    pub object_order: [u8; MAX_KEYS],
 }
 
 #[derive(Debug, Clone)]
@@ -912,8 +950,10 @@ impl NoteData {
     pub fn reorder_columns(&mut self, order: &[usize]) {
         for row in &mut self.rows {
             let cells = row.cells.clone();
-            for (cell, &column) in cells.into_iter().zip(order) {
+            let ranks = row.object_order;
+            for (source, (cell, &column)) in cells.into_iter().zip(order).enumerate() {
                 row.cells[column] = cell;
+                row.object_order[column] = ranks[source];
             }
         }
         for row in &mut self.tail_row {
@@ -927,9 +967,8 @@ impl NoteData {
 
 /// Build note rows from a mania beatmap: taps become NORMAL cells, holds
 /// become a HOLDHEAD row at the head time and a HOLDTAIL row at the end
-/// time (prelude `NoteData` semantics). Degenerate zero-length holds
-/// produce two rows at the same timestamp, head first — prelude's single
-/// cell-per-row model cannot represent that case at all.
+/// time (prelude `NoteData` semantics). Same-column collisions produce
+/// additional rows at the same timestamp, preserving chart order.
 pub fn note_data(map: &Beatmap) -> Result<NoteData, String> {
     if map.mode != 3 {
         return Err(format!("not a mania chart (mode {})", map.mode));
@@ -940,81 +979,61 @@ pub fn note_data(map: &Beatmap) -> Result<NoteData, String> {
     }
     check_keys(keys)?;
 
-    // (time, insertion order, column, cell)
-    let mut cells: Vec<(i32, u32, usize, NoteCell)> = Vec::with_capacity(map.hit_objects.len() * 2);
-    let mut seq = 0u32;
-    for obj in &map.hit_objects {
+    // Keep the chart index on both ends. A stable sort keeps the head
+    // before its own tail even when the hold lasts zero milliseconds.
+    let mut cells = Vec::with_capacity(map.hit_objects.len() * 2);
+    for (id, obj) in map.hit_objects.iter().enumerate() {
         let col = map.column_of(obj) as usize;
         match &obj.kind {
             crate::osu::ObjectKind::Circle { .. } => {
-                cells.push((obj.time_ms, seq, col, NoteCell::Normal));
-                seq += 1;
+                cells.push((obj.time_ms, id, col, NoteCell::Normal));
             }
             crate::osu::ObjectKind::Hold { end_ms, .. } => {
-                cells.push((obj.time_ms, seq, col, NoteCell::HoldHead));
-                seq += 1;
-                cells.push((*end_ms, seq, col, NoteCell::HoldTail));
-                seq += 1;
+                cells.push((obj.time_ms, id, col, NoteCell::HoldHead));
+                cells.push((*end_ms, id, col, NoteCell::HoldTail));
             }
             // Sliders/spinners are not valid mania objects; ignore rather
             // than fail (some sloppily converted maps contain them).
             _ => {}
         }
     }
-    cells.sort_by_key(|(t, s, _, _)| (*t, *s));
+    cells.sort_by_key(|&(time, id, _, _)| (time, id));
 
     let mut rows: Vec<NoteRow> = Vec::new();
-    for &(t, _, col, cell) in &cells {
-        // Precedence for a genuinely degenerate same-(row,key) collision:
-        // HoldHead > Normal > HoldTail.
-        match rows.last_mut() {
-            Some(row) if row.time == t as f32 => {
-                let existing = &mut row.cells[col];
-                *existing = match (*existing, cell) {
-                    (NoteCell::Nothing, _) => cell,
-                    (NoteCell::HoldTail, NoteCell::Normal) => NoteCell::Normal,
-                    (NoteCell::HoldTail, NoteCell::HoldHead) => NoteCell::HoldHead,
-                    (current, _) => current,
-                };
+    let mut tail_row = Vec::new();
+    let mut head_rows = vec![None; map.hit_objects.len()];
+    let mut max_hold_ms = 0.0f32;
+    let mut rank = 0;
+    for (time, id, col, cell) in cells {
+        // Never backfill an earlier row: row order breaks ties between
+        // objects when a column occurs twice at the same timestamp.
+        if rows.last().is_none_or(|r| r.time != time as f32 || r.cells[col] != NoteCell::Nothing) {
+            rows.push(NoteRow {
+                time: time as f32,
+                cells: vec![NoteCell::Nothing; keys],
+                object_order: [0; MAX_KEYS],
+            });
+            tail_row.push(vec![-1; keys]);
+            rank = 0;
+        }
+        let ri = rows.len() - 1;
+        rows[ri].cells[col] = cell;
+        rows[ri].object_order[col] = rank;
+        rank += 1;
+        match cell {
+            NoteCell::HoldHead => head_rows[id] = Some(ri),
+            NoteCell::HoldTail => {
+                // A malformed tail before its head stays unpaired.
+                if let Some(head) = head_rows[id] {
+                    tail_row[head][col] = ri as i32;
+                    max_hold_ms = max_hold_ms.max(rows[ri].time - rows[head].time);
+                }
             }
-            _ => {
-                let mut row_cells = vec![NoteCell::Nothing; keys];
-                row_cells[col] = cell;
-                rows.push(NoteRow {
-                    time: t as f32,
-                    cells: row_cells,
-                });
-            }
+            _ => {}
         }
     }
     if rows.is_empty() {
         return Err("chart has no notes".to_string());
-    }
-
-    // Pair each HoldHead with its tail row: walk rows forward, per key the
-    // nearest unmatched head; a tail assigns it. Same-(row,key) collisions
-    // were already resolved above (a head overwrites a tail).
-    let mut tail_row = vec![vec![-1i32; keys]; rows.len()];
-    let mut open_head: Vec<Option<usize>> = vec![None; keys];
-    let mut max_hold_ms = 0.0f32;
-    for (ri, row) in rows.iter().enumerate() {
-        for (k, cell) in row.cells.iter().enumerate() {
-            match cell {
-                NoteCell::HoldHead => open_head[k] = Some(ri),
-                NoteCell::HoldTail => {
-                    if let Some(head_ri) = open_head[k] {
-                        tail_row[head_ri][k] = ri as i32;
-                        max_hold_ms = max_hold_ms.max(row.time - rows[head_ri].time);
-                        open_head[k] = None;
-                    }
-                }
-                NoteCell::Normal => {
-                    // A tap under an open head consumed the column lane;
-                    // prelude keeps the head pending — mirror that (no-op).
-                }
-                NoteCell::Nothing => {}
-            }
-        }
     }
 
     let first_hit = rows.first().map_or(0.0, |r| r.time);
@@ -1047,27 +1066,34 @@ pub(crate) fn check_keys(keys: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// Convert raw `.osr` frames into deduplicated key events: (absolute ms,
-/// pressed mask). Port of prelude `OsuReplay.decode` quirks: the -12345
-/// marker frame is skipped, the key mask is read from the **x** field
-/// (docs/dev/pitfalls §1), and consecutive equal masks collapse (initial
-/// "last state" is 256, mirroring prelude).
+/// Port of prelude `OsuReplay.decode`: skip the seed marker and read the
+/// pressed mask from the **x** field (docs/dev/pitfalls §1).
+fn osr_frames(replay: &osr::Replay) -> impl Iterator<Item = (i64, u16)> + '_ {
+    let mut time = 0i64;
+    replay.frames.iter().filter(|f| f.delta_ms != -12345).map(move |f| {
+        time += i64::from(f.delta_ms);
+        (time, f.x as u16)
+    })
+}
+
+/// Deduplicate consecutive masks in recording order, starting at 256 as
+/// in prelude `OsuReplay.decode`. Times are absolute chart milliseconds.
 pub fn decode_osr_key_events(replay: &osr::Replay) -> Vec<(i64, u16)> {
-    let mut out = Vec::new();
-    let mut t: i64 = 0;
-    let mut last: u16 = 256;
-    for f in &replay.frames {
-        if f.delta_ms == -12345 {
-            continue;
-        }
-        t += f.delta_ms as i64;
-        let mask = f.x as u16;
-        if mask != last {
-            out.push((t, mask));
-            last = mask;
-        }
+    let mut last = 256;
+    osr_frames(replay).filter(|&(_, mask)| {
+        let changed = mask != last;
+        last = mask;
+        changed
+    }).collect()
+}
+
+/// Both stable modes need the complete sequence, including unchanged masks.
+/// Leading 256 markers position the clock and are not gameplay frames.
+pub fn decode_stable_frames(replay: &osr::Replay) -> Vec<(i64, u16)> {
+    match replay.native_score_mode() {
+        "v1" | "v2" => osr_frames(replay).skip_while(|&(_, mask)| mask == 256).collect(),
+        _ => Vec::new(),
     }
-    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1182,8 +1208,7 @@ pub enum EventInner {
         missed: bool,
         /// Scheduled LN head on the chart-relative axis, including for misses.
         head_time: f32,
-        /// 该 LN 尾行的 chart 轴时刻（tick 的 `now ≤ tail` 门；missed
-        /// 头到期口填 0.0）。
+        /// Scheduled tail on the chart-relative axis.
         tail_time: f32,
         /// 按下时刻该 LN 已有掉落史（或已过 head+w50 的未按过头——stable
         /// 的时间驱动掉落等价）——V2 头判的零贡献门；V1 不消费。
@@ -1206,15 +1231,18 @@ pub enum EventInner {
         /// 判定 = miss（发射点按同一和制公式算好，供 HP 曲线用）。
         missed: bool,
         missed_head: bool,
-        /// 尾行的 chart 轴时刻（hub hold tick 网格的尾门 `now ≤ tail`）。
+        /// Scheduled tail on the chart-relative axis.
         tail_time: f32,
     },
     DropHold,
+    /// Lazer regrab ends visually after the body has already broken combo.
+    RepeatDropHold,
     RegrabHold,
     GhostTap,
-    /// 只断连、不计判定、不动血（stable 实机行为：V2 中每次掉落判定
-    /// 返回都断连——松键帧之外的重复掉落由 V2 引擎发本事件）。
+    /// A repeated stable drop breaks combo without another grade or HP change.
     ComboBreak,
+    /// V1 only. A recorded held poll awards one combo unit, without a grade.
+    HoldTick,
 }
 
 #[derive(Debug, Clone)]
@@ -1279,15 +1307,6 @@ struct RowState {
     status: Vec<HitFlag>,
 }
 
-/// `Processor::find_hit` 的候选（stable 的**对象级**候选语义）：
-/// - `New` = 命中一个真正的新对象（tap / 未按过的 LN 头）；
-/// - `Relive` = 按到"活 LN"（头已判、尾未结算的对象仍占该列候选位）
-///   ——按下即 regrab，本帧按键被吞。
-enum PressTarget {
-    New(usize, f32),
-    Relive(usize),
-}
-
 /// 活跃 LN 对象的运行时状态（stable 的 note 字段组合镜像——**对象级**：
 /// 同列多个 LN 可并存，press/release/掉落史/渲染 latch 互不污染。
 /// 列级单 hold 状态机无法归属重叠超短 LN，不可用）。
@@ -1319,11 +1338,7 @@ pub struct Processor {
     // Scaled windows (chart-axis ms).
     early_note_scaled: f32,
     late_note_scaled: f32,
-    /// LN 释放的搜索/接受界（谱面轴整数域）：从 head 起搜索尾行的下界
-    /// （`now − miss 窗`）——更早的松键按掉落处理。
     release_early_scaled: f32,
-    /// LN 到期界（谱面轴）：V1 = 100 窗完整值（= [`ManiaJudge::expiry_100`]）；
-    /// V2 = 尾容差 1.5×w50。
     ln_expiry_scaled: f32,
 
     rows_t: Vec<f32>,
@@ -1333,17 +1348,7 @@ pub struct Processor {
     /// 尾行 → 头行反查（行×列；`note_data.tail_row` 的镜像）。
     tail_head: Vec<Vec<Option<usize>>>,
     expired_index: usize,
-    /// LN 头行指针：`head + w50` 到期（stable 的时间驱动处理——短 LN 直接
-    /// 判尾 miss、长 LN 掉落；未按过的头在此之前可被 regrab）。
-    head_expired_index: usize,
-    /// LN 尾行指针：`tail + ln_expiry` 到期（尾结算）。与头指针分开推进
-    /// （同行可混有头列与尾列）。⚠ V1 下 ln_expiry（100 窗 103）< w50
-    /// （50 窗 127）——短 LN 的尾行先于头行到点，故尾循环带"头未处理则
-    /// break 等下帧"护栏（否则未按过的对象尚不存在、会被头循环二次结算）。
     ln_expired_index: usize,
-    /// 到期闸界（谱面轴，= 100 窗整数界；见 [`ManiaJudge::expiry_100`]）。
-    /// tap 与 LN 共用（LN 尾在到期帧结算）。
-    expiry_100_scaled: f32,
     pressed: Vec<bool>,
     /// Rows+columns that expired unhit (missed) — the renderer keeps these
     /// visible (they fall past the line), unlike hit notes which vanish.
@@ -1368,35 +1373,43 @@ pub struct Processor {
     /// All gameplay events, in the order they were generated.
     pub events: Vec<GameplayEvent>,
 
-    /// stable ScoreV2 的逐帧引擎（`WindowSet::ScoreV2` 时存在；V1/Lazer
-    /// 为 None、走下方事件+时间阈值状态机）。
+    v1: Option<Box<v1::Engine>>,
     v2: Option<Box<v2::Engine>>,
 }
 
 impl Processor {
-    /// `key_events`: key events in CHART-RELATIVE ms (0 = first note),
+    /// `key_events`: key events in absolute chart milliseconds,
     /// UNSCALED — `.osr` frame timestamps live on the audio/chart axis.
     /// `rate` scales the *windows* (acceptance in chart axis) and divides
     /// the stored deltas: stable measures the player's timing error in the
     /// wall-clock axis, so a DT replay's chart-axis delta is judged as
     /// `delta / 1.5` against the OD windows.
-    pub fn new(mut judge: ManiaJudge, notes: NoteData, rate: f32, key_events: &[(i64, u16)]) -> Self {
+    pub fn new(judge: ManiaJudge, notes: NoteData, rate: f32, key_events: &[(i64, u16)]) -> Self {
+        Self::new_with_frames(judge, notes, rate, key_events, &[])
+    }
+
+    /// Supply original stable frames alongside the key edges when available.
+    pub fn new_with_frames(
+        mut judge: ManiaJudge,
+        notes: NoteData,
+        rate: f32,
+        key_events: &[(i64, u16)],
+        frames: &[(i64, u16)],
+    ) -> Self {
         // 会话 rate 注入：窗口整数化（stable `(int)(公式×mode×rate)`）在
         // 此落定——界自 set_rate 起即**谱面轴值**（含 rate），下方字段
         // 不二次乘。
         judge.set_rate(rate);
         let judge_set = judge.set;
-        let expiry_100_scaled = judge.expiry_100();
         let first_note = notes.rows[0].time;
         let first_note_ms = first_note as i64;
         let (note_early, note_late) = judge.note_windows();
         let (release_early, release_late) = judge.release_windows();
-        let ln_expiry_scaled = match judge_set {
-            WindowSet::V1 => judge.ln_int[3],
-            WindowSet::ScoreV2 | WindowSet::Lazer => release_late.max(note_late),
-        };
+        let ln_expiry_scaled = release_late.max(note_late);
+        let v1 = (judge_set == WindowSet::V1)
+            .then(|| Box::new(v1::Engine::new(&judge, &notes, key_events, frames)));
         let v2 = (judge_set == WindowSet::ScoreV2)
-            .then(|| Box::new(v2::Engine::new(&judge, &notes, key_events)));
+            .then(|| Box::new(v2::Engine::new(&judge, &notes, key_events, frames)));
 
         let rows_t: Vec<f32> = notes.rows.iter().map(|r| r.time).collect();
         let rows: Vec<RowState> = notes
@@ -1408,10 +1421,11 @@ impl Processor {
             })
             .collect();
 
-        let key_events = key_events
-            .iter()
-            .map(|&(t, mask)| (t as f32 - first_note_ms as f32, mask))
-            .collect();
+        let key_events = if judge_set == WindowSet::Lazer {
+            key_events.iter().map(|&(t, mask)| (t as f32 - first_note_ms as f32, mask)).collect()
+        } else {
+            Vec::new()
+        };
 
         // 尾行 → 头行反查（由 note_data.tail_row 反推，保证与行配对一致）。
         let mut tail_head: Vec<Vec<Option<usize>>> = vec![vec![None; notes.keys]; rows_t.len()];
@@ -1439,9 +1453,7 @@ impl Processor {
             holds: vec![Vec::new(); keys],
             tail_head,
             expired_index: 0,
-            head_expired_index: 0,
             ln_expired_index: 0,
-            expiry_100_scaled,
             pressed: vec![false; keys],
             missed: std::collections::HashSet::new(),
             key_events,
@@ -1451,6 +1463,7 @@ impl Processor {
             hold_release: vec![None; keys],
             key_release: vec![None; keys],
             events: Vec::new(),
+            v1,
             v2,
         }
     }
@@ -1470,7 +1483,6 @@ impl Processor {
             col.clear();
         }
         self.expired_index = 0;
-        self.head_expired_index = 0;
         self.ln_expired_index = 0;
         self.key_event_pos = 0;
         self.pressed.fill(false);
@@ -1636,188 +1648,41 @@ impl Processor {
 
     /// Process all key events and expirations up to `chart_time` (ms).
     pub fn update(&mut self, chart_time: f32) {
+        if let Some(mut engine) = self.v1.take() {
+            engine.update(self, chart_time);
+            self.v1 = Some(engine);
+            return;
+        }
         if let Some(mut engine) = self.v2.take() {
             engine.update(self, chart_time);
             self.v2 = Some(engine);
             return;
         }
-        self.poll_replay(chart_time);
-        self.miss_expired(chart_time);
-    }
-
-    fn poll_replay(&mut self, chart_time: f32) {
-        while self.key_event_pos < self.key_events.len()
-            && self.key_events[self.key_event_pos].0 <= chart_time
-        {
-            let (t, mask) = self.key_events[self.key_event_pos];
+        while let Some(&(time, mask)) = self.key_events.get(self.key_event_pos) {
+            if time > chart_time {
+                break;
+            }
             self.key_event_pos += 1;
-            // KeyPressReader.HandleReplayFrame: per key, releases before
-            // presses (elif chain).
             for k in 0..self.notes.keys {
-                let was = self.pressed[k];
-                let is = (mask >> k) & 1 == 1;
-                if was && !is {
-                    self.key_up(t, k);
-                } else if !was && is {
-                    self.key_down(t, k);
+                let down = mask & (1 << k) != 0;
+                if self.pressed[k] == down {
+                    continue;
+                }
+                self.lazer_expire(time);
+                if down {
+                    self.lazer_press(time, k);
+                } else {
+                    self.key_up(time, k);
                 }
             }
             for (k, pressed) in self.pressed.iter_mut().enumerate() {
-                *pressed = (mask >> k) & 1 == 1;
+                *pressed = mask & (1 << k) != 0;
             }
         }
-    }
-
-    /// HitMechanics.osu_mania 的**对象级**候选：该列最早未判对象（tap /
-    /// 未按过的 LN 头 / 头已判但**尾未结算**的活 LN——stable 的候选按对象
-    /// 存活，头滑过的 LN 仍占候选位 → 按下 = regrab）。held 中的对象跳过
-    /// （held 的对象跳过，继续找更晚的 note）。V1 保留"已判未来 tap
-    /// 锁列"；V2 不锁列（stable 实机行为）。
-    fn find_hit(&self, k: usize, start: usize, now: f32) -> Result<PressTarget, ()> {
-        let end_of_window = now - self.early_note_scaled;
-        let mut i = start;
-        while i < self.rows_t.len() && self.rows_t[i] <= end_of_window {
-            let delta = now - self.rows_t[i];
-            let status = self.rows[i].status[k];
-            let cell = self.notes.rows[i].cells[k];
-            if status == HitFlag::HitAccepted
-                && delta < 0.0
-                && cell == NoteCell::Normal
-                && self.set == WindowSet::V1
-            {
-                return Err(());
-            }
-            match cell {
-                NoteCell::Normal => {
-                    if status == HitFlag::HitRequired {
-                        return Ok(PressTarget::New(i, delta));
-                    }
-                }
-                NoteCell::HoldHead => {
-                    if status == HitFlag::HitHoldRequired {
-                        return Ok(PressTarget::New(i, delta));
-                    }
-                    if status == HitFlag::HitAccepted {
-                        let Some(t) = self.tail_of(k, i) else {
-                            i += 1;
-                            continue;
-                        };
-                        if self.rows[t].status[k] != HitFlag::ReleaseRequired {
-                            i += 1;
-                            continue;
-                        }
-                        let sticky = self.hold(k, i).is_some_and(|h| {
-                            matches!(
-                                h.state,
-                                HoldStateInternal::Holding
-                                    | HoldStateInternal::Regrabbed
-                                    | HoldStateInternal::MissedHeadRegrabbed
-                            )
-                        });
-                        if !sticky {
-                            return Ok(PressTarget::Relive(i));
-                        }
-                    }
-                }
-                _ => {}
-            }
-            i += 1;
-        }
-        Err(())
-    }
-
-    fn key_down(&mut self, chart_time: f32, k: usize) {
-        self.miss_expired(chart_time);
-        if self.set == WindowSet::Lazer {
-            self.lazer_press(chart_time, k);
-            return;
-        }
-        let now = self.first_note + chart_time;
-
-        // 起扫点：过期指针与"该列最早的活对象头行"取较小者（对象存活与
-        // 行时间无关——头滑过的活 LN 仍占候选位）。
-        let earliest_hold = self.holds[k].first().map(|h| h.head);
-        let mut start = self.ln_expired_index;
-        if let Some(h0) = earliest_hold {
-            start = start.min(h0);
-        }
-        while start < self.rows_t.len() && self.rows_t[start] < now - self.late_note_scaled {
-            if earliest_hold == Some(start) {
-                break;
-            }
-            start += 1;
-        }
-
-        match self.find_hit(k, start, now) {
-            Err(()) => {
-                // 无对象可吃：空按（活 LN 各自挂在对象表上，无列级 regrab）。
-                if chart_time > 0.0 {
-                    self.events.push(GameplayEvent {
-                        time: chart_time,
-                        column: k,
-                        inner: EventInner::GhostTap,
-                    });
-                }
-            }
-            Ok(PressTarget::Relive(index)) => {
-                // 按到活 LN（头已判、尾未结算）：按下即 regrab，按键被吞。
-                let rt = self.open_hold(k, index);
-                rt.state = if rt.state.missed_head() {
-                    HoldStateInternal::MissedHeadRegrabbed
-                } else {
-                    HoldStateInternal::Regrabbed
-                };
-                rt.press = Some(chart_time);
-                self.hold_start[k] = Some(chart_time);
-                self.events.push(GameplayEvent {
-                    time: chart_time,
-                    column: k,
-                    inner: EventInner::RegrabHold,
-                });
-            }
-            Ok(PressTarget::New(index, delta)) => {
-                let was_head = self.rows[index].status[k] == HitFlag::HitHoldRequired;
-                // V2 头判的零贡献门：New 头（HitHoldRequired）必为"从未按过
-                // 且未过 head+w50"（过者已被头指针置 HitAccepted）——无掉落
-                // 史；掉落后重抓走 Relive（不发头事件、V2 自然零贡献）。
-                let dropped_before = false;
-                self.rows[index].status[k] = HitFlag::HitAccepted;
-                self.rows[index].deltas[k] = delta / self.rate;
-                self.last_hit[k] = Some(chart_time);
-                let inner = if was_head {
-                    let (head_time, tail_time) = self.ln_head_tail_times(k, index);
-                    EventInner::Hold {
-                        delta: self.rows[index].deltas[k],
-                        missed: false,
-                        head_time,
-                        tail_time,
-                        dropped_before,
-                    }
-                } else {
-                    EventInner::Hit {
-                        delta: self.rows[index].deltas[k],
-                        missed: false,
-                        note_time: self.rows_t[index] - self.first_note,
-                    }
-                };
-                self.events.push(GameplayEvent {
-                    time: chart_time,
-                    column: k,
-                    inner,
-                });
-                if was_head {
-                    let rt = self.open_hold(k, index);
-                    rt.state = HoldStateInternal::Holding;
-                    rt.press = Some(chart_time);
-                    rt.release = None;
-                    self.hold_start[k] = Some(chart_time);
-                }
-            }
-        }
+        self.lazer_expire(chart_time);
     }
 
     fn key_up(&mut self, chart_time: f32, k: usize) {
-        self.miss_expired(chart_time);
         // Every release edge drives the stage-light fade, whether or not a
         // hold was involved.
         self.key_release[k] = Some(chart_time);
@@ -1842,10 +1707,7 @@ impl Processor {
         }
     }
 
-    /// 松键帧对单个对象的尾处理（V1/V2 的门与档位在此分流）：
-    /// 门内（V1 = now ≥ tail − miss 窗；V2 = now ≥ tail − w50；stable 实机行为）
-    /// → 判尾；否则 → 掉落（不消费尾、可重抓）。到期路径（判定帧仍按住 /
-    /// 掉落未完）在 `miss_expired` 独立结算。
+    /// Both V1 and lazer allow a dropped hold to be grabbed again.
     fn release_or_drop(&mut self, chart_time: f32, k: usize, head: usize, now: f32) {
         let Some(tail) = self.tail_of(k, head) else {
             // 孤儿头（无尾；配对残缺的防御）：直接关对象。
@@ -1857,8 +1719,12 @@ impl Processor {
             return;
         }
         if now < self.rows_t[tail] + self.release_early_scaled {
-            // 早松 → 掉落。
+            // Lazer source (MIT, 2026.1117.0-lazer):
+            // osu.Game.Rulesets.Mania/Objects/Drawables/DrawableHoldNoteBody.cs
+            // TriggerResult judges the body only once, independently of the head.
+            let lazer = self.set == WindowSet::Lazer;
             let rt = self.open_hold(k, head);
+            let repeated = lazer && rt.release.is_some();
             rt.release = Some(chart_time);
             rt.state = if rt.state.missed_head() {
                 rt.latched = true;
@@ -1870,7 +1736,7 @@ impl Processor {
             self.events.push(GameplayEvent {
                 time: chart_time,
                 column: k,
-                inner: EventInner::DropHold,
+                inner: if repeated { EventInner::RepeatDropHold } else { EventInner::DropHold },
             });
             return;
         }
@@ -1959,22 +1825,6 @@ impl Processor {
         self.tail_head[tail][k]
     }
 
-    /// LN 头行的 (head, tail) chart 轴时刻（尾 = 头后首个 HoldTail 单元；
-    /// 找不到时退化为 head——防御）。供 Hold 事件携带（hub tick 网格门）。
-    fn ln_head_tail_times(&self, k: usize, head_index: usize) -> (f32, f32) {
-        let head = self.rows_t[head_index] - self.first_note;
-        let mut i = head_index + 1;
-        while i < self.notes.rows.len() {
-            if matches!(self.notes.rows[i].cells[k], NoteCell::HoldTail) {
-                return (head, self.rows_t[i] - self.first_note);
-            }
-            i += 1;
-        }
-        (head, head)
-    }
-
-    /// 头参照 = 最终 pressTime − head（real 轴；未按过/无对象时 pressTime
-    /// = 0）。press 从**对象表**取（同列多 LN 互不污染）。
     fn ln_head_ref(&self, k: usize, head_index: usize) -> f32 {
         let press_abs = self
             .hold(k, head_index)
@@ -1984,139 +1834,13 @@ impl Processor {
         (press_abs - self.rows_t[head_index]) / self.rate
     }
 
-    /// 过期闸（stable 实机行为）：**tap 在 `note.end + 100
-    /// 窗` 整数界即判 miss**，且同帧先于按键执行 ⇒ 实际可命中晚界 = 100
-    /// 窗−1（"晚窗短 1ms"的真机制=到期闸抢先，非窗口本身减一）。LN（头
-    /// 尾到期）界：tap 与 V1 的 LN 尾共用 100 窗整数界（= [`ManiaJudge::expiry_100`]）；
-    /// V2 的 LN 尾容差 ×1.5 在 `ln_expiry_scaled` 已并入。双指针各自单调
-    /// 推进；find_hit 以较慢的 LN 指针为起扫点，防止漏掉未过期的 LN 头。
-    fn miss_expired(&mut self, chart_time: f32) {
-        if self.set == WindowSet::Lazer {
-            self.lazer_expire(chart_time);
-            return;
-        }
-        let now = self.first_note + chart_time;
-        // ---- tap：100 窗到期（含等号——stable 的 `≥ note.end + 100窗`）----
-        let tap_end = now - self.expiry_100_scaled;
-        while self.expired_index < self.rows_t.len()
-            && self.rows_t[self.expired_index] <= tap_end
-        {
-            let i = self.expired_index;
-            for k in 0..self.notes.keys {
-                if self.rows[i].status[k] == HitFlag::HitRequired {
-                    let delta = self.rows[i].deltas[k];
-                    self.rows[i].status[k] = HitFlag::HitAccepted;
-                    self.missed.insert((i, k));
-                    self.events.push(GameplayEvent {
-                            time: self.rows_t[i] - self.first_note + self.expiry_100_scaled,
-                        column: k,
-                        inner: EventInner::Hit {
-                            delta,
-                            missed: true,
-                            note_time: self.rows_t[i] - self.first_note,
-                        },
-                    });
-                }
-            }
-            self.expired_index += 1;
-        }
-        // ---- LN 头行：head + w50 的时间驱动处理（stable 实机行为）——
-        // 短 LN（tail ≤ head+2·w50）在首帧即走尾判正文（miss）；长 LN 掉落
-        // （不判、可重抓）。未按过的头在此前仍可被 press 抓取（regrab）。
-        let w50 = self.judge.ln_int[4];
-        let head_end = now - w50;
-        while self.head_expired_index < self.rows_t.len()
-            && self.rows_t[self.head_expired_index] <= head_end
-        {
-            let i = self.head_expired_index;
-            for k in 0..self.notes.keys {
-                if self.rows[i].status[k] != HitFlag::HitHoldRequired {
-                    continue;
-                }
-                let short = self
-                    .tail_of(k, i)
-                    .is_some_and(|t| self.rows_t[t] <= self.rows_t[i] + w50 + w50);
-                let delta = self.rows[i].deltas[k];
-                self.rows[i].status[k] = HitFlag::HitAccepted;
-                self.missed.insert((i, k));
-                self.events.push(GameplayEvent {
-                    time: self.rows_t[i] - self.first_note + w50,
-                    column: k,
-                    inner: EventInner::Hold {
-                        delta,
-                        missed: true,
-                        head_time: self.rows_t[i] - self.first_note,
-                        // Missed heads do not initialise hub hold ticks.
-                        tail_time: 0.0,
-                        dropped_before: true,
-                    },
-                });
-                let Some(tail) = self.tail_of(k, i) else {
-                    // 孤儿头（无尾；配对残缺）：不建对象——否则 earliest_hold
-                    // 被永久钉死、find_hit 起扫点退化。
-                    continue;
-                };
-                let rt = self.open_hold(k, i);
-                rt.press = None;
-                rt.release = None;
-                // 未按过的头一律 MissedHeadDropped（纯 miss 头仍下落可见；
-                // latched 只在"重抓后又掉落"时置位——render_sets 语义）。
-                rt.state = HoldStateInternal::MissedHeadDropped;
-                if short {
-                    // 短 LN：stable 在 head+w50 帧即判尾（rel_ref = releaseTime
-                    // = 0 → miss）——对象直接结算（时间戳与判定同源）。
-                    self.settle_tail_expired(
-                        chart_time,
-                        k,
-                        i,
-                        tail,
-                        Some(self.rows_t[i] - self.first_note + w50),
-                    );
-                }
-            }
-            self.head_expired_index += 1;
-        }
-        // ---- LN 尾行：tail + ln_expiry 到期结算（V1 = 100 窗完整值；
-        // V2 = 1.5×w50）----
-        let ln_end = now - self.ln_expiry_scaled;
-        while self.ln_expired_index < self.rows_t.len()
-            && self.rows_t[self.ln_expired_index] <= ln_end
-        {
-            let i = self.ln_expired_index;
-            // 头指针尚未处理到该尾的头行 → 本帧不结算：V1 下 ln_expiry
-            // （100 窗）< w50（50 窗），短 LN 的尾行先于头行到点——若此时
-            // 结算，未按过的对象尚不存在、头循环稍后会二次结算。
-            let mut head_pending = false;
-            for k in 0..self.notes.keys {
-                if self.rows[i].status[k] != HitFlag::ReleaseRequired {
-                    continue;
-                }
-                let Some(head) = self.head_of(k, i) else {
-                    continue; // 孤儿尾（配对残缺的防御）：跳过。
-                };
-                if head >= self.head_expired_index {
-                    head_pending = true;
-                    continue;
-                }
-                self.settle_tail_expired(chart_time, k, head, i, None);
-            }
-            if head_pending {
-                break; // 下帧重试（头指针推进后；行序单调故安全）
-            }
-            self.ln_expired_index += 1;
-        }
-    }
-
-    /// 到期帧的尾结算（对象级）：held（仍按住）→ rel_ref = 计划到期偏移
-    /// （与事件时间戳同源，process_entire 与逐帧一致）；非 held（掉落未完
-    /// /未按过）→ rel_ref = 最后松键（从未松过 = 0）。
+    /// A held tail uses the actual poll, including any overshoot.
     fn settle_tail_expired(
         &mut self,
         chart_time: f32,
         k: usize,
         head: usize,
         tail: usize,
-        event_rel: Option<f32>,
     ) {
         if self.rows[tail].status[k] != HitFlag::ReleaseRequired {
             return; // 已结算（重复调用）：幂等守卫。
@@ -2137,7 +1861,7 @@ impl Processor {
             })
             .unwrap_or((false, false, false));
         let rd_chart = if held {
-            self.ln_expiry_scaled
+            self.first_note + chart_time - self.rows_t[tail]
         } else {
             let release_abs = self
                 .hold(k, head)
@@ -2159,10 +1883,7 @@ impl Processor {
         // 强制收场打点（否则 lightingL 的 120ms 淡出变瞬灭）。
         self.hold_release[k] = Some(chart_time);
         self.events.push(GameplayEvent {
-            // 短 LN 的"提前判定"（head+w50 时刻）用与判定同源的时间戳，
-            // 否则会把标记钉在未来（tail+ln_expiry）造成 HUD 乱序。
-            time: event_rel
-                .unwrap_or(self.rows_t[tail] - self.first_note + self.ln_expiry_scaled),
+            time: chart_time,
             column: k,
             inner: EventInner::Release {
                 release_delta: rd,

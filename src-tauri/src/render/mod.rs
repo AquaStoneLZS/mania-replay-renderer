@@ -951,7 +951,7 @@ impl StageRenderer {
         let geometry = StageGeometry::new(&self.layout, p, p.canvas_w, p.canvas_h);
         let col_x_px = geometry.column_positions();
         let scale = geometry.scale;
-        let widths = geometry.widths;
+        let widths = &geometry.widths;
 
         // --- stage light (pressed column glow) -----------------------------
         // Geometry per lazer LegacyColumnBackground: width = the column,
@@ -998,7 +998,7 @@ impl StageRenderer {
 
         // --- receptors (KeysUnderNotes: 1 → under the notes) -------------
         if self.layout.keys_under_notes {
-            self.draw_receptors(pm, &col_x_px, &widths, scale, p);
+            self.draw_receptors(pm, &col_x_px, widths, scale, p);
         }
 
         // --- barlines (measure lines) ------------------------------------
@@ -1032,7 +1032,7 @@ impl StageRenderer {
 
         // --- notes -------------------------------------------------------
         // Column x positions (px) were computed in the background walk.
-        let height_width = self.layout.note_height_width(&widths) * scale;
+        let height_width = self.layout.note_height_width(widths) * scale;
         let speed = p.scroll_px_per_ms;
         let first_visible = notes.first_visible_row(p.now_ms, speed, self.layout.hit_position as f32);
         // Upper bound: past this row time the head is more than a full
@@ -1286,7 +1286,15 @@ impl StageRenderer {
 
         // --- receptors on top (default KeysUnderNotes: 0) ----------------
         if !self.layout.keys_under_notes {
-            self.draw_receptors(pm, &col_x_px, &widths, scale, p);
+            self.draw_receptors(pm, &col_x_px, widths, scale, p);
+        }
+
+        // The stage foreground covers notes and keys, below hit lighting.
+        if let Some(tex) = self.texture_anim(&ElementKind::StageBottom, p.now_ms) {
+            if let Some(src) = &tex.pixmap {
+                let [x, y, w, h] = geometry.stage_bottom(src.width(), src.height(), tex.is2x, self.layout.upside_down);
+                draw_texture_scaled(pm, tex, x, y, w, h);
+            }
         }
 
         // --- hit/hold lighting (lightingN / lightingL) --------------------

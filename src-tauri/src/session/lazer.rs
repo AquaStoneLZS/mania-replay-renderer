@@ -21,6 +21,7 @@ pub(super) struct LazerState {
     pp_difficulty: Option<crate::lazer_play::difficulty::Difficulty>,
     pp_mods: crate::lazer_play::hud::performance::Mods,
     pub(super) recorded_counts: Option<[u32; 6]>,
+    pub(super) score_multiplier: Option<f64>,
     pub(super) hud_canvas: [f32; 2],
     /// The hold each column is on (head row), for drop/regrab events.
     current: Vec<Option<usize>>,
@@ -56,6 +57,7 @@ impl LazerState {
             pp_difficulty: None,
             pp_mods: crate::lazer_play::hud::performance::Mods::from_replay(replay, f64::from(rate)),
             recorded_counts: replay.and_then(Replay::lazer_counts),
+            score_multiplier: replay.and_then(Replay::lazer_score_multiplier),
             hud_canvas: AspectRatio::default().canvas(),
             current: Vec::new(),
             consumed: 0,
@@ -145,7 +147,7 @@ impl LazerState {
                         self.intervals.entry((head, k)).or_default().push((t, f64::INFINITY));
                     }
                 }
-                EventInner::DropHold => {
+                EventInner::DropHold | EventInner::RepeatDropHold => {
                     if let Some(head) = self.current[k] {
                         close_interval(&mut self.intervals, (head, k), t);
                         let state = self.holds.entry((head, k)).or_default();
