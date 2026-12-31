@@ -3,6 +3,7 @@
 pub(crate) enum LightBlend {
     Additive,
     Multiplicative,
+    MultiplicativeFlipped,
 }
 
 /// Clip a light to a tile of the canvas, in global pixel coordinates.
@@ -75,6 +76,11 @@ pub(crate) fn blend(
         }
         for py in y0..y1 {
             let (ya, yb, ty) = axis(py, dst_y, dst_h, sh);
+            let (ya, yb) = if mode == LightBlend::MultiplicativeFlipped {
+                (sh - 1 - ya, sh - 1 - yb)
+            } else {
+                (ya, yb)
+            };
             let (ya, yb) = (ya - source_first_row, yb - source_first_row);
             let top = &source[ya * sw..(ya + 1) * sw];
             let bottom = &source[yb * sw..(yb + 1) * sw];
@@ -98,7 +104,7 @@ pub(crate) fn blend(
                             pixel[ch] = v.round().min(255.0) as u8;
                         }
                     }
-                    LightBlend::Multiplicative => {
+                    LightBlend::Multiplicative | LightBlend::MultiplicativeFlipped => {
                         let inverse = 255.0 - sample(3);
                         for ch in 0..3 {
                             let v = pixel[ch] as f32 * (sample(ch) + inverse) / 255.0;

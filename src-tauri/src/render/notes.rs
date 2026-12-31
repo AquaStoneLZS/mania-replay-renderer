@@ -5,7 +5,7 @@ use crate::judge::{NoteCell, NoteData};
 use crate::skin::{ElementKind, ManiaLayout};
 use std::collections::HashSet;
 
-/// A tap or hold cap meets the judgement line at its bottom edge.
+/// In downward coordinates a cap meets the line at its bottom edge.
 /// Its width follows the column. Height uses the skin's shared reference.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Cap {
@@ -13,6 +13,13 @@ pub(crate) struct Cap {
     pub bottom: f32,
     pub width: f32,
     pub height_width: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Clip {
+    Full,
+    Above(f32),
+    Below(f32),
 }
 
 /// Transparent or sub-pixel caps cannot conceal the seam overlap. A
@@ -31,6 +38,8 @@ pub(crate) struct Body {
     pub phase_tail: f32,
     pub phase_head: f32,
     pub style: i32,
+    pub up: bool,
+    pub flipped: bool,
 }
 
 impl Body {
@@ -41,25 +50,29 @@ impl Body {
         if tile_h <= 0.0 || span <= 0.0 {
             return;
         }
+        // Phase is measured in the direction of travel. Mirroring positions
+        // is independent of the per-column setting for the texture itself.
+        let offset = |phase| if self.up { self.bottom - phase } else { phase - self.top };
+        let mut tile = |y| paint(if self.up { span - (y + tile_h) } else { y }, tile_h);
         match self.style {
             0 => paint(0.0, span),
             1 => {
-                let mut y = self.phase_tail - self.top;
+                let mut y = offset(self.phase_tail);
                 while y > 0.0 {
                     y -= tile_h;
                 }
                 while y < span {
                     if y + tile_h >= -1.0 {
-                        paint(y, tile_h);
+                        tile(y);
                     }
                     y += tile_h;
                 }
             }
             _ => {
-                let mut lower = self.phase_head - self.top;
+                let mut lower = offset(self.phase_head);
                 while lower > 0.0 {
                     if lower - tile_h <= span.ceil() + 1.0 {
-                        paint(lower - tile_h, tile_h);
+                        tile(lower - tile_h);
                     }
                     lower -= tile_h;
                 }
@@ -69,7 +82,7 @@ impl Body {
 }
 
 pub(crate) enum Part<'a, T> {
-    Cap { image: Option<&'a T>, cap: Cap, limit: f32, flipped: bool, gray: bool },
+    Cap { image: Option<&'a T>, cap: Cap, clip: Clip, flipped: bool, gray: bool },
     Body { image: Option<&'a T>, body: Body, gray: bool },
 }
 
@@ -99,6 +112,25 @@ pub(crate) fn walk<'a, T: 'a>(
     // osu 官方 wiki: Skinning/skin.ini, WidthForNoteHeightScale.
     // lazer 源码: osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyNotePiece.cs
     let height_width = layout.note_height_width(&geometry.widths) * scale;
+    let canvas_h = p.canvas_h as f32;
+    // lazer 源码: osu.Game.Rulesets.Mania/Skinning/Legacy/
+    // LegacyNotePiece.cs, LegacyHoldNoteTailPiece.cs and LegacyBodyPiece.cs.
+    // Resolve holds in downward coordinates and mirror the final geometry,
+    // including the exposed part of the tail, before either painter runs.
+    let cap_part = |image: Option<&'a T>, mut cap: Cap, limit: f32, flipped, gray| {
+        let clip = if limit >= cap.bottom {
+            Clip::Full
+        } else if layout.upside_down {
+            Clip::Below(canvas_h - limit)
+        } else {
+            Clip::Above(limit)
+        };
+        if layout.upside_down {
+            let aspect = image.and_then(&metrics).map_or(1.0, |(aspect, _)| aspect);
+            cap.bottom = canvas_h - cap.bottom + height_width * aspect;
+        }
+        Part::Cap { image, cap, clip, flipped, gray }
+    };
     let cover = |image: Option<&T>| {
         let decoded = image.and_then(&metrics);
         let height = height_width * decoded.map_or(1.0, |(aspect, _)| aspect);
@@ -121,6 +153,7 @@ pub(crate) fn walk<'a, T: 'a>(
                 _ => continue,
             }
             let head_missed = missed.contains(&key);
+            let flips = layout.flips(k);
             let mut cap = Cap {
                 x: col_x_px[k],
                 width: geometry.widths[k] * scale,
@@ -129,7 +162,7 @@ pub(crate) fn walk<'a, T: 'a>(
             };
             let tap = || frame(&ElementKind::Note { column: k }, p.now_ms);
             if *cell == NoteCell::Normal {
-                paint(Part::Cap { image: tap(), cap, limit: cap.bottom, flipped: false, gray: head_missed });
+                paint(cap_part(tap(), cap, cap.bottom, flips.tap, head_missed));
                 continue;
             }
 
@@ -162,30 +195,37 @@ pub(crate) fn walk<'a, T: 'a>(
                     tail_image.and_then(|image| cover(Some(image))),
                     pinned && !gray,
                 );
-                let body = Body {
+                let mut body = Body {
                     x: cap.x,
                     width: cap.width,
                     top: span.body_top.max(0.0),
-                    bottom: span.body_bottom.min(p.canvas_h as f32),
+                    bottom: span.body_bottom.min(canvas_h),
                     phase_tail: tail_y.min(cap.bottom),
                     phase_head: cap.bottom,
                     style: layout.note_body_style,
+                    up: layout.upside_down,
+                    flipped: flips.body,
                 };
                 if body.bottom > body.top {
+                    if body.up {
+                        (body.top, body.bottom) = (canvas_h - body.bottom, canvas_h - body.top);
+                        body.phase_head = canvas_h - body.phase_head;
+                        body.phase_tail = canvas_h - body.phase_tail;
+                    }
                     // Body animation is relative to the head. Caps use chart time.
                     let elapsed = if pinned || regrab { p.now_ms - row.time } else { 0.0 };
                     let image = frame(&ElementKind::NoteBody { column: k }, elapsed);
                     paint(Part::Body { image, body, gray });
                     if let Some(image) = tail_image {
-                        paint(Part::Cap {
-                            image: Some(image), cap: Cap { bottom: tail_y, ..cap },
-                            limit: span.tail_bottom, flipped: layout.note_tail_flipped, gray,
-                        });
+                        paint(cap_part(
+                            Some(image), Cap { bottom: tail_y, ..cap }, span.tail_bottom,
+                            layout.note_tail_flipped ^ flips.tail, gray,
+                        ));
                     }
                 }
             }
             if show_head {
-                paint(Part::Cap { image: head_image, cap, limit: cap.bottom, flipped: false, gray: head_missed });
+                paint(cap_part(head_image, cap, cap.bottom, flips.head, head_missed));
             }
         }
     }
@@ -227,7 +267,13 @@ mod tests {
                 },
                 |_| Some((1.0, 1.0)),
                 |piece| parts.push(match piece {
-                    Part::Cap { cap, limit, gray, .. } => (cap.width, cap.bottom, limit, gray),
+                    Part::Cap { cap, clip, gray, .. } => {
+                        let limit = match clip {
+                            Clip::Full => cap.bottom,
+                            Clip::Above(y) | Clip::Below(y) => y,
+                        };
+                        (cap.width, cap.bottom, limit, gray)
+                    }
                     Part::Body { body, gray, .. } => (body.width, body.top, body.bottom, gray),
                 }),
             );

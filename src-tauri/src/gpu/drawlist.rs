@@ -19,7 +19,7 @@ use super::{
     GPU_TIER_WHITE_RECEP,
 };
 use crate::judge::NoteData;
-use crate::render::notes::{self, Body, Part};
+use crate::render::notes::{self, Body, Cap, Clip, Part};
 use crate::render::{FrameParams, PLAYFIELD_H, StageGeometry};
 use crate::skin::{ElementKind, ManiaLayout};
 
@@ -228,7 +228,9 @@ pub fn build_frame_draw_list(
         },
         |op| match op {
             Op::Block(rgba, [x, y, w, h]) => out.push(solid(x, y, w, h, rgba)),
-            Op::Texture(t, [x, y, w, h]) => out.push(textured(t.slot, x, y, w, h, UV_FULL)),
+            Op::Texture(t, [x, y, w, h], flipped) => {
+                out.push(textured(t.slot, x, y, w, h, if flipped { UV_VFLIP } else { UV_FULL }));
+            }
             Op::Warnings => {
                 let centre = geometry.pixel_x(geometry.total_w / 2.0);
                 push_warning_arrows(out, skin, notes, p, centre, scale, widths);
@@ -240,7 +242,9 @@ pub fn build_frame_draw_list(
             Op::Cover(mask) => out.push(mask.sprite()),
             Op::ColumnLight(t, dst, alpha) | Op::Glow(t, dst, alpha) => {
                 let mode = if matches!(op, Op::Glow(..)) { SpriteBlend::Additive } else { SpriteBlend::Multiplicative };
-                out.push(Sprite { tex: t.slot, dst, tint: [alpha; 4], uv: UV_FULL, angle: 0.0, mode });
+                let flipped = mode == SpriteBlend::Multiplicative && layout.upside_down;
+                let uv = if flipped { UV_VFLIP } else { UV_FULL };
+                out.push(Sprite { tex: t.slot, dst, tint: [alpha; 4], uv, angle: 0.0, mode });
             }
             Op::Hud(mask) => {
                 if let Some(hub) = &p.hub {
@@ -277,8 +281,8 @@ fn push_notes(
         |kind, time| skin.meta_anim(kind, time),
         |m| m.decoded.then_some((m.aspect, m.opaque_ratio)),
         |part| match part {
-            Part::Cap { image, cap, limit, flipped, gray } => {
-                push_cap(out, image, [cap.x, cap.bottom, limit], cap.width, cap.height_width, flipped, gray);
+            Part::Cap { image, cap, clip, flipped, gray } => {
+                push_cap(out, image, cap, clip, flipped, gray);
             }
             Part::Body { image, body, gray } => push_body(out, image, body, gray),
         },
@@ -290,26 +294,28 @@ fn push_notes(
         .count()
 }
 
-/// Keep the hit anchor at the bottom edge. Missing and undecodable caps
-/// have aspect 1, so their height is the shared reference width.
+/// A pinned tail can be clipped at either end without rescaling its image.
 fn push_cap(
     out: &mut Vec<Sprite>,
     tex: Option<&GpuTextureMeta>,
-    [x, bottom_y, visible_bottom]: [f32; 3],
-    w: f32,
-    height_width: f32,
+    cap: Cap,
+    clip: Clip,
     vflip: bool,
     gray: bool,
 ) {
+    let Cap { x, bottom: bottom_y, width: w, height_width } = cap;
     let h = tex.map_or(height_width, |m| m.cap_height(height_width));
-    let top = bottom_y - h;
-    if !h.is_finite() || !top.is_finite() || visible_bottom <= top || tex.is_some_and(|m| !m.paints_any) {
+    let (top, visible_h) = match clip {
+        Clip::Full => (bottom_y - h, h),
+        Clip::Above(limit) => (bottom_y - h, limit - (bottom_y - h)),
+        Clip::Below(limit) => (limit, bottom_y - limit),
+    };
+    if !h.is_finite() || !top.is_finite() || visible_h <= 0.0 || tex.is_some_and(|m| !m.paints_any) {
         return;
     }
     // miss 灰化：DarkGray 乘（lazer FadeColour(Colour4.DarkGray)，
     // "matches stable" PR#37008；tint 即逐实例颜色乘）。
     let k = if gray { 169.0 / 255.0 } else { 1.0 };
-    let visible_h = if visible_bottom < bottom_y { visible_bottom - top } else { h };
     let Some(m) = tex.filter(|m| m.decoded) else {
         let c = tex.map_or(FALLBACK_CAP, |m| m.fallback);
         out.push(solid(
@@ -329,7 +335,11 @@ fn push_cap(
     let mut uv = if vflip { UV_VFLIP } else { UV_FULL };
     if visible_h < h {
         // Preserve the scale and phase even for a vertically mirrored tail.
-        uv[3] = uv[1] + (uv[3] - uv[1]) * (visible_h / h);
+        if matches!(clip, Clip::Below(_)) {
+            uv[1] = uv[3] + (uv[1] - uv[3]) * (visible_h / h);
+        } else {
+            uv[3] = uv[1] + (uv[3] - uv[1]) * (visible_h / h);
+        }
     }
     let mut sp = textured(m.slot, x, top, w, visible_h, uv);
     sp.tint = [k, k, k, 1.0];
@@ -370,11 +380,12 @@ fn push_body(out: &mut Vec<Sprite>, tex: Option<&GpuTextureMeta>, body: Body, gr
     }
     body.tiles(tile_h, |y, h| {
         if body.style == 0 {
-            let mut sp = textured(m.slot, x, clip_top, w, h, UV_FULL);
+            let uv = if body.flipped { UV_VFLIP } else { UV_FULL };
+            let mut sp = textured(m.slot, x, clip_top, w, h, uv);
             sp.tint = [k, k, k, 1.0];
             out.push(sp);
         } else {
-            push_tile(out, m, x, w, h, clip_top, clip_bottom, y, gray);
+            push_tile(out, m, body, h, y, gray);
         }
     });
 }
@@ -382,26 +393,27 @@ fn push_body(out: &mut Vec<Sprite>, tex: Option<&GpuTextureMeta>, body: Body, gr
 /// One body tile: dst clamped to the body window, src uv mapped
 /// proportionally (the GPU equivalent of rastering into `draw_hold_body`'s
 /// clipped scratch pixmap).
-#[allow(clippy::too_many_arguments)]
 fn push_tile(
     out: &mut Vec<Sprite>,
     m: &GpuTextureMeta,
-    x: f32,
-    w: f32,
+    body: Body,
     tile_h: f32,
-    clip_top: f32,
-    clip_bottom: f32,
     y_rel: f32,
     gray: bool,
 ) {
+    let Body { x, width: w, top: clip_top, bottom: clip_bottom, .. } = body;
     let tile_top = clip_top + y_rel;
     let vis_top = tile_top.max(clip_top);
     let vis_bottom = (tile_top + tile_h).min(clip_bottom);
     if vis_bottom <= vis_top {
         return;
     }
-    let v0 = (vis_top - tile_top) / tile_h;
-    let v1 = (vis_bottom - tile_top) / tile_h;
+    let v = |y| {
+        let value = (y - tile_top) / tile_h;
+        if body.flipped { 1.0 - value } else { value }
+    };
+    let v0 = v(vis_top);
+    let v1 = v(vis_bottom);
     let kk = if gray { 169.0 / 255.0 } else { 1.0 };
     let mut sp = textured(m.slot, x, vis_top, w, vis_bottom - vis_top, [0.0, v0, 1.0, v1]);
     sp.tint = [kk, kk, kk, 1.0];

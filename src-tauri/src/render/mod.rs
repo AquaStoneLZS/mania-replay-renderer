@@ -34,7 +34,7 @@ use std::sync::Arc;
 use tiny_skia::{Color, FilterQuality, Paint, Pixmap, PixmapPaint, Transform};
 
 use crate::judge::NoteData;
-use notes::{Body, Cap, Part};
+use notes::{Body, Cap, Clip, Part};
 use crate::skin::{ElementKind, LoadedSkin};
 
 /// osu! playfield height in skin coordinates. `pub(crate)`: the GPU
@@ -914,14 +914,16 @@ impl StageRenderer {
                 (Some(src), true) => src.height() as f32 * scale / 2.0,
                 (None, _) => 6.0 * scale,
             };
-            draw_texture_scaled(&mut pm, t, stage_px_x, hit_y - h / 2.0, stage_px_w, h);
+            let y = geometry.top(hit_y - h / 2.0, h, self.layout.upside_down);
+            draw_stage_texture(&mut pm, t, [stage_px_x, y, stage_px_w, h], self.layout.upside_down);
         }
         // osu 官方 wiki (Skinning/skin.ini) and lazer 源码:
         // osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyHitTarget.cs.
         // The optional box starts at the hint centre and is one 768-space unit tall.
         if self.layout.judgement_line {
             let height = canvas_h as f32 / 768.0;
-            if let Some(rect) = tiny_skia::Rect::from_xywh(stage_px_x, hit_y, stage_px_w, height) {
+            let y = geometry.top(hit_y, height, self.layout.upside_down);
+            if let Some(rect) = tiny_skia::Rect::from_xywh(stage_px_x, y, stage_px_w, height) {
                 let [r, g, b, a] = self.layout.judgement_line_colour;
                 let alpha = if a == 0 { 255 } else { a };
                 let mut line = Paint::default();
@@ -981,12 +983,17 @@ impl StageRenderer {
             },
             |op| match op {
                 Op::Block(color, [x, y, w, h]) => fill_block(pm, x, y, w, h, color),
-                Op::Texture(t, [x, y, w, h]) => draw_texture_scaled(pm, t, x, y, w, h),
+                Op::Texture(t, rect, flipped) => draw_stage_texture(pm, t, rect, flipped),
                 Op::Notes => self.draw_notes(pm, &geometry, &col_x_px, p, notes,
                     hidden, held, reheld, dropped, missed, &mut scratch),
                 Op::ColumnLight(t, [x, y, w, h], alpha) => {
                     if let Some(src) = &t.pixmap {
-                        blend_light(pm, src, x, y, w, h, LightBlend::Multiplicative, alpha);
+                        let mode = if self.layout.upside_down {
+                            LightBlend::MultiplicativeFlipped
+                        } else {
+                            LightBlend::Multiplicative
+                        };
+                        blend_light(pm, src, x, y, w, h, mode, alpha);
                     }
                 }
                 Op::Glow(t, rect, alpha) => {
@@ -1034,10 +1041,10 @@ impl StageRenderer {
             |kind, time| self.texture_anim(kind, time),
             |t| t.pixmap.as_ref().map(|img| (img.height() as f32 / img.width() as f32, t.opaque_ratio)),
             |part| match part {
-                Part::Cap { image, cap, limit, flipped, gray } => {
+                Part::Cap { image, cap, clip, flipped, gray } => {
                     let t = image.unwrap_or(&fallback);
-                    if limit < cap.bottom {
-                        draw_clipped_tail(pm, t, cap, flipped, limit);
+                    if clip != Clip::Full {
+                        draw_clipped_tail(pm, t, cap, flipped, clip);
                     } else {
                         draw_note_cap_maybe_gray(pm, t, cap, flipped, gray);
                     }
@@ -1145,19 +1152,34 @@ fn skip_cap(pm: &Pixmap, tex: &Texture, cap: Cap, flipped: bool) -> bool {
 
 // Limit the destination rows, not the source transform. Only clean, pinned
 // tails reach this path, so no grey copy or temporary bitmap is required.
-fn draw_clipped_tail(pm: &mut Pixmap, tex: &Texture, cap: Cap, flipped: bool, limit: f32) {
+fn draw_clipped_tail(pm: &mut Pixmap, tex: &Texture, cap: Cap, flipped: bool, clip: Clip) {
     let h = cap_height_px(tex, cap.height_width);
-    if !tex.paints_anything() || !h.is_finite() || limit <= cap.bottom - h || cap.width <= 0.0 {
+    if !tex.paints_anything() || !h.is_finite() || cap.width <= 0.0 {
+        return;
+    }
+    let (top, bottom) = match clip {
+        Clip::Above(y) => (0.0, y),
+        Clip::Below(y) => (y, pm.height() as f32),
+        Clip::Full => (0.0, pm.height() as f32),
+    };
+    let start = (cap.bottom - h).max(top);
+    let end = cap.bottom.min(bottom);
+    if end <= start {
         return;
     }
     let Some(src) = tex.pixmap.as_deref() else {
-        fill_block(pm, cap.x, cap.bottom - h, cap.width, limit - (cap.bottom - h), tex.fallback);
+        fill_block(pm, cap.x, start, cap.width, end - start, tex.fallback);
         return;
     };
     let width = pm.width();
-    let rows = (limit.round() as u32).min(pm.height());
-    let n = rows as usize * width as usize * 4;
-    let Some(mut region) = tiny_skia::PixmapMut::from_bytes(&mut pm.data_mut()[..n], width, rows) else {
+    let first = (top.round() as u32).min(pm.height());
+    let last = (bottom.round() as u32).min(pm.height());
+    if first >= last {
+        return;
+    }
+    let stride = width as usize * 4;
+    let data = &mut pm.data_mut()[first as usize * stride..last as usize * stride];
+    let Some(mut region) = tiny_skia::PixmapMut::from_bytes(data, width, last - first) else {
         return;
     };
     let (y, height) = if flipped {
@@ -1166,7 +1188,7 @@ fn draw_clipped_tail(pm: &mut Pixmap, tex: &Texture, cap: Cap, flipped: bool, li
         let aspect = src.height() as f32 / src.width() as f32;
         (cap.bottom - cap.height_width * aspect, h)
     };
-    draw_scaled_pixels(&mut region, src, cap.x, y, cap.width, height);
+    draw_scaled_pixels(&mut region, src, cap.x, y - first as f32, cap.width, height);
 }
 
 fn draw_note_cap_maybe_gray(pm: &mut Pixmap, tex: &Texture, cap: Cap, flipped: bool, gray: bool) {
@@ -1329,7 +1351,10 @@ fn draw_hold_body(
         return;
     };
     region.data_mut().fill(0);
-    body.tiles(tile_h, |y, h| draw_scaled_pixels(&mut region, src, 0.0, y, w, h));
+    body.tiles(tile_h, |y, h| {
+        let (y, h) = if body.flipped { (y + h, -h) } else { (y, h) };
+        draw_scaled_pixels(&mut region, src, 0.0, y, w, h);
+    });
     if gray {
         // miss 灰化：body 全体 DarkGray 乘（premultiplied RGB×k，α 不动）。
         for px in region.data_mut().chunks_exact_mut(4) {
@@ -1372,6 +1397,14 @@ fn blit_hold_body(pm: &mut Pixmap, src: tiny_skia::PixmapRef<'_>, x: f32, y: f32
             // Premultiplied channels never carry into the next byte.
             *d = (u32::from_le_bytes(*s) + (pair(old) | (pair(old >> 8) << 8))).to_le_bytes();
         }
+    }
+}
+
+fn draw_stage_texture(pm: &mut Pixmap, t: &Texture, [x, y, w, h]: [f32; 4], flipped: bool) {
+    if flipped && let Some(src) = &t.pixmap {
+        draw_scaled_pixels(&mut pm.as_mut(), src, x, y + h, w, -h);
+    } else {
+        draw_texture_scaled(pm, t, x, y, w, h);
     }
 }
 
@@ -1661,7 +1694,7 @@ mod tests {
                             let d = base[c] as f32;
                             let value = match mode {
                                 LightBlend::Additive => d + sample(c),
-                                LightBlend::Multiplicative => d * (sample(c) + (255.0 - sample(3))) / 255.0,
+                                LightBlend::Multiplicative | LightBlend::MultiplicativeFlipped => d * (sample(c) + (255.0 - sample(3))) / 255.0,
                             };
                             expected[c] = value.round().min(255.0) as u8;
                         }
@@ -1893,6 +1926,7 @@ mod tests {
             let mut dst = Pixmap::new(4, 12).unwrap();
             let body = Body {
                 x: 0.0, width: 4.0, top, bottom, phase_tail: top, phase_head: bottom, style: 1,
+                up: false, flipped: false,
             };
             draw_hold_body(&mut dst, &tex, body, &mut scratch, false);
             for (row, pixels) in dst.data().chunks_exact(16).enumerate() {
@@ -1921,6 +1955,7 @@ mod tests {
             let body = Body {
                 x: 3.75, width: 13.5, top: y, bottom: y + height,
                 phase_tail: -536.5, phase_head: y + height, style: 1,
+                up: false, flipped: false,
             };
             draw_hold_body(&mut dst, &tex, body, &mut pool, gray);
             assert!(pool.as_ref().unwrap().data()[40 * 16 * 4..].iter().all(|&v| v == 255));
@@ -1961,6 +1996,7 @@ mod tests {
                 let body = Body {
                     x: 1.25, width: 5.0, top: 1.25, bottom,
                     phase_tail: 1.0, phase_head: bottom + 3.75, style,
+                    up: false, flipped: false,
                 };
                 let shifted = Body { phase_tail: -374.0, phase_head: body.phase_head + 375.0, ..body };
                 draw_hold_body(&mut got, &tex, shifted, &mut pool, gray);

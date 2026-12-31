@@ -30,6 +30,24 @@ pub fn key_texture(keycount: usize, key: usize) -> &'static str {
     table.get(key).copied().unwrap_or("")
 }
 
+/// osu 官方 wiki: Skinning/skin.ini, KeyFlipWhenUpsideDown and
+/// NoteFlipWhenUpsideDown. These switches affect the art, not the motion.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ColumnFlips {
+    key: bool,
+    pressed: bool,
+    pub tap: bool,
+    pub head: bool,
+    pub body: bool,
+    pub tail: bool,
+}
+
+impl ColumnFlips {
+    fn all(value: bool) -> Self {
+        Self { key: value, pressed: value, tap: value, head: value, body: value, tail: value }
+    }
+}
+
 /// Resolved `[Mania]` section for one key count.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ManiaLayout {
@@ -51,6 +69,8 @@ pub struct ManiaLayout {
     pub stage_separation: f32,
     pub keys_under_notes: bool,
     pub upside_down: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    flip_settings: Vec<ColumnFlips>,
     /// lazer 源码: osu.Game/Skinning/LegacyManiaSkinDecoder.cs.
     /// Keep the original skin.ini units in the 480-unit playfield.
     pub width_for_note_height_scale: Option<f32>,
@@ -248,6 +268,18 @@ fn column_names(
 }
 
 impl ManiaLayout {
+    pub(crate) fn flips(&self, column: usize) -> ColumnFlips {
+        if !self.upside_down {
+            return ColumnFlips::all(false);
+        }
+        self.flip_settings.get(column).copied().unwrap_or_else(|| ColumnFlips::all(true))
+    }
+
+    pub fn key_flipped(&self, column: usize, pressed: bool) -> bool {
+        let flips = self.flips(column);
+        if pressed { flips.pressed } else { flips.key }
+    }
+
     /// Port of prelude `ManiaKeysSettings.Default keys version` — the
     /// osu! default skin's mania layout.
     pub fn default_for(keys: usize) -> ManiaLayout {
@@ -268,6 +300,7 @@ impl ManiaLayout {
             stage_separation: 40.0,
             keys_under_notes: false,
             upside_down: false,
+            flip_settings: Vec::new(),
             width_for_note_height_scale: None,
             column_colours: vec![[0, 0, 0, 255]],
             column_line_colour: [255, 255, 255, 255],
@@ -464,6 +497,24 @@ impl ManiaLayout {
         layout.stage_separation = float_or(&get, "StageSeparation", layout.stage_separation);
         layout.keys_under_notes = bool_or(&get, "KeysUnderNotes", layout.keys_under_notes);
         layout.upside_down = bool_or(&get, "UpsideDown", layout.upside_down);
+        if layout.skin_version >= 2.5 && section.keys.keys().any(|key| {
+            key.starts_with("KeyFlipWhenUpsideDown") || key.starts_with("NoteFlipWhenUpsideDown")
+        }) {
+            let keys_flip = bool_or(&get, "KeyFlipWhenUpsideDown", true);
+            let notes_flip = bool_or(&get, "NoteFlipWhenUpsideDown", true);
+            layout.flip_settings = (0..keys).map(|i| {
+                let key = bool_or(&get, &format!("KeyFlipWhenUpsideDown{i}"), keys_flip);
+                let note = |suffix: &str| bool_or(&get, &format!("NoteFlipWhenUpsideDown{i}{suffix}"), notes_flip);
+                ColumnFlips {
+                    key,
+                    pressed: bool_or(&get, &format!("KeyFlipWhenUpsideDown{i}D"), key),
+                    tap: note(""),
+                    head: note("H"),
+                    body: note("L"),
+                    tail: note("T"),
+                }
+            }).collect();
+        }
         layout.width_for_note_height_scale = section
             .keys
             .get("WidthForNoteHeightScale")
@@ -561,6 +612,28 @@ impl ManiaLayout {
 mod tests {
     use super::ManiaLayout;
     use crate::ini_reader::parse_ini;
+
+    #[test]
+    fn upside_down_flip_settings_are_per_piece_and_version_gated() {
+        let resolve = |version, up| ManiaLayout::resolve(&parse_ini(&format!(
+            "[General]\nVersion: {version}\n[Mania]\nKeys: 4\nUpsideDown: {up}\n\
+             KeyFlipWhenUpsideDown: 0\nKeyFlipWhenUpsideDown1: 1\nKeyFlipWhenUpsideDown1D: 0\n\
+             NoteFlipWhenUpsideDown: 0\nNoteFlipWhenUpsideDown0: 1\nNoteFlipWhenUpsideDown1H: 1\n\
+             NoteFlipWhenUpsideDown2L: 1\nNoteFlipWhenUpsideDown3T: 1"
+        )), 4);
+        let up = resolve(2.5, 1);
+        assert!(up.key_flipped(1, false));
+        assert!(!up.key_flipped(1, true));
+        assert!(!up.key_flipped(2, false));
+        for i in 0..4 {
+            let f = up.flips(i);
+            assert_eq!([f.tap, f.head, f.body, f.tail], std::array::from_fn(|j| j == i));
+            assert_eq!(resolve(2.4, 1).flips(i), super::ColumnFlips::all(true));
+            assert_eq!(resolve(2.5, 0).flips(i), super::ColumnFlips::all(false));
+        }
+        let encoded = serde_json::to_value(&up).unwrap();
+        assert_eq!(serde_json::from_value::<ManiaLayout>(encoded).unwrap(), up);
+    }
 
     #[test]
     fn mania_stage_fields_keep_their_values_per_key_count() {

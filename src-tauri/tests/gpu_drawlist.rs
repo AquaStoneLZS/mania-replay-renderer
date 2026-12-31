@@ -1,7 +1,7 @@
 //! GPU draw-list generation acceptance (decision D11).
 //!
-//! The draw list is a line-by-line copy of `StageRenderer::draw`; these
-//! tests pin the copied semantics that matter visually: cap bottom-anchoring,
+//! The draw list shares the software renderer's stage and note walks.
+//! These tests check the GPU translation, including cap bottom-anchoring,
 //! LN body tile phase (viewport clipping must NOT re-anchor it), the four
 //! LN head states (completed vanish / dropped head gone), the tail vflip
 //! encoding and the transparent-texture skip. Geometry is asserted against
@@ -1497,4 +1497,104 @@ fn scorebar_texture_is_pre_rotated_ccw() {
         &[255, 0, 0, 255],
         "art 左上像素应旋转到左下（premultiplied 红不透明）"
     );
+}
+
+#[test]
+fn upside_down_notes_mirror_geometry_and_clip_the_other_end_of_the_tail() {
+    let notes = chart_notes("64,192,3000,128,0,3500:0:0:0:\n192,192,3400,1,0,0:0:0:0:");
+    let hit = HashSet::from([(0, 0)]);
+    let empty = HashSet::new();
+    for style in 0..=2 {
+        let mut skin = build_skin(&map_probe(vec![
+            ("mania-note1h.png", png(4, 4, [255; 4])),
+            ("mania-note1t.png", png(4, 4, [255; 4])),
+            ("mania-note1l.png", png(4, 2, [255; 4])),
+            ("mania-note2.png", png(8, 3, [255; 4])),
+        ]));
+        skin.layout.note_body_style = style;
+        let mut sprites = |time, up| {
+            skin.layout.upside_down = up;
+            let mut list = Vec::new();
+            build_frame_draw_list(&mut list, &skin, &notes, &hit, &hit, &empty, &empty, &empty,
+                &params(time, 1), GPU_TIER_FULL);
+            list.into_iter().filter(|s| s.tex > SLOT_STATIC).collect::<Vec<_>>()
+        };
+        for time in [3000.0, 3200.0, 3490.0, 3510.0] {
+            let down = sprites(time, false);
+            let up = sprites(time, true);
+            assert_eq!(down.len(), up.len());
+            assert!(up.len() >= 4);
+            for (d, u) in down.iter().zip(&up) {
+                assert_eq!(d.tex, u.tex);
+                assert_eq!(d.dst[0], u.dst[0]);
+                assert!(feq(d.dst[3], u.dst[3]));
+                assert!(feq(d.dst[1] + d.dst[3] + u.dst[1], 720.0), "down={d:?}, up={u:?}");
+                assert!(feq(d.uv[1], u.uv[3]) && feq(d.uv[3], u.uv[1]), "down={d:?}, up={u:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn upside_down_stage_mirrors_lights_barlines_and_keys_but_respects_key_art() {
+    let mut notes = chart_notes("64,192,3000,1,0,0:0:0:0:");
+    notes.barlines = vec![1000.0];
+    let empty = HashSet::new();
+    let render = |up: bool| {
+        let ini = format!("[General]\nVersion:2.5\n[Mania]\nKeys:4\nUpsideDown:{}\nKeysUnderNotes:1\n\
+            KeyImage0D:down\nKeyImage1:idle\nKeyFlipWhenUpsideDown1:0\n\
+            ColumnWidth:30,31,32,33\nLightPosition:400\nBarlineHeight:8", u8::from(up));
+        let probe = map_probe(vec![
+            ("skin.ini", ini.into_bytes()), ("down.png", png(4, 32, [255; 4])),
+            ("idle.png", png(4, 64, [255; 4])), ("mania-stage-light.png", png(4, 80, [90; 4])),
+            ("lightingN.png", png(20, 14, [255; 4])),
+        ]);
+        let skin = build_skin(&probe);
+        let mut p = params(1000.0, 1);
+        p.hit_elapsed_ms = vec![80.0];
+        let mut list = Vec::new();
+        build_frame_draw_list(&mut list, &skin, &notes, &empty, &empty, &empty, &empty, &empty, &p, GPU_TIER_FULL);
+        list
+    };
+    let (down, up) = (render(false), render(true));
+    assert_eq!((down.len(), up.len()), (8, 8));
+    for (i, (a, b)) in down.iter().zip(&up).enumerate().skip(1) {
+        assert_eq!(a.mode, b.mode);
+        assert_eq!(a.tint, b.tint);
+        assert_eq!((a.dst[0], a.dst[2], a.dst[3]), (b.dst[0], b.dst[2], b.dst[3]));
+        assert!(feq(a.dst[1] + a.dst[3] + b.dst[1], 720.0), "{i} {a:?} {b:?}");
+        assert_eq!(b.uv[1] > b.uv[3], matches!(i, 1 | 3));
+    }
+    assert_eq!(up[2].tex, SLOT_WHITE);
+    assert_eq!(up[3].dst[1], 0.0);
+    assert_eq!(up[4].dst[1], 0.0);
+}
+
+#[test]
+fn upside_down_hint_and_line_mirror_around_the_stage_centre() {
+    let notes = chart_notes("64,192,3000,1,0,0:0:0:0:");
+    let empty = HashSet::new();
+    let render = |up: bool| {
+        let ini = format!("[Mania]\nKeys:4\nUpsideDown:{}\nHitPosition:400\nStageHint:hint\n\
+            JudgementLine:1\nColourJudgementLine:255,0,0", u8::from(up));
+        let mut hint = image::RgbaImage::new(8, 20);
+        for (_, y, pixel) in hint.enumerate_pixels_mut() {
+            *pixel = image::Rgba(if y < 10 { [0, 200, 0, 255] } else { [0, 0, 255, 255] });
+        }
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        hint.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let probe = map_probe(vec![("skin.ini", ini.into_bytes()), ("hint.png", bytes.into_inner())]);
+        let loaded = skin::load_with(&probe, 4);
+        let mut cpu = osr_reply_loader::render::StageRenderer::with_probe(&loaded, &probe);
+        let mut p = params(1000.0, 0);
+        p.canvas_h = 768;
+        cpu.render(&notes, &empty, &empty, &empty, &empty, &empty, &p)
+    };
+    let (down, up) = (render(false), render(true));
+    assert_eq!(down.pixel(630, 632).unwrap().green(), 200);
+    assert!(down.pixel(630, 640).unwrap().red() > 200);
+    assert_eq!(down.pixel(630, 648).unwrap().blue(), 255);
+    for y in 620..660 {
+        assert_eq!(down.pixel(630, y), up.pixel(630, 767 - y), "{y}");
+    }
 }

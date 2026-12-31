@@ -36,6 +36,12 @@
 
 CPU 和 GPU 共用静态底图。按 lazer 源码 `osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyHitTarget.cs` 和 `osu.Game/Skinning/LegacyColourCompatibility.cs`，横线上缘位于 `HitPosition`，厚度为 768 高坐标系的 1 个单位，颜色的零透明度按不透明处理，再乘 0.9。按键和音符仍可遮挡横线。
 
+### 上卷
+
+按 [osu 官方 wiki](https://osu.ppy.sh/wiki/en/Skinning/skin.ini#mania) 的 `UpsideDown` 与翻图设置，以及 lazer 源码 `osu.Game.Rulesets.Mania/Skinning/Legacy/` 中的 `LegacyKeyArea.cs`、`LegacyHitTarget.cs`、`LegacyColumnBackground.cs`、`LegacyHitExplosion.cs`、`LegacyNotePiece.cs` 和 `LegacyBodyPiece.cs`，先在下卷坐标下计算距离、长条钉住位置、平铺相位与可见区，再把目标矩形映射到画面另一端。上卷时判定线在距顶端 `480 − HitPosition` 的位置，按键贴顶，列光围绕镜像后的 `LightPosition` 收缩，击打光以镜像后的判定线为中心。小节线随音符移动，背景与 HUD 保持原方向。换方向不修改判定时间或回放帧顺序。
+
+移动方向和贴图翻转分别计算。默认上卷翻转按键、单点、长条头和条身，尾图在原有翻转的基础上反向。2.5 及以上皮肤可以用 `KeyFlipWhenUpsideDown`、`NoteFlipWhenUpsideDown` 和逐列开关控制贴图方向。见[布局覆盖表](skin-layout-coverage.md)。旧皮肤与多个开关并存的细节仍需实机对照。
+
 ### 舞台前景与皮肤上隐
 
 按 osu 官方 wiki [mania-stage-bottom](https://osu.ppy.sh/wiki/en/Skinning/osu%21mania) 和 lazer 源码 `osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyStageForeground.cs`、`osu.Game.Rulesets.Mania/UI/Stage.cs`，`[Mania]` 的 `StageBottom`（默认 `mania-stage-bottom`）覆盖音符和键位，击打光效和 HUD 叠在前景之上。它随轨道水平居中，默认贴底，`UpsideDown: 1` 时贴顶。按 480 高的坐标系保留原图宽高，`@2x` 尺寸减半，不拉伸到轨道宽度。

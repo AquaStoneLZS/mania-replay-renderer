@@ -46,6 +46,11 @@ impl StageGeometry {
         Self { scale, widths, total_w, spacings, origin_x, stage_x }
     }
 
+    /// Project a downscroll rectangle without changing the scroll clock.
+    pub fn top(&self, y: f32, height: f32, up: bool) -> f32 {
+        if up { PLAYFIELD_H * self.scale - (y + height) } else { y }
+    }
+
     pub fn pixel_x(&self, offset: f32) -> f32 {
         self.origin_x + (self.stage_x + offset) * self.scale
     }

@@ -1,8 +1,8 @@
 # stable 皮肤布局字段覆盖表
 
-范围为 [`ManiaLayout`](../../src-tauri/src/skin/layout.rs) 的 **57 个字段**。其中 48 个来自 `[Mania]` 或对应键数，3 个来自 `[General]`，4 个来自 `[Fonts]`，2 个来自 `[Colours]`。一组列名计一个字段。这个数字不涵盖所有 `skin.ini` 键，也不能与贴图种类数相加。
+范围为 [`ManiaLayout`](../../src-tauri/src/skin/layout.rs) 的 **58 个字段**。其中 49 个来自 `[Mania]` 或对应键数，3 个来自 `[General]`，4 个来自 `[Fonts]`，2 个来自 `[Colours]`。一组列名或翻转设置计一个字段。这个数字不涵盖所有 `skin.ini` 键，也不能与贴图种类数相加。
 
-**54 个字段能沿代码追到资源选择、几何或绘制，3 个仅完成解析。** 仅解析的字段为 `ColumnRight`、`SpecialStyle` 和 `StageSeparation`。部分字段只影响特定场景、取值或图层，详见各行限制。
+**55 个字段能沿代码追到资源选择、几何或绘制，3 个仅完成解析。** 仅解析的字段为 `ColumnRight`、`SpecialStyle` 和 `StageSeparation`。部分字段只影响特定场景、取值或图层，详见各行限制。
 
 ## 如何沿代码核查
 
@@ -32,7 +32,8 @@
 | 12 | `SpecialStyle` | `special_style` | **仅解析**，区分 0、1、2 和对应的 None、Left、Right | 尚未按左右特殊键重排默认图片，显式列名按原列号读取 |
 | 13 | `StageSeparation` | `stage_separation` | **仅解析**，默认 40 | 当前 `StageGeometry` 只有一组连续列。单舞台画面无法验证双舞台间距 |
 | 14 | `KeysUnderNotes` | `keys_under_notes` | CPU 轨道与 GPU 列表选择在音符前或后画按键 | 用不透明交叠区检查遮挡。已有列表顺序断言 |
-| 15 | `UpsideDown` | `upside_down` | **部分生效**，前景贴顶，预警箭头镜像定位并翻转 | 这两个分支均有列表断言。未见整条轨道、按键和音符随该键反向 |
+| 15 | `UpsideDown` | `upside_down` | 上卷时按键与前景贴顶，判定线、音符、小节线、柱光和击打光效镜像定位，预警箭头翻转 | 对照上下卷位置、长条接缝和过持时的尾图裁剪。判定时间、列序和 HUD 不随方向改变 |
+| 58 | `KeyFlipWhenUpsideDown`、`NoteFlipWhenUpsideDown` 及逐列键 | `flip_settings` | 版本 2.5 起可关闭上卷时的贴图翻转。按键读取列号及按下态 `D`，音符读取列号以及长条 `H`、`L`、`T` | 开关仅影响图片朝向。分列配置覆盖全局值，按下态未指定时继承同列按键值。低版本忽略开关，沿用上卷默认翻转 |
 | 16 | `WidthForNoteHeightScale` | `width_for_note_height_scale` | `note_height_width` 取正有限值，否则取最窄有效列宽，再退到 30 | 比较非等宽列音符的共同高度和各自宽度。已有几何断言 |
 | 17 | `Colour{n}` | `column_colours` | `draw_lanes` 先用手动轨道颜色，再取皮肤 RGBA | 用可见背景测透明和半透明，有像素断言 |
 | 18 | `ColourColumnLine` | `column_line_colour` | `draw_lanes` 给所有分隔线着色 | 首项线宽需大于零，检查边界及透明度 |
@@ -46,7 +47,7 @@
 | 序号 | INI 键 | 字段 | 选择条件与绘制位置 | 判据或限制 |
 |---:|---|---|---|---|
 | 21 | `NoteBodyStyle` | `note_body_style` | 版本低于 2.5 强制拉伸。0 拉伸，1 从尾部平铺，其余从头部平铺 | 条纹贴图测裁切前后锚点。已有像素和列表断言 |
-| 22 | `NoteFlipWhenUpsideDownT` | `note_tail_flipped` | 版本低于 2.5 关闭，否则决定尾图是否垂直翻转 | 当前只读全局尾图键，未按列查找。已有方向断言 |
+| 22 | `NoteFlipWhenUpsideDownT` | `note_tail_flipped` | 决定尾图基础翻转，版本低于 2.5 关闭 | 上卷时再按第 58 项的尾图开关翻转，默认两次翻转相互抵消 |
 | 23 | `[General] AnimationFramerate` | `animation_framerate` | 正数用于按键、音符、长条头尾等，缺省按一秒播放一轮 | 用两帧异色图测换帧时刻。长条身、柱光、击打光与判定各有独立规则 |
 | 24 | `LightFramePerSecond` | `light_frame_per_second` | 仅控制 `StageLight` 动画，缺省或无法解析取 60，非正整数取 24 | 持续按键时比较同一时刻的柱光帧 |
 | 25 | `[General] Version` | `skin_version` | 控制长条、灯光缩放、预警箭头、倒数和选曲缩略图 | 测 2.2、2.4、2.5 边界。结算宽版另由顶层 INI 判断 |

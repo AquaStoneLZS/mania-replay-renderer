@@ -27,7 +27,7 @@ impl<T> Image<'_, T> {
 
 pub(crate) enum Op<'a, T> {
     Block([u8; 4], [f32; 4]),
-    Texture(&'a T, [f32; 4]),
+    Texture(&'a T, [f32; 4], bool),
     ColumnLight(&'a T, [f32; 4], f32),
     Glow(&'a T, [f32; 4], f32),
     Warnings,
@@ -50,6 +50,7 @@ pub(crate) fn walk<'a, T: 'a>(
     mut paint: impl FnMut(Op<'a, T>),
 ) {
     let scale = geometry.scale;
+    let top = |y, height| geometry.top(y, height, layout.upside_down);
     let width = |k: usize| geometry.widths[k] * scale;
     let pressed = |k: usize| p.pressed & (1 << k) != 0;
     if full && let Some(light) = frame(&ElementKind::StageLight, p.now_ms).filter(Image::visible) {
@@ -67,7 +68,7 @@ pub(crate) fn walk<'a, T: 'a>(
             };
             let h = height * alpha;
             if h >= 0.5 {
-                paint(Op::ColumnLight(light.texture, [x, bottom - h, width(k), h], alpha));
+                paint(Op::ColumnLight(light.texture, [x, top(bottom - h, h), width(k), h], alpha));
             }
         }
     }
@@ -87,7 +88,7 @@ pub(crate) fn walk<'a, T: 'a>(
             if cy < -height {
                 break;
             }
-            paint(Op::Block(layout.barline_colour, [columns[0], cy - height / 2.0, span, height]));
+            paint(Op::Block(layout.barline_colour, [columns[0], top(cy - height / 2.0, height), span, height]));
         }
     }
     if full {
@@ -109,10 +110,11 @@ pub(crate) fn walk<'a, T: 'a>(
                 match image {
                     Some(img) if img.visible() => {
                         let h = img.height as f32 / img.density() * (scale / 1.6);
-                        paint(Op::Texture(img.texture, [x, bottom - h, w, h]));
+                        let y = if layout.upside_down { 0.0 } else { bottom - h };
+                        paint(Op::Texture(img.texture, [x, y, w, h], layout.key_flipped(k, pressed(k))));
                     }
                     Some(img) if !img.paints => {}
-                    missing => paint(Op::Block(missing.map_or(fallback, |img| img.fallback), [x, bottom - w, w, w])),
+                    missing => paint(Op::Block(missing.map_or(fallback, |img| img.fallback), [x, top(bottom - w, w), w, w])),
                 }
             }
         }
@@ -126,7 +128,7 @@ pub(crate) fn walk<'a, T: 'a>(
     if full {
         if let Some(img) = frame(&ElementKind::StageBottom, p.now_ms).filter(Image::visible) {
             let dst = geometry.stage_bottom(img.width, img.height, img.is2x, layout.upside_down);
-            paint(Op::Texture(img.texture, dst));
+            paint(Op::Texture(img.texture, dst, false));
         }
         let mut holding = [false; crate::judge::MAX_KEYS];
         for &(_, k) in held.iter().chain(reheld) {
@@ -141,8 +143,8 @@ pub(crate) fn walk<'a, T: 'a>(
                 let w = layout.light_draw_units(units, widths.get(k).copied().unwrap_or(0.0), k) * scale;
                 let h = w * (img.height as f32 / img.width as f32);
                 let left = x + width(k) / 2.0 - w / 2.0;
-                let top = layout.hit_position * scale - h / 2.0;
-                paint(Op::Glow(img.texture, [left, top, w, h], alpha));
+                let y = top(layout.hit_position * scale, 0.0) - h / 2.0;
+                paint(Op::Glow(img.texture, [left, y, w, h], alpha));
             };
             if let Some(&t) = p.hit_elapsed_ms.get(k).filter(|&&t| t < 200.0) {
                 let alpha = ((t / 80.0).min(1.0) * ((200.0 - t) / 120.0).min(1.0)).clamp(0.0, 1.0);
