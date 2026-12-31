@@ -60,6 +60,8 @@ Playback shortcuts are suspended while a text field has focus.
 | Close the current panel (clears the settings search first) | `Esc` |
 
 ## Notes
+
+- **Hitsounds depend on the visual mode.** In lazer mode, preview and export support skin hitsounds, beatmap hitsounds and custom samples assigned to individual notes (keysounds). The renderer follows your local lazer setting for beatmap hitsounds. Stable mode supports upscroll skins but does not yet play per-note hitsounds. Neither mode adds mechanical keyboard sounds.
 1. **It does not start or exits immediately**: most likely the WebView2 runtime is missing. Install Microsoft's WebView2 Evergreen bootstrapper first.
 2. **Export is unavailable**: make sure the archive was fully extracted and `tools\ffmpeg` sits next to the exe.
 3. **lazer render mode is unavailable**: osu!lazer must be installed. Without it the app falls back to the stable mode and tells you.

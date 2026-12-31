@@ -350,7 +350,39 @@ pub(crate) fn decode_pixmap_uncached(bytes: &[u8]) -> Option<Pixmap> {
 /// the CPU and GPU tables only while building one session.
 pub(crate) struct SkinPixels<'a> {
     probe: crate::skin::elements::Probe<'a>,
-    files: std::collections::HashMap<String, Option<Arc<Pixmap>>>,
+    files: std::collections::HashMap<String, Option<DecodedImage>>,
+}
+
+struct DecodedImage {
+    pixels: Arc<Pixmap>,
+    stats: std::cell::OnceCell<PixelStats>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PixelStats {
+    pub opaque_ratio: f32,
+    pub paints_any: bool,
+}
+
+impl PixelStats {
+    pub fn new(pm: Option<&Pixmap>) -> Self {
+        let Some(pm) = pm else { return Self { opaque_ratio: 1.0, paints_any: true } };
+        let (pixels, _) = pm.data().as_chunks::<4>();
+        let covered = pixels.iter().filter(|px| px[3] > 10).count();
+        Self {
+            opaque_ratio: covered as f32 / pixels.len() as f32,
+            paints_any: covered > 0 || pixels.iter().any(|px| px[3] > 0),
+        }
+    }
+
+    fn for_kind(mut self, kind: &ElementKind, pm: &Pixmap) -> Self {
+        // Multiplicative white is neutral. A shared key or note texture
+        // using these same bytes must still paint its white pixels.
+        if matches!(kind, ElementKind::StageLight) {
+            self.paints_any = pm.data().as_chunks::<4>().0.iter().any(|px| *px != [px[3]; 4]);
+        }
+        self
+    }
 }
 
 impl<'a> SkinPixels<'a> {
@@ -358,53 +390,44 @@ impl<'a> SkinPixels<'a> {
         Self { probe, files: Default::default() }
     }
 
-    pub(crate) fn get(&mut self, name: &str) -> Option<Arc<Pixmap>> {
-        if let Some(pm) = self.files.get(name) {
-            return pm.clone();
+    fn file(&mut self, name: &str) -> Option<&DecodedImage> {
+        if !self.files.contains_key(name) {
+            let image = (self.probe)(name).and_then(|bytes| decode_pixmap_bytes(&bytes))
+                .map(|pixels| DecodedImage { pixels, stats: Default::default() });
+            self.files.insert(name.to_owned(), image);
         }
-        let pm = (self.probe)(name).and_then(|bytes| decode_pixmap_bytes(&bytes));
-        self.files.insert(name.to_owned(), pm.clone());
-        pm
+        self.files[name].as_ref()
     }
 
-    pub(crate) fn element(&mut self, kind: &ElementKind, name: &str) -> Option<Arc<Pixmap>> {
-        self.get(name).or_else(|| {
+    pub(crate) fn get(&mut self, name: &str) -> Option<Arc<Pixmap>> {
+        self.file(name).map(|image| Arc::clone(&image.pixels))
+    }
+
+    pub(crate) fn element(&mut self, kind: &ElementKind, name: &str) -> (Option<Arc<Pixmap>>, PixelStats) {
+        let Some(image) = self.file(name) else {
             eprintln!("warning: element {kind:?} failed to decode ({name}), using fallback colour");
-            None
-        })
+            return (None, PixelStats::new(None));
+        };
+        let stats = image.stats.get_or_init(|| PixelStats::new(Some(&image.pixels)));
+        (Some(Arc::clone(&image.pixels)), stats.for_kind(kind, &image.pixels))
+    }
+
+    fn texture(&mut self, kind: &ElementKind, name: &str) -> Texture {
+        let (pm, stats) = self.element(kind, name);
+        Texture::new(kind, name, pm, stats)
     }
 }
 
-/// Element texture + its load-time metadata (fallback colour, @2x marker,
-/// opacity stats). One source of truth for statics and animation frames
-/// alike.
-fn build_texture(kind: &ElementKind, name: &str, pixmap: Option<Arc<Pixmap>>) -> Texture {
-    let fallback = fallback_color(kind);
-    let is2x = name.to_lowercase().contains("@2x");
-    let opaque_ratio = pixmap.as_ref().map_or(1.0, |pm| {
-        let d = pm.data();
-        let n = d.len() / 4;
-        if n == 0 {
-            1.0
-        } else {
-            d.chunks_exact(4).filter(|px| px[3] > 10).count() as f32 / n as f32
+impl Texture {
+    fn new(kind: &ElementKind, name: &str, pixmap: Option<Arc<Pixmap>>, stats: PixelStats) -> Self {
+        Self {
+            pixmap,
+            fallback: fallback_color(kind),
+            is2x: name.to_lowercase().contains("@2x"),
+            opaque_ratio: stats.opaque_ratio,
+            paints_any: stats.paints_any,
         }
-    });
-    // For a multiplicative stage light, premultiplied white (RGB = A)
-    // stays white through bilinear sampling and fading, so its factor
-    // is 255 / 255. All other elements still count any nonzero alpha.
-    let paints_any = pixmap
-        .as_ref()
-        .map(|pm| {
-            let (pixels, _) = pm.data().as_chunks::<4>();
-            if matches!(kind, ElementKind::StageLight) {
-                pixels.iter().any(|px| *px != [px[3]; 4])
-            } else {
-                pixels.iter().any(|px| px[3] > 0)
-            }
-        })
-        .unwrap_or(true); // fallback colour block paints
-    Texture { pixmap, fallback, is2x, opaque_ratio, paints_any }
+    }
 }
 
 fn blend_light(
@@ -470,8 +493,7 @@ impl StageRenderer {
                 .iter()
                 .map(|name| {
                     let name = name.to_string_lossy().to_string();
-                    let pixmap = pixels.element(kind, &name);
-                    build_texture(kind, &name, pixmap)
+                    pixels.texture(kind, &name)
                 })
                 .collect();
             anims.insert(kind.clone(), ElementAnim { frames: decoded, timing });
@@ -483,8 +505,7 @@ impl StageRenderer {
                 continue;
             }
             let name = name.to_string_lossy();
-            let pixmap = pixels.element(kind, &name);
-            textures.insert(kind.clone(), build_texture(kind, &name, pixmap));
+            textures.insert(kind.clone(), pixels.texture(kind, &name));
         }
         // 谱面 BG（hub 域 L0：伪键 __bg__.png；None = 无 BG）。
         let bg_image = pixels.get("__bg__.png");
@@ -1587,6 +1608,33 @@ impl NoteData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_file_retains_separate_light_and_key_visibility() {
+        let mut image = Pixmap::new(2, 1).unwrap();
+        image.data_mut().copy_from_slice(&[255; 8]);
+        let png = image.encode_png().unwrap();
+        let reads = std::cell::Cell::new(0);
+        let probe = |_: &str| {
+            reads.set(reads.get() + 1);
+            Some(png.clone())
+        };
+        let mut pixels = SkinPixels::new(&probe);
+        for _ in 0..2 {
+            let light = pixels.texture(&ElementKind::StageLight, "shared.png");
+            let key = pixels.texture(&ElementKind::Key { column: 0 }, "shared.png");
+            assert!(!light.paints_any && key.paints_any);
+            assert_eq!(light.opaque_ratio, 1.0);
+            assert!(Arc::ptr_eq(light.pixmap.as_ref().unwrap(), key.pixmap.as_ref().unwrap()));
+        }
+        assert_eq!(reads.get(), 1);
+    }
+
+    fn build_texture(kind: &ElementKind, name: &str, pixmap: Option<Arc<Pixmap>>) -> Texture {
+        let stats = PixelStats::new(pixmap.as_deref());
+        let stats = pixmap.as_ref().map_or(stats, |pm| stats.for_kind(kind, pm));
+        Texture::new(kind, name, pixmap, stats)
+    }
 
     #[test]
     fn judgement_line_overlays_the_hint_only_inside_the_stage() {

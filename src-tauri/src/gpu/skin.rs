@@ -1,16 +1,13 @@
 //! The GPU pipeline's view of a loaded skin (decision D11): the resolved
 //! layout plus, per element, texture metadata and the premultiplied RGBA
-//! bytes for the upload. Mirrors the private `Texture` table inside
-//! [`crate::render::StageRenderer`] — formulas copied verbatim (the
-//! duplication is deliberate; the CPU renderer stays the reference), while
-//! the decode helpers themselves are shared (`render::decode_pixmap_bytes`
-//! etc.) so there is exactly one decode path.
+//! bytes for the upload. The software and GPU painters share decoded
+//! files and coverage measurements while constructing a session.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use tiny_skia::Pixmap;
 
-use crate::render::{fallback_color, SkinPixels};
+use crate::render::{fallback_color, PixelStats, SkinPixels};
 use crate::skin::{ElementKind, LoadedSkin};
 
 /// Metadata for one skin texture as the draw-list builder needs it.
@@ -233,7 +230,7 @@ impl GpuSkin {
             let mut metas = Vec::with_capacity(frames.len());
             for name in frames {
                 let name = name.to_string_lossy().to_string();
-                let pixmap = pixels.element(kind, &name);
+                let (pixmap, stats) = pixels.element(kind, &name);
                 // 血条贴图：横美术预旋转 CCW 90°（stable mania 竖置语义），
                 // 装载期转置绕开 shader 两角 uv 模型表达不了旋转的限制。
                 let pixmap =
@@ -241,7 +238,7 @@ impl GpuSkin {
                 metas.push(self::meta_from_pixmap(
                     kind,
                     &name,
-                    pixmap,
+                    pixmap, stats,
                     &mut next_slot,
                     &mut uploads,
                 ));
@@ -254,9 +251,9 @@ impl GpuSkin {
             if anims.contains_key(kind) {
                 continue;
             }
-            let pixmap = pixels.element(kind, &name);
+            let (pixmap, stats) = pixels.element(kind, &name);
             let pixmap = pixmap.map(|pm| rotate_scorebar(kind, pm));
-            let meta = self::meta_from_pixmap(kind, &name, pixmap, &mut next_slot, &mut uploads);
+            let meta = self::meta_from_pixmap(kind, &name, pixmap, stats, &mut next_slot, &mut uploads);
             textures.insert(kind.clone(), meta);
         }
         let stand_in = !textures.get(&ElementKind::WarningArrow).is_some_and(|m| m.decoded);
@@ -404,7 +401,8 @@ impl GpuSkin {
         if pm.is_none() {
             eprintln!("warning: failed to decode results badge {name}");
         }
-        let meta = meta_from_pixmap(&kind, name, pm, &mut self.next_slot, &mut self.uploads);
+        let stats = PixelStats::new(pm.as_deref());
+        let meta = meta_from_pixmap(&kind, name, pm, stats, &mut self.next_slot, &mut self.uploads);
         let decoded = meta.decoded;
         self.textures.insert(kind, meta);
         decoded
@@ -425,6 +423,7 @@ impl GpuSkin {
         let mut slot = old.slot;
         *old = meta_common(
             Some(rotate_scorebar(kind, pm.into())),
+            None,
             &mut slot,
             &mut self.uploads,
             old.fallback,
@@ -487,11 +486,13 @@ fn meta_from_pixmap(
     kind: &ElementKind,
     name: &str,
     pixmap: Option<Arc<Pixmap>>,
+    stats: PixelStats,
     next_slot: &mut u32,
     uploads: &mut Vec<(u32, Arc<Pixmap>)>,
 ) -> GpuTextureMeta {
     meta_common(
         pixmap,
+        Some(stats),
         next_slot,
         uploads,
         fallback_color(kind),
@@ -505,32 +506,18 @@ fn meta_from_pixmap_kindless(
     next_slot: &mut u32,
     uploads: &mut Vec<(u32, Arc<Pixmap>)>,
 ) -> GpuTextureMeta {
-    meta_common(Some(pm), next_slot, uploads, [0, 0, 0, 0], false)
+    meta_common(Some(pm), None, next_slot, uploads, [0, 0, 0, 0], false)
 }
 
 fn meta_common(
     pixmap: Option<Arc<Pixmap>>,
+    stats: Option<PixelStats>,
     next_slot: &mut u32,
     uploads: &mut Vec<(u32, Arc<Pixmap>)>,
     fallback: [u8; 4],
     is2x: bool,
 ) -> GpuTextureMeta {
-    let opaque_ratio = pixmap.as_ref().map_or(1.0, |pm| {
-        let d = pm.data();
-        let n = d.len() / 4;
-        if n == 0 {
-            1.0
-        } else {
-            d.chunks_exact(4).filter(|px| px[3] > 10).count() as f32 / n as f32
-        }
-    });
-    // Same predicate as paints_anything(): ANY alpha > 0 (not the
-    // >10 cutoff of opaque_ratio) — the skip decision never flips
-    // on alpha 1..=10 pixels.
-    let paints_any = pixmap
-        .as_ref()
-        .map(|pm| pm.data().chunks_exact(4).any(|px| px[3] > 0))
-        .unwrap_or(true); // fallback colour block paints
+    let PixelStats { opaque_ratio, paints_any } = stats.unwrap_or_else(|| PixelStats::new(pixmap.as_deref()));
     let slot = *next_slot;
     *next_slot += 1;
     let decoded = pixmap.is_some();

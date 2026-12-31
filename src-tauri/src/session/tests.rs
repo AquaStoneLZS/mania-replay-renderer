@@ -1164,3 +1164,74 @@ fn history_observes_backwards_polls_and_strict_lazer_expiry() {
         }
     }
 }
+
+#[test]
+fn lazer_chart_is_reused_for_sample_queries_and_released_with_the_scene() {
+    use crate::lazer_play::{SceneSpec, spec::StageSpec};
+    let mut s = replay_session();
+    assert!(s.lazer.chart.is_none());
+    s.set_render_mode(RenderMode::Lazer);
+    let scene = || SceneSpec::new(StageSpec::unskinned(4), Default::default());
+    s.set_lazer_scene(scene()).unwrap();
+    let allocation = s.lazer.chart.as_ref().unwrap().hit_objects.as_ptr();
+    s.gameplay_audio();
+    s.set_lazer_scene(scene()).unwrap();
+    assert_eq!(s.lazer.chart.as_ref().unwrap().hit_objects.as_ptr(), allocation);
+    s.release_lazer_preview();
+    assert!(s.lazer.chart.is_none());
+    assert!(s.gameplay_audio().cues.is_empty());
+}
+
+// Test-only skin element: an accuracy bar above the playfield. It reads
+// the existing chart clock and emits one sprite into the normal GPU list.
+fn accuracy_bar(session: &RenderSession, time: f32) -> Option<crate::gpu::Sprite> {
+    let image = session.gpu_skin.meta_dynamic("accuracy-fill")?;
+    let score = session.score_at(time);
+    if score.counts.iter().sum::<u32>() == 0 {
+        return None;
+    }
+    Some(crate::gpu::Sprite {
+        tex: image.slot,
+        dst: [48.0, 180.0, (256.0 * score.acc) as f32, 12.0],
+        uv: [0.0, 0.0, 1.0, 1.0],
+        tint: [1.0; 4],
+        angle: 0.0,
+        mode: crate::gpu::SpriteBlend::Normal,
+    })
+}
+
+#[test]
+#[ignore = "requires a native GPU adapter"]
+fn read_only_skin_overlay_draws_in_the_existing_frame_and_can_be_removed() {
+    let mut s = replay_session();
+    let mut gpu = crate::gpu::offscreen::OffscreenRenderer::new().unwrap();
+    let mut render = |session: &RenderSession| {
+        gpu.submit(session.gpu_frame().unwrap()).unwrap();
+        let mut rgba = Vec::new();
+        assert!(gpu.write_oldest(&mut rgba).unwrap());
+        rgba
+    };
+    assert!(accuracy_bar(&s, 15000.0).is_none());
+    let mut fill = tiny_skia::Pixmap::new(4, 1).unwrap();
+    fill.fill(tiny_skia::Color::from_rgba8(20, 180, 140, 255));
+    s.gpu_skin.add_dynamic("accuracy-fill", fill);
+    assert!(accuracy_bar(&s, s.play_start_ms()).is_none());
+    for mode in ["v1", "v2", "lazer"] {
+        s.set_score_mode(mode).unwrap();
+        for t in [15000.0, 27000.0, 15000.0] {
+            s.prepare_gpu(SceneFrame::Play(t));
+            let before = s.render_state();
+            let original = render(&s);
+            let bar = accuracy_bar(&s, t).unwrap();
+            assert_eq!(bar.dst[2], (s.current_score().acc * 256.0) as f32);
+            s.gpu_draw_list.push(bar);
+            let with_bar = render(&s);
+            assert_ne!(original, with_bar);
+            let i = (185 * 1920 + 55) * 4;
+            assert_eq!(&with_bar[i..i + 4], &[20, 180, 140, 255]);
+            s.gpu_draw_list.pop();
+            assert_eq!(render(&s), original);
+            assert_eq!(s.render_state(), before);
+        }
+    }
+}

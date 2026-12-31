@@ -28,6 +28,7 @@ pub(super) fn animation_frames<'a>(
 pub(super) struct LazerState {
     pub(super) scene: Option<crate::lazer_play::LazerPlay>,
     pub(super) chart_text: String,
+    pub(super) chart: Option<Beatmap>,
     /// Hold note states from the judge's events, keyed (head row, column).
     holds: HashMap<(usize, usize), crate::lazer_play::HoldState>,
     /// When each hold was held, keyed as `holds`.
@@ -65,6 +66,7 @@ impl LazerState {
         LazerState {
             scene: None,
             chart_text: chart_text.to_string(),
+            chart: None,
             holds: HashMap::new(),
             intervals: HashMap::new(),
             results: Vec::new(),
@@ -184,6 +186,7 @@ impl RenderSession {
     pub(crate) fn release_lazer_preview(&mut self) {
         let lazer = &mut self.lazer;
         lazer.scene = None;
+        lazer.chart = None;
         lazer.select_cache = None;
         lazer.pp_difficulty = None;
         lazer.completed_at = None;
@@ -201,22 +204,26 @@ impl RenderSession {
         if spec.stage.columns.len() != self.notes.keys {
             return Err(format!("lazer scene: {} columns for a {}K chart", spec.stage.columns.len(), self.notes.keys));
         }
-        let chart = Beatmap::parse(&self.lazer.chart_text).map_err(|e| format!("chart: {e}"))?;
+        // Hold the chart only while the scene and its samples need it.
+        if self.lazer.chart.is_none() {
+            self.lazer.chart = Some(Beatmap::parse(&self.lazer.chart_text).map_err(|e| format!("chart: {e}"))?);
+        }
+        self.lazer.cancel_tiles();
+        let chart = self.lazer.chart.as_ref().unwrap();
         let new_difficulty = spec.hud.uses_pp() && self.lazer.pp_difficulty.is_none();
         if new_difficulty {
             self.lazer.hud_events.clear();
             self.lazer.pp_difficulty = Some(crate::lazer_play::difficulty::Difficulty::new(
-                &chart, self.lazer.pp_mods.rate,
+                chart, self.lazer.pp_mods.rate,
             ));
         }
-        self.lazer.cancel_tiles();
         let assets = self.gpu_skin.load_lazer_assets(&mut spec);
         // Key presses stay in their recorded columns (Mirror and Random
         // move the notes only, as the judge does).
         let mut scene = crate::lazer_play::LazerPlay::new(
             spec,
             assets,
-            &chart,
+            chart,
             &self.lazer.chart_text,
             f64::from(self.rate),
             &animation_frames(self.judge.set, &self.stable_frames, &self.key_events),

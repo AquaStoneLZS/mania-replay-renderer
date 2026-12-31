@@ -45,8 +45,8 @@ impl RenderSession {
             return GameplayAudio::default();
         };
         let spec = scene.spec();
-        let Ok(chart) = Beatmap::parse(&self.lazer.chart_text) else { return GameplayAudio::default() };
-        let objects = chart_samples(&chart, &self.lazer.chart_text, &self.columns);
+        let Some(chart) = &self.lazer.chart else { return GameplayAudio::default() };
+        let objects = chart_samples(chart, &self.lazer.chart_text, &self.columns);
         let sounds: std::collections::HashMap<_, _> = spec.sounds.hit.iter().cloned().collect();
 
         // How the judge settled each object, and which presses judged.
@@ -92,7 +92,7 @@ impl RenderSession {
             time: c.time, sound: c.sound, gain: balance_gains(c.balance).map(|g| (g * c.volume * gain) as f32), rate: 1.0,
         }).collect();
         if self.lazer_rate_mod().is_some_and(|m| m.acronym == "NC") {
-            let points = crate::lazer_play::timing::ControlPoints::from_chart(&chart);
+            let points = crate::lazer_play::timing::ControlPoints::from_chart(chart);
             let jump = self.skip.and_then(|skip| skip.jump);
             let beats = nightcore_cues(
                 &points, plays_hats(&self.lazer.chart_text), f64::from(self.play_start_ms), f64::from(self.duration_ms()), jump,
