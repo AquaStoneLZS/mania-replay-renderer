@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>4K · tosu v2</title>
+<style>
+  body { margin: 0; color: #eff9fd; font: 600 24px 'Segoe UI', sans-serif; }
+  aside { position: absolute; left: 1510px; top: 288px; width: 256px;
+    padding: 26px; background: #141e30ed; border-radius: 22px; }
+  header { font-size: 15px; letter-spacing: 3px; color: #80e4d2; }
+  #acc { text-align: center; font-size: 48px; margin: 12px 0; }
+  div { display: flex; justify-content: space-between; line-height: 42px; }
+  span { color: #92a9c7; font-weight: 500; font-size: 18px; }
+  footer { display: flex; gap: 10px; margin-top: 22px; }
+  i { width: 56px; height: 44px; border-radius: 8px; background: #344766; }
+  .down { background: #80e4d2; box-shadow: inset 0 -5px #339689; }
+  #centre { position: absolute; left: 959px; top: 250px; width: 2px; height: 48px; background: #80e4d2; }
+</style>
+<aside>
+  <header>4K &nbsp; / &nbsp; ACCURACY %</header>
+  <section id="acc"></section>
+  <div><span>MAX</span><b id="max"></b></div>
+  <div><span>300</span><b id="great"></b></div>
+  <div><span>200</span><b id="good"></b></div>
+  <div><span>100</span><b id="ok"></b></div>
+  <div><span>50</span><b id="meh"></b></div>
+  <div><span>MISS</span><b id="miss"></b></div>
+  <footer><i></i><i></i><i></i><i></i></footer>
+</aside>
+<div id="centre"></div>
+<script>
+  const fields = ['geki', '300', 'katu', '100', '50', '0'];
+  const api = 'ws://' + location.host + '/websocket/v2';
+  new WebSocket(api).onmessage = e => {
+    const { play } = JSON.parse(e.data);
+    if (!play) return;
+    document.querySelector('#acc').textContent = play.accuracy.toFixed(2);
+    document.querySelectorAll('b').forEach((el, i) => el.textContent = play.hits[fields[i]]);
+  };
+  new WebSocket(api + '/precise').onmessage = e => {
+    const mask = JSON.parse(e.data).clock?.maniaReplayMask || 0;
+    document.querySelectorAll('i').forEach((el, i) => el.classList.toggle('down', !!(mask & (1 << i))));
+  };
+</script>

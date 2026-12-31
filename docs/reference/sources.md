@@ -66,6 +66,9 @@
 
 ## 其它
 
+- [tosu](https://github.com/tosuapp/tosu) 仅参考 v2 WebSocket 的数据字段。转换器和示例独立实现，用户页面、字体和生成的图集留在本机。`clock.maniaReplayMask` 是按键适配扩展。
+- [playwright-core](https://github.com/microsoft/playwright)（Apache-2.0）和 [pngjs](https://github.com/pngjs/pngjs)（MIT）仅供可选的 `tools/tosu/pack.cjs` 在本机控制 Edge 和拼接 PNG。渲染器不链接这些库，发布包不附带库或浏览器。
+
 - [osu! skinning wiki](https://osu.ppy.sh/wiki/en/Skinning/skin.ini)：skin.ini `[Mania]` 段官方规格
 - [AngelCode BMFont 二进制格式](https://www.angelcode.com/products/bmfont/doc/file_format.html)：lazer 的 Torus 等位图字（`.bin`）按此规格解析（`framework::bmfont`）
 - [dotnet/runtime](https://github.com/dotnet/runtime)（MIT）的 `System.Resources.ResourceReader`：只看 `.resources` 二进制表的格式（`lazer::localisation` 自写解析器），不搬代码

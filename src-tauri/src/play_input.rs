@@ -21,6 +21,23 @@ pub(crate) fn read_skin_files(
     songselect: &crate::songselect_data::SongSelect,
     mut consume: impl FnMut(Option<skin::ElementKind>, String, Vec<u8>),
 ) -> Result<(), String> {
+    // A converted HUD is opt-in and atomic. Never mix files across layers.
+    if let Some(dir) = stack.tosu_hud.as_ref().filter(|_| loaded.layout.keys == 4) {
+        use crate::gpu::tosu::{ATLAS, LAYOUT, MAX_JSON, MAX_PNG};
+        use std::io::Read;
+        let read = |name: &str, limit: usize| -> Result<Vec<u8>, String> {
+            let mut bytes = Vec::new();
+            std::fs::File::open(dir.join(name))
+                .and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut bytes))
+                .map_err(|e| format!("{name}: {e}"))?;
+            Ok(bytes)
+        };
+        let layout = read("tosu-hud.json", MAX_JSON)?;
+        let png = read("tosu-hud.png", MAX_PNG)?;
+        crate::gpu::tosu::check_size(&layout, &png)?;
+        consume(None, LAYOUT.to_owned(), layout);
+        consume(None, ATLAS.to_owned(), png);
+    }
     let mut unused = 0u8;
     for grade in 0..6 {
         if !songselect.needs_texture(&skin::ElementKind::RankingGradeSmall { grade }) {
@@ -256,6 +273,35 @@ fn chart_entries(
     // 目录序不稳定（写入/索引顺序）：按文件名排序保确定性。
     out.sort_by(|a, b| a.filename.cmp(&b.filename));
     out
+}
+
+#[test]
+fn tosu_payload_preserves_the_small_grade_mask() {
+    use crate::gpu::tosu::{ATLAS, LAYOUT};
+    use std::{collections::HashMap, fs};
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../temp")
+        .join(format!("tosu-grades-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let layout = br#"{"version":1,"background":[0,0,1920,1080],"numbers":[]}"#;
+    let png = tiny_skia::Pixmap::new(1920, 1080).unwrap().encode_png().unwrap();
+    fs::write(dir.join("tosu-hud.json"), layout).unwrap();
+    fs::write(dir.join("tosu-hud.png"), &png).unwrap();
+    let stack = skin::SkinStack::new(std::slice::from_ref(&dir));
+    let select = crate::songselect_data::SongSelect {
+        payload: serde_json::json!({ "scores": [{ "grade": 2 }] }),
+        ..Default::default()
+    };
+    for keys in [4, 7] {
+        let mut files = HashMap::new();
+        read_skin_files(&stack, stack.load(keys), &select, |_, name, bytes| {
+            files.insert(name, bytes);
+        }).unwrap();
+        assert_eq!(files[skin::UNUSED_SMALL_GRADES], [0b11_1011]);
+        assert_eq!(files.get(LAYOUT).map(Vec::as_slice), (keys == 4).then_some(layout.as_slice()));
+        assert_eq!(files.get(ATLAS), (keys == 4).then_some(&png));
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(test)]

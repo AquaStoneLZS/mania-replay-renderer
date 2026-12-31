@@ -62,6 +62,12 @@ lazer 列表中两处传统皮肤分别为 `stable:local:<目录名>` 和 `stabl
 - 结算页用新版还是旧版布局，看最上层皮肤的 `Version`：大于 1.0 用新版；没有 `skin.ini` 按最新版，有 `skin.ini` 但没写 `Version` 按 1.0（stable 实机行为）。
 - 结算页和选曲页共用返回键。优先使用自定义 `menu-back`（含动画帧和透明占位），按原尺寸贴左下角。`pause-back` 只用于暂停菜单（stable 实机录像反推）。
 
+### 可选的 tosu 面板
+
+顶层目录含 `tosu-hud.json` 时，`SkinStack` 将其视作[独立面板](../../tools/tosu/README.md)。包含该标记的目录不参与普通皮肤查找，低优先级的面板也不生效。这样占位的 `skin.ini` 不会改变结算版本、分数字形和间距。
+
+4K 的 `play_input::read_skin_files` 从同一目录限长读取 JSON 和 PNG，使用独立的 `__tosu__/` 前缀传入会话。渲染器只解析静态数据。原生与 WASM 在 `gpu::tosu` 里校验图片尺寸、版本和贴图矩形，登记一张动态纹理。stable 游玩段从 `FrameParams` 读取当前按键和判定快照，偏移条使用 `score_meter::History` 的有符号误差。回拖沿用会话已有的清空和重建过程。
+
 ## 6. 三层回退（D8）
 
 | 层 | 做什么 | 在哪 |

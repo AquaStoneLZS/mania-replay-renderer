@@ -17,7 +17,9 @@ impl RenderSession {
                 if let Some(skip) = self.skip {
                     skip.draw_button(&mut self.gpu_draw_list, &self.gpu_skin, now, start, rate, self.aspect.width() as f32);
                 }
-                self.draw_scoreboard(ms);
+                if !self.gpu_skin.tosu.as_ref().is_some_and(|hud| hud.hide_leaderboard) {
+                    self.draw_scoreboard(ms);
+                }
                 self.blend_select_exit(ms);
                 if let Some(skip) = self.skip {
                     skip.draw_flash(&mut self.gpu_draw_list, now, start, rate, self.aspect.width() as f32);
@@ -120,7 +122,13 @@ impl RenderSession {
         } else {
             self.build_stage(&params);
             if self.gpu_tier == crate::gpu::GPU_TIER_FULL {
-                self.draw_meter(now_ms, width);
+                if let Some(hud) = &self.gpu_skin.tosu {
+                    hud.draw(&mut self.gpu_draw_list, &params, &self.score.meter_history,
+                        now_ms - self.now_offset_ms, self.rate);
+                }
+                if !self.gpu_skin.tosu.as_ref().is_some_and(|hud| hud.replaces_meter()) {
+                    self.draw_meter(now_ms, width);
+                }
             }
             if now_ms > tail_fade_start {
                 let f = 1.0 - (now_ms - tail_fade_start) / (tail_fade_end - tail_fade_start);

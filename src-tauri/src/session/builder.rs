@@ -108,6 +108,9 @@ impl RenderSession {
             gpu_skin.add_dynamic("__bg__", bg);
         }
         drop(pixels);
+        if keys == 4 {
+            gpu_skin.tosu = crate::gpu::tosu::load(images, &mut gpu_skin)?;
+        }
         let player_name = replay.map_or("osu!", |r| r.player_name.as_str());
         let info = super::selection::SceneInfo {
             chart: &chart,

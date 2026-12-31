@@ -19,6 +19,7 @@ pub(crate) struct History {
 
 struct ErrorMark {
     time: f32,
+    delta_ms: f32,
     offset: f32,
     from: f32,
     to: f32,
@@ -54,7 +55,14 @@ impl History {
         let (from, last) = self.errors.last().map_or((0.0, 0.0), |mark| {
             (mark.arrow(event.time), mark.to)
         });
-        self.errors.push(ErrorMark { time: event.time, offset, from, to: last * 0.8 + offset * 0.2 });
+        self.errors.push(ErrorMark { time: event.time, delta_ms: delta, offset, from, to: last * 0.8 + offset * 0.2 });
+    }
+
+    // Event times follow the chart. Judgement errors already use real milliseconds.
+    pub(super) fn recent_errors(&self, now: f32, rate: f32) -> impl Iterator<Item = (f32, f32)> + '_ {
+        let start = self.errors.partition_point(|m| m.time <= now - 1000.0 * rate);
+        self.errors[start..].iter().take_while(move |m| m.time <= now)
+            .map(move |m| ((now - m.time) / rate, m.delta_ms))
     }
 
     /// Draws the bottom meter. Geometry and blending follow the original
@@ -165,7 +173,7 @@ fn idle_fade(age: f32) -> f32 {
     (1.0 - (age - 4_000.0).max(0.0) / 416.67).max(0.0)
 }
 
-fn rect(out: &mut Vec<Sprite>, dst: [f32; 4], rgb: [u8; 3], alpha: f32, mode: SpriteBlend) {
+pub(super) fn rect(out: &mut Vec<Sprite>, dst: [f32; 4], rgb: [u8; 3], alpha: f32, mode: SpriteBlend) {
     let [r, g, b] = rgb.map(|c| f32::from(c) * alpha / 255.0);
     out.push(Sprite {
         tex: SLOT_WHITE,
@@ -189,7 +197,20 @@ mod tests {
     }
 
     fn mark(time: f32, offset: f32) -> ErrorMark {
-        ErrorMark { time, offset, from: 0.0, to: offset * 0.2 }
+        ErrorMark { time, delta_ms: 0.0, offset, from: 0.0, to: offset * 0.2 }
+    }
+
+    #[test]
+    fn tosu_uses_real_age_and_preserves_the_signed_error() {
+        let mut history = History::default();
+        history.errors = [0.0, 750.0, 1500.0, 1550.0].map(|time| ErrorMark {
+            delta_ms: -23.0, ..mark(time, 0.0)
+        }).into();
+        assert_eq!(history.recent_errors(1500.0, 1.5).collect::<Vec<_>>(),
+            [(500.0, -23.0), (0.0, -23.0)]);
+        assert_eq!(history.recent_errors(1500.0, 0.75).collect::<Vec<_>>(), [(0.0, -23.0)]);
+        history.clear();
+        assert_eq!(history.recent_errors(1500.0, 1.0).count(), 0);
     }
 
     #[test]
