@@ -501,13 +501,7 @@ impl WasmPreview {
         self.session.cpu_frame().map_or(0, |pm| pm.height())
     }
 
-    /// The gain of lazer's UI samples relative to the music.
-    #[wasm_bindgen(js_name = lazerEffectGain)]
-    pub fn lazer_effect_gain(&self) -> f64 {
-        self.session.lazer_effect_gain()
-    }
-
-    /// The lazer scene's gameplay samples (JSON `GameplayAudio`).
+    /// Gameplay and storyboard cues on the shared chart clock.
     #[wasm_bindgen(js_name = gameplayAudio)]
     pub fn gameplay_audio(&self) -> String {
         serde_json::to_string(&self.session.gameplay_audio()).unwrap_or_else(|_| "{}".into())

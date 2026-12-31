@@ -86,6 +86,7 @@ pub fn write_pcm(
     applause: Option<&DecodedAudio>,
     opening: &[Cue<'_>],
     gameplay: &[Cue<'_>],
+    volumes: crate::shell::volumes::Volumes,
     path: &Path,
     cancelled: &AtomicBool,
 ) -> Result<(), String> {
@@ -141,14 +142,14 @@ pub fn write_pcm(
         let end = (begin + 4096).min(total);
         for (i, sample) in bytes.chunks_exact_mut(8).take(end - begin).enumerate() {
             let frame = begin + i;
-            let mut out = [0.0_f32; 2];
+            let mut music = [0.0_f32; 2];
             if let Some((_, source)) = jump.filter(|&(at, _)| at == frame) {
                 tempo = Tempo::adjusted(song, source, timeline.rate(), frequency);
             }
             if frame >= song_start {
                 if let Some(v) = tempo.sample(song) {
                     let g = song_gain(frame);
-                    out = v.map(|x| x * g);
+                    music = v.map(|x| x * g);
                 }
             } else if frame < confirm {
                 let elapsed = frame as f64 * 1000.0 / sample_rate;
@@ -173,12 +174,13 @@ pub fn write_pcm(
                     }
                     None => value,
                 };
-                out = value.map(|sample| sample * gain);
+                music = value.map(|sample| sample * gain);
             }
+            let mut effects = [0.0_f32; 2];
             for &(start, cue, [gl, gr], rate) in &opening {
                 if let Some([left, right]) = frame.checked_sub(start).and_then(|offset| cue_at(cue, offset, rate)) {
-                    out[0] += left * gl;
-                    out[1] += right * gr;
+                    effects[0] += left * gl;
+                    effects[1] += right * gr;
                 }
             }
             while next_cue < gameplay.len() && gameplay[next_cue].0 <= frame {
@@ -187,15 +189,16 @@ pub fn write_pcm(
             }
             for &(start, cue, [gl, gr], rate) in &playing {
                 if let Some([left, right]) = cue_at(cue, frame - start, rate) {
-                    out[0] += left * gl;
-                    out[1] += right * gr;
+                    effects[0] += left * gl;
+                    effects[1] += right * gr;
                 }
             }
             if let Some(applause) = applause.filter(|_| frame >= applause_start) {
                 let a = applause.stereo_at(frame - applause_start);
-                out = [out[0] + a[0] * 0.5, out[1] + a[1] * 0.5];
+                effects = [effects[0] + a[0] * 0.5, effects[1] + a[1] * 0.5];
             }
-            let [left, right] = out;
+            let mix = |i: usize| (music[i] * volumes.music + effects[i] * volumes.effect) * volumes.master;
+            let [left, right] = [mix(0), mix(1)];
             sample[..4].copy_from_slice(&left.to_le_bytes());
             sample[4..].copy_from_slice(&right.to_le_bytes());
         }

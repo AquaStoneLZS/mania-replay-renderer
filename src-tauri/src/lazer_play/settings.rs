@@ -58,9 +58,8 @@ pub struct Settings {
     pub use_results_v2: bool,
     /// `PositionalHitsoundsLevel` (0–1).
     pub positional_hitsounds_level: f64,
-    /// framework.ini `VolumeMusic` and `VolumeEffect` (0–1).
+    /// Music level shown by the song select toolbar.
     pub volume_music: f64,
-    pub volume_effect: f64,
     /// `FramedBeatmapClock`'s platform offset (real ms), filled natively.
     pub platform_offset: f64,
     pub select: SelectSettings,
@@ -133,7 +132,6 @@ impl Default for Settings {
             use_results_v2: false,
             positional_hitsounds_level: 0.2,
             volume_music: 1.0,
-            volume_effect: 1.0,
             platform_offset: 0.0,
             select: SelectSettings::default(),
         }
@@ -226,30 +224,9 @@ impl Settings {
         }
     }
 
-    /// Applies framework.ini's volumes (osu-framework
-    /// `FrameworkConfigManager`, 0–1).
-    pub fn apply_framework_ini(&mut self, text: &str) {
-        for line in text.lines() {
-            let Some((key, value)) = line.split_once('=') else { continue };
-            let Some(v) = value.trim().parse::<f64>().ok().filter(|v| v.is_finite()) else { continue };
-            match key.trim() {
-                "VolumeMusic" => self.volume_music = v.clamp(0.0, 1.0),
-                "VolumeEffect" => self.volume_effect = v.clamp(0.0, 1.0),
-                _ => {}
-            }
-        }
-    }
-
-    /// Gameplay samples relative to the music, which stays at unit gain
-    /// (the user's mixer: `VolumeEffect` × `HitsoundVolume` against
-    /// `VolumeMusic`; the universal volume scales both).
+    /// The host applies master/music/effect once, after cue selection.
     pub fn hitsound_gain(&self) -> f64 {
-        self.effect_gain() * self.hitsound_volume
-    }
-
-    /// UI and other effect samples relative to the music.
-    pub fn effect_gain(&self) -> f64 {
-        if self.volume_music > 0.0 { self.volume_effect / self.volume_music } else { 1.0 }
+        self.hitsound_volume
     }
 
     /// Applies one mania ruleset setting (`RealmRulesetSetting` key/value).
@@ -331,22 +308,14 @@ mod tests {
     }
 
     #[test]
-    fn mixer_gains_follow_framework_and_game_volumes() {
+    fn hitsounds_are_independent_of_music_mute() {
         let mut s = Settings::default();
         s.apply_game_ini("HitsoundVolume = 0.8
 PositionalHitsoundsLevel = 1.5
 ");
-        s.apply_framework_ini("VolumeUniversal = 0.35
-VolumeMusic = 0.5
-VolumeEffect = 0.75
-Locale = zh
-");
         assert_eq!(s.positional_hitsounds_level, 1.0);
-        assert_eq!((s.volume_music, s.volume_effect), (0.5, 0.75));
-        assert_eq!(s.effect_gain(), 1.5);
-        assert!((s.hitsound_gain() - 1.2).abs() < 1e-12);
         s.volume_music = 0.0;
-        assert_eq!(s.effect_gain(), 1.0);
+        assert_eq!(s.hitsound_gain(), 0.8);
     }
 
     #[test]

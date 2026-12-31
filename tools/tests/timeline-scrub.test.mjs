@@ -52,7 +52,7 @@ function replaceSession() {
     setBgBrightness() {},
     framePrepareGpu(ms) { draws.push(ms); }, gpuDraw() {}, gpuSpriteCount: () => 1,
     gpuTransferTo() {}, free() {}, openingCues() { starts++; return '[]'; },
-    gameplayAudio: () => '{}', lazerEffectGain: () => 1,
+    gameplayAudio: () => '{}',
   });
   store.set({ selectReady: true, resultsReady: true });
 }

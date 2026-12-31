@@ -9,5 +9,6 @@ pub mod import;
 pub mod log;
 pub mod osu_path;
 pub mod skin_scanner;
+pub mod volumes;
 
 pub use crate::ini_reader;

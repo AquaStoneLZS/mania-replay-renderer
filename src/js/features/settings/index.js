@@ -1,6 +1,7 @@
 // Settings and configuration. The pipeline toggle lives in core/preview-pipeline.js.
 
 import { initLibrary } from './library.js';
+import { initGameVolumes } from './game-volumes.js';
 import { initStableHitsounds } from './stable-hitsounds.js';
 import { el, $ } from '../../core/dom.js';
 import { pickDirectory, pickFile, pickFiles, errorMessage, saveConfig, invoke, unwrap } from '../../core/ipc.js';
@@ -29,6 +30,7 @@ let importBtn = null;
 let lastLocale = null;
 let lastLazerInstalled = null;
 let syncStableHitsounds;
+let gameVolumes;
 let uiSoundsSwitch = null;
 let uiVolume = null;
 let uiVolumeValue = null;
@@ -373,6 +375,7 @@ async function applyDirectory(source, automatic, picked) {
   if (changed && lazer && ctx.exporter?.isRunning()) throw new Error(t('lazerDir.exporting'));
   await saveConfig({ [lazer ? 'lazer_data_path' : 'osu_path']: value });
   ctx.store.set({ [key]: value });
+  await gameVolumes.refresh();
   if (!lazer) await refreshFonts();
   await ctx.skins.refreshSkins();
   const s = ctx.store.get();
@@ -475,6 +478,8 @@ export default {
     }
     fillRenderModeSelect(ctx.store.get().lazerInstalled);
     renderModeSelect.addEventListener('change', () => setRenderMode(renderModeSelect.value));
+    gameVolumes = initGameVolumes(ctx.store, trackChange);
+    void trackChange(gameVolumes.refresh());
     syncStableHitsounds = initStableHitsounds(ctx.store);
     uiSoundsSwitch = $('ui-sounds-switch');
     uiVolume = $('ui-volume');
@@ -523,6 +528,7 @@ export default {
         button.setAttribute('aria-pressed', String(value === s.renderMode));
       }
     }
+    gameVolumes.sync(s);
     syncStableHitsounds(s);
     if (uiSoundsSwitch.checked !== s.uiSounds) uiSoundsSwitch.checked = s.uiSounds;
     const volume = String(Math.round(s.uiVolume * 100));

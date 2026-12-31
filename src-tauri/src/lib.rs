@@ -125,6 +125,7 @@ pub fn run() {
             commands::skins::skins_list,
             commands::skins::skin_ini_read,
             commands::skins::skin_sound_read,
+            commands::preview::game_volumes,
             commands::preview::stable_hits_read,
             commands::skins::lazer_sample_read,
             commands::library::songs_list,

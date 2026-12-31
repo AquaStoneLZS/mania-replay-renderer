@@ -102,6 +102,18 @@ fn preview_load_bytes_blocking(
     wrap_ok(data)
 }
 
+#[tauri::command]
+pub(crate) async fn game_volumes(app: AppHandle) -> Value {
+    use shell::volumes::Volumes;
+    run_blocking(move || {
+        let osu = shell::config_store::load(&app).osu_path.or_else(shell::osu_path::auto_detect);
+        wrap_ok(json!({
+            "stable": Volumes::stable(osu.as_deref().and_then(stable_root)),
+            "lazer": Volumes::lazer(),
+        }))
+    }).await
+}
+
 /// Resolve hit slots together for one live chart. Never send sample paths
 /// to the webview, or include temporary pack bytes in the global skin cache.
 #[tauri::command]
@@ -130,8 +142,9 @@ pub(crate) async fn stable_hits_read(
         if let Some(root) = root {
             stack = stack.with_default_source(root, stable_skin_source);
         }
-        let files = beatmap_hitsounds.then(|| play_input::hit_files(&chart_path)).flatten();
-        let hits = skin::hits::resolve(&names, files.as_ref(), &stack);
+        let needs_map = beatmap_hitsounds || names.iter().any(|n| n.starts_with("sample:"));
+        let files = needs_map.then(|| play_input::hit_files(&chart_path)).flatten();
+        let hits = skin::hits::resolve(&names, files.as_ref(), &stack, beatmap_hitsounds);
         let mut data = json!({ "slots": hits.slots });
         data["files"] = Value::Array(hits.files.into_iter().map(|b| Value::String(STANDARD.encode(b))).collect());
         wrap_ok(data)

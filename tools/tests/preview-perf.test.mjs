@@ -30,7 +30,7 @@ const { transport, perf } = app;
 function open() {
   setSession({
     setBgBrightness() {},
-    openingCues: () => '[]', gameplayAudio: () => '{}', lazerEffectGain: () => 1,
+    openingCues: () => '[]', gameplayAudio: () => '{}',
     framePrepareGpu() { clock += 2; }, gpuDraw() { clock += 1; },
     gpuSpriteCount: () => 42, gpuTransferTo() {}, free() {},
   });

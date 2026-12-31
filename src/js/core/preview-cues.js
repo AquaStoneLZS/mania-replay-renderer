@@ -96,15 +96,17 @@ function cueTables(s) {
 
 // Hit descriptors come from WASM, but the native host owns both the
 // beatmap file list and the skin stack. Decode each resolved file once.
-async function stableBuffers(s, names) {
+async function gameplaySounds(s, names) {
   const { skinStack, activeStableSkinSource, chartPath, replayChartPath, tempId } = s;
-  const beatmapHitsounds = s.stableBeatmapHitsounds !== false;
+  const stable = s.renderMode === 'stable';
+  const external = name => name.startsWith('sample:') || (stable && name.startsWith('hit:'));
+  const beatmapHitsounds = stable && s.stableBeatmapHitsounds !== false;
   const tables = tablesCache;
-  if (names.some(name => name.startsWith('hit:')) && tables.beatmap !== beatmapHitsounds) {
+  if (names.some(external) && tables.beatmap !== beatmapHitsounds) {
     tables.beatmap = beatmapHitsounds;
     tables.hits = invoke('stable_hits_read', {
-      names, chartPath: chartPath || replayChartPath, tempId, skinNames: skinStack,
-      stableSkinSource: s.stableDefaults === false ? 'builtin' : activeStableSkinSource, beatmapHitsounds,
+      names, chartPath: chartPath || replayChartPath, tempId, skinNames: stable ? skinStack : [],
+      stableSkinSource: !stable || s.stableDefaults === false ? 'builtin' : activeStableSkinSource, beatmapHitsounds,
     }).then(unwrap).then(async ({ slots, files }) => {
       const decoded = [];
       for (let i = 0; i < files.length; i += 8) {
@@ -121,9 +123,12 @@ async function stableBuffers(s, names) {
       return [];
     });
   }
-  const hits = await tables.hits;
-  return Promise.all(names.map((name, i) => name.startsWith('hit:')
-    ? hits?.[i] : loadSkinSound(name, skinStack)));
+  const hits = tables.hits ? await tables.hits : null;
+  if (tables !== tablesCache) return [];
+  return Promise.all(names.map((name, i) => {
+    if (external(name)) return hits?.[i];
+    return stable ? loadSkinSound(name, skinStack) : gameplayBuffers.get(name) ?? null;
+  }));
 }
 
 export async function loadPlaybackCues(s) {
@@ -136,9 +141,7 @@ export async function loadPlaybackCues(s) {
   const loading = Promise.all([
     loadOpeningCues(s, token),
     // UI and gameplay use the same file indices. Missing files keep a slot.
-    renderMode === 'lazer'
-      ? Promise.all(names.map(name => gameplayBuffers.get(name) ?? null))
-      : stableBuffers(s, names),
+    gameplaySounds(s, names),
   ]);
   const loaded = await Promise.race([loading, token.cancelled]);
   if (token !== cueToken) return null;
@@ -154,7 +157,7 @@ export async function loadPlaybackCues(s) {
     const buffer = buffers[cue.sound];
     if (audible(cue.time, buffer, cue.rate)) {
       const stableHit = renderMode === 'stable' && names[cue.sound].startsWith('hit:');
-      queue.push({ ...cue, buffer, stableHit });
+      queue.push({ ...cue, buffer, stableHit, mapSample: names[cue.sound].startsWith('sample:') });
     }
   }
   return {
@@ -222,7 +225,7 @@ function scheduleGameplay(nowMs) {
     if (inCut(cue.time, plan)) continue;
     const at = clock.ctxT0 + (playedMs(cue.time, plan) - clock.played0Ms) / (clock.rate * 1000);
     const late = Math.max(0, ctx.currentTime - at) * (cue.rate ?? 1);
-    if (late >= cue.buffer.duration || (cue.stableHit && late >= 10)) continue;
+    if (late >= cue.buffer.duration || ((cue.stableHit || cue.mapSample) && late >= 10)) continue;
     const source = playGameplayCue(cue, Math.max(at, ctx.currentTime), late);
     gameplaySources.add(source);
     source.onended = () => gameplaySources.delete(source);
@@ -238,13 +241,11 @@ async function loadOpeningCues({ rate, nowMs, skinStack, skipPlan }, token) {
   const cues = JSON.parse(preview.openingCues(true))
     .filter(({ timeMs }) => playedMs(timeMs, skipPlan) + 10000 * rate > now);
   const load = (name) => loadSkinSound(name, skinStack);
-  // lazer's UI samples play at its effect volume relative to the music.
-  const effectGain = preview.lazerEffectGain();
   const numbered = cues.some(({ fallbackCount }) => fallbackCount) && await load('count3s');
   if (token !== cueToken) return [];
   return Promise.all(cues.map(async (cue) => ({
     ...cue,
-    gain: cue.lazer ? effectGain : 1,
+    gain: 1,
     buffer: await (cue.lazer ? loadLazerSound(cue.sample) : load(cue.fallbackCount && !numbered ? 'count' : cue.sample)),
   })));
 }

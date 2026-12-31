@@ -1,4 +1,4 @@
-import { effectiveBgBrightness, playbackOffsets } from '../../core/store.js';
+import { effectiveBgBrightness, gameVolume, playbackOffsets } from '../../core/store.js';
 import { renderSettings } from '../../core/render-settings.js';
 
 // Only the source, scene edits and encoding options are specific to export.
@@ -21,7 +21,9 @@ export function exportRequest(s, skinNames, outPath, aspectRatio, settings) {
       bgBrightness: effectiveBgBrightness(s),
       laneColours: s.laneColours,
       scrollSetting: s.scrollOverride,
-      stableHitVolume: s.stableHitVolume,
+      masterVolume: gameVolume(s.volume, 'master'),
+      musicVolume: gameVolume(s.musicVolume, 'music'),
+      effectVolume: gameVolume(s.effectVolume, 'effect'),
       stableBeatmapHitsounds: s.stableBeatmapHitsounds,
       ...playbackOffsets(s),
     },

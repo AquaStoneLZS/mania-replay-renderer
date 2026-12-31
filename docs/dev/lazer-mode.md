@@ -67,7 +67,7 @@
 - **卷速**：可见时长 = 11485 ÷ 卷速 × 倍率 × (768 − 判定线位置) ÷ (768 − 124.8)，钳在 1–11485（lazer `DrawableManiaRuleset.updateTimeRange`，移植在 `lazer_play/timing.rs`）。卷速设置范围 1–40、精度 0.1，前端的流速滑块同精度。
 - **SV 滚动**用 lazer 的 Sequential 算法，以最常见的拍长为基准。
 - **随机数**：lazer 用无种子随机的地方（打击光角度、判定环飞散方向等），改为按判定的（时间, 列）播种、按时间闭式计算。分布相同，而且任意跳帧结果一致（`lazer_play/judgement.rs`）。
-- **背景暗化**默认跟随本机 lazer 的 `DimLevel`。在「快捷调整」中手动调整后，[游玩场景](../../src-tauri/src/lazer_play/scene.rs)按 `DimLevel = 1 − 亮度` 更新画面和加载页滑杆，点暗化数值旁的恢复按钮可撤销覆盖。模糊（`BlurLevel`）和休息段提亮（`LightenDuringBreaks`）仍跟随本机设置。不做 storyboard 与背景视频（D7）。
+- **背景暗化**默认跟随本机 lazer 的 `DimLevel`。在「快捷调整」中手动调整后，[游玩场景](../../src-tauri/src/lazer_play/scene.rs)按 `DimLevel = 1 − 亮度` 更新画面和加载页滑杆，点暗化数值旁的恢复按钮可撤销覆盖。模糊（`BlurLevel`）和休息段提亮（`LightenDuringBreaks`）仍跟随本机设置。不绘制故事板画面与背景视频（D7）。
 - **失败层**（低血量时轨道变淡）和 **HUD 显示模式**（Never / HideDuringGameplay / Always）照 lazer。
 
 ### 5.1 lazer 回放的准确率与计分
@@ -90,8 +90,8 @@
 ## 6. 音频
 
 - **倍率**：从 lazer 回放成绩 JSON 读取 `speed_change`。DT / HT 的 `adjust_pitch` 开启时用重采样变速并改变音高，关闭时用保调拉伸。NC / DC 分别固定 `1.5×` 和 `0.75×` 的音高，自定义速度再用保调拉伸补足。例如 `0.7× DC` 的保调倍率为 `0.7 / 0.75`。依据 lazer 源码 `osu.Game/Rulesets/Mods/{RateAdjustModHelper,ModNightcore,ModDaycore}.cs`。
-- **混音增益**按 lazer 混音器：音乐恒为 1，打击音增益 = 音效音量 × 打击音音量 ÷ 音乐音量（`lazer_play/settings.rs`）；界面与其它效果音同理。
-- 打击音不随倍率变调（只有 storyboard 音效吃频率调整）；NC 节拍音（kick / clap / hat / finish）照 lazer。
+- **混音增益**与 stable 画面共用[三级音量](audio.md)。歌曲走音乐音量，回放内的按键音、自动采样、倒计时与结算音等走效果音量。lazer 的 `HitsoundVolume` 只用于按键音与原有 NC 鼓点。
+- 普通打击音不随倍率变调。谱面内的 `Sample` 按变速 Mod 的速度调整播放频率，独立于歌曲保调设置。依据为 lazer 源码 `2026.1117.0-lazer` 的 `osu.Game/Storyboards/Drawables/DrawableStoryboardSample.cs`、`osu.Game/Rulesets/Mods/ModRateAdjust.cs`。
 - **偏移**默认跟随 lazer 的 AudioOffset 与平台偏移，再加谱面单独偏移。手动调整时，全局偏移取自「设置 → 音频」，单曲偏移取自「设置 → 音频」或「快捷调整」。
 - **界面音效**读本机 lazer（[frontend.md](frontend.md) §16）。结算页音效由会话生成时刻表（`lazer_play/select/sounds.rs`），预览与导出共用同一份。
 

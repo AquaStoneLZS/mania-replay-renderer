@@ -11,7 +11,8 @@ let currentSong = null;
 let workletModule = null;
 let sourceId = 0;
 let masterGain = null;
-let stableHitGain = null;
+let musicGain = null;
+let effectGain = null;
 let songGain = null;
 let loaderLow = null;
 let loaderHigh = null;
@@ -146,22 +147,13 @@ export function stopSource() {
   transport.onSourceStopped();
 }
 
-// Volume/mute lives on a GainNode in the audio GRAPH ONLY — a pure physics
-// change to the signal, not to time: AudioContext.currentTime (the position
-// clock behind elapsedMs) is unaffected by gain, so the servo loop
-// (renderNow's latencyMs tracking) and the scrub semantics are untouched.
-function getMasterGain() {
-  if (!masterGain) {
-    masterGain = audioCtx.createGain();
-    masterGain.connect(audioCtx.destination);
-    applyVolume(); // pick up the store's volume/muted at graph build time
-  }
-  return masterGain;
-}
-
+// Changing the bus gains leaves the transport clock and scheduled fades intact.
 function applyVolume() {
   const s = store.get();
-  if (masterGain) masterGain.gain.value = s.muted ? 0 : s.volume;
+  if (!masterGain) return;
+  masterGain.gain.value = s.muted ? 0 : s.volume;
+  musicGain.gain.value = s.musicVolume;
+  effectGain.gain.value = s.effectVolume;
 }
 
 // Stable lowers the song volume over the first 300 chart ms of results.
@@ -169,8 +161,8 @@ function applyVolume() {
 const RESULTS_MUSIC_GAIN = 0.7;
 const RESULTS_DUCK_MS = 300;
 
-// Song-only gain (src → songGain → masterGain): the results duck must not
-// touch the applause, which rides the master gain directly. lazer's
+// Keep the duck and audition fades independent from the music slider.
+// Applause and other effects feed the separate effect gain. lazer's
 // PlayerLoader filters the track: songGain → low-pass → high-pass,
 // transparent outside it (low-pass at Nyquist, high-pass at 0 Hz).
 function getSongGain() {
@@ -185,7 +177,7 @@ function getSongGain() {
     for (const filter of [loaderLow, loaderHigh]) filter.Q.value = 20 * Math.log10(0.7);
     songGain.connect(loaderLow);
     loaderLow.connect(loaderHigh);
-    loaderHigh.connect(getMasterGain());
+    loaderHigh.connect(musicGain);
     resetLoaderFilters();
   }
   return songGain;
@@ -296,27 +288,23 @@ function scheduleSongGain() {
 // Shared AudioContext for UI one-shots (results applause) — they ride the
 // song's master gain, so the volume slider and mute apply uniformly.
 export function ensureAudioContext() {
-  if (!audioCtx) audioCtx = new AudioContext();
+  if (!audioCtx) {
+    audioCtx = new AudioContext();
+    masterGain = audioCtx.createGain();
+    musicGain = audioCtx.createGain();
+    effectGain = audioCtx.createGain();
+    musicGain.connect(masterGain);
+    effectGain.connect(masterGain);
+    masterGain.connect(audioCtx.destination);
+    applyVolume();
+  }
   return audioCtx;
 }
 
 // Skin applause samples can be close to full scale over the ducked music.
 const APPLAUSE_GAIN = 0.5;
 
-export function applyStableHitVolume() {
-  if (stableHitGain) stableHitGain.gain.value = store.get().stableHitVolume;
-}
-
-function getStableHitGain() {
-  if (!stableHitGain) {
-    stableHitGain = audioCtx.createGain();
-    stableHitGain.connect(getMasterGain());
-    applyStableHitVolume();
-  }
-  return stableHitGain;
-}
-
-function connectStereo(src, [l, r], output = getMasterGain()) {
+function connectStereo(src, [l, r]) {
   const left = audioCtx.createGain();
   const right = audioCtx.createGain();
   left.gain.value = l;
@@ -333,17 +321,17 @@ function connectStereo(src, [l, r], output = getMasterGain()) {
   }
   left.connect(merger, 0, 0);
   right.connect(merger, 0, 1);
-  merger.connect(output);
+  merger.connect(effectGain);
 }
 
 export function playGameplayCue(cue, when, offset) {
   const source = audioCtx.createBufferSource();
   source.buffer = cue.buffer;
   source.playbackRate.value = cue.rate ?? 1;
-  if (cue.stableHit) {
+  if (cue.stableHit || cue.mapSample) {
     // Match FFmpeg's mono to stereo mix and ten-second one-shot limit.
     const gain = cue.buffer.numberOfChannels === 1 ? cue.gain.map(g => g * Math.SQRT1_2) : cue.gain;
-    connectStereo(source, gain, getStableHitGain());
+    connectStereo(source, gain);
     source.start(when, offset, 10 - offset);
   } else {
     connectStereo(source, cue.gain);
@@ -365,7 +353,7 @@ export function playOneShot(buffer, offsetSec = 0, volume = APPLAUSE_GAIN, rate 
     const gain = audioCtx.createGain();
     gain.gain.value = volume;
     src.connect(gain);
-    gain.connect(getMasterGain());
+    gain.connect(effectGain);
   }
   src.start(0, offsetSec);
   return src;

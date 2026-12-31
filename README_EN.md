@@ -62,13 +62,14 @@ Playback shortcuts are suspended while a text field has focus.
 ## Notes
 
 - Stable mode supports upscroll skins.
-- **Hitsounds and keysounds.** Preview and export in both visual modes support skin hitsounds, beatmap hitsounds and custom samples assigned to individual notes (keysounds). In stable mode, **Settings → Audio** defaults to **Use beatmap hitsounds** on and **Hitsound volume** at 35%. Turn off the switch to use only skin sounds, or set the volume to 0% to mute per-note sounds. Lazer mode follows your local lazer settings. Neither mode adds mechanical keyboard sounds.
+- **Volume.** In **Settings → Audio**, master, music and effects follow the selected client. Missing values default to 50%, 100% and 25%, respectively. The bottom slider adjusts master volume for both preview and export. The mute button only silences the preview.
+- **Hitsounds and keysounds.** Both modes support skin hitsounds, beatmap hitsounds and custom samples assigned to individual notes. In stable mode, turn off **Use beatmap hitsounds** to use skin sounds for notes. Lazer mode follows your local lazer setting. In both modes, `Sample` events in the beatmap’s `[Events]` section play automatically at their scheduled times, even with beatmap hitsounds off. Set effects volume to 0% to hear only the song. Neither mode adds mechanical keyboard sounds.
 1. **It does not start or exits immediately**: most likely the WebView2 runtime is missing. Install Microsoft's WebView2 Evergreen bootstrapper first.
 2. **Export is unavailable**: make sure the archive was fully extracted and `tools\ffmpeg` sits next to the exe.
 3. **lazer render mode is unavailable**: osu!lazer must be installed. Without it the app falls back to the stable mode and tells you.
 4. **No hardware encoder**: the app tries Windows Media Foundation. If no encoder works, try a lower resolution or frame rate and check your graphics driver.
 5. **Judgements and scores** are recalculated from the beatmap and recorded inputs. In a local test set, all six judgement counts, the score and the maximum combo matched the original result in 15,360 of 15,606 stable V1 replays and all 242 ScoreV2 replays. Some holds, regrabs and hits near window boundaries can still differ. To compare with the original score, select the scoring mode used for the play under **Quick adjustments → More replay options**. See [test results and limitations](docs/dev/judging.md#长条对账基准与限制) (in Chinese).
-6. **Not supported yet**: storyboards and background videos; Random (RD) replays without a random seed, and stable RD replays that also use Mirror (you get a notice).
+6. **Not supported yet**: storyboard visuals, audio from separate `.osb` files and background videos; Random (RD) replays without a random seed, and stable RD replays that also use Mirror (you get a notice).
 7. **Report problems** in an issue. Include your Windows version, GPU, osu! version (stable / lazer), render mode and steps to reproduce. Choose **Settings → Performance & diagnostics → Copy diagnostics** and review the text before posting it, as file names may contain player names. Replays, beatmaps and skins are personal data — please do not commit them to the repository. Read the [contributing guide](CONTRIBUTING.md) before opening a pull request.
 
 ## Settings
@@ -103,8 +104,8 @@ To export Auto, use an `.osu` as the first argument and omit `--chart`. Set the 
 | Option | Effect |
 |---|---|
 | `--render-mode stable\|lazer` | Render mode, default `stable` |
-| `--stable-hit-volume <0..1>` | Stable hitsound volume, default 0.35. Set to 0 to mute per-note sounds only |
-| `--no-stable-beatmap-hitsounds` | Use skin sounds in place of beatmap hitsounds and keysounds in stable mode |
+| `--master-volume`, `--music-volume`, `--effect-volume` | Set individual levels from 0 to 1. Unspecified levels follow the selected client. |
+| `--no-stable-beatmap-hitsounds` | Use skin sounds for notes in stable mode. Automatic background samples still play. |
 | `--score-mode v1\|v2\|lazer` | Scoring rules, default `v1` |
 | `--resolution WIDTHxHEIGHT`, `--fps`, `--bitrate` | Use a [supported size](docs/dev/export.md) such as `1600x1200` or `1920x1200`. For 16:9 you can also use `720p`, `1080p`, `1440p` or `2160p`. Default is 1080p60, H.264 at 12 Mbps |
 | `--full-power` | Full-power mode: NV12 conversion on the GPU, less transfer |

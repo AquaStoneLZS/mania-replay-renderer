@@ -24,7 +24,7 @@ use osr_reply_loader::{
 const USAGE: &str = "usage: export-replay <replay.osr|map.osu> <skin_dirs> <out.mp4> \
     [--osu <directory>] [--chart <map.osu>] [--rate <0.5..2>] [--ffmpeg <path>] \
     [--render-mode stable|lazer] [--score-mode v1|v2|lazer] [--keep-music-edges] [--bg-brightness <0..1>] \
-    [--stable-hit-volume <0..1>] [--no-stable-beatmap-hitsounds] \
+    [--master-volume <0..1>] [--music-volume <0..1>] [--effect-volume <0..1>] [--no-stable-beatmap-hitsounds] \
     [--score-meter error|colour|off] [--score-meter-size <0.5..5>] \
     [--progress-bar pie|topright|bottomright|bottom] [--no-scoreboard] \
     [--intro-actions <json file>] [--skip follow|off|<seconds after play starts>] \
@@ -103,10 +103,15 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
                 texture_mode = args.next().and_then(|a| a.into_string().ok())
                     .ok_or("--texture-mode needs hd|sd|sd-strict")?.parse()?;
             }
-            Some("--stable-hit-volume") => {
-                playback.stable_hit_volume = Some(args.next().and_then(|a| a.to_str()?.parse::<f32>().ok())
+            Some(flag @ ("--master-volume" | "--music-volume" | "--effect-volume")) => {
+                let value = args.next().and_then(|a| a.to_str()?.parse::<f32>().ok())
                     .filter(|v| (0.0..=1.0).contains(v))
-                    .ok_or("--stable-hit-volume needs a number between 0 and 1")?);
+                    .ok_or_else(|| format!("{flag} needs a number between 0 and 1"))?;
+                match flag {
+                    "--master-volume" => playback.master_volume = Some(value),
+                    "--music-volume" => playback.music_volume = Some(value),
+                    _ => playback.effect_volume = Some(value),
+                }
             }
             Some("--no-stable-beatmap-hitsounds") => playback.stable_beatmap_hitsounds = Some(false),
             Some("--score-mode") => {

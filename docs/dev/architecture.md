@@ -152,7 +152,7 @@ GPU 在场景变化后的首次绘制时，对照上次实际上传的内容和�
 | D4 | 出片 = ffmpeg 外部进程管道 | 随包精简版（h264 + aac） | — |
 | D5 | HT / DT 是必须功能 | 判定窗随规则、OD、难度 Mod 和倍率计算，见 [judging.md](judging.md) §2。DT / HT 音乐保调，卷速还原考虑倍率 | [rendering.md](rendering.md) |
 | D6 | 预览和导出共用画幅，默认跟随 osu!，可固定为 16:9、16:10 或 4:3 | 舞台位置跟随皮肤的 `ColumnStart`（默认）或手动居中后平移 | [rendering.md](rendering.md) |
-| D7 | 不做 storyboard / 背景视频 | 支持谱面背景图 | [rendering.md](rendering.md) |
+| D7 | 不绘制故事板画面或背景视频 | 支持谱面背景图和内嵌音频事件 | [rendering.md](rendering.md) |
 | D8 | 皮肤兼容 = 三层回退 | 元素级回退链（含本机 stable 与绿色内置皮肤）、渲染兜底、缺元素提示 | [skin.md](skin.md) |
 | D9 | 音频 = 离线混音 | 导出在采样级混合歌曲与音效；DT/HT 的保调变速由项目内的 Rust WSOLA 实现，预览与导出共用 | — |
 | D10 | 许可 | 项目与移植代码采用 MIT 许可，GPL 来源只作教材。随包依赖和 FFmpeg 分别附带许可，第三方皮肤素材不随包分发 | [sources.md](../reference/sources.md) |
@@ -169,7 +169,7 @@ GPU 在场景变化后的首次绘制时，对照上次实际上传的内容和�
 
 设计上不做的，或目前不支持的：
 
-- 仅使用静态谱面背景，暂不播放 Storyboard 与背景视频（D7）。
+- 使用静态谱面背景，不绘制故事板和背景视频（D7）。谱面内嵌的背景采样由[音频模块](audio.md)调度。
 - 完整 lazer 画面需要本机安装。预览和导出支持的结算布局见 [lazer-mode.md](lazer-mode.md)。
 - 部分长条补按、判定窗口边界和血量曲线仍有误差，见[对账基准](judging.md#长条对账基准与限制)。
 - 还原不了列顺序的 Random（RD）回放：没有随机种子，或 stable 的 Random 与 Mirror 同开，打开时会提示（[judging.md](judging.md) §1）。

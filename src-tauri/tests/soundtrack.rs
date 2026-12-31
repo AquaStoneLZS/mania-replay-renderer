@@ -9,7 +9,10 @@ use osr_reply_loader::{
     audio::DecodedAudio,
     export::{Timeline, soundtrack},
     session::RenderSession,
+    shell::volumes::Volumes,
 };
+
+const UNITY: Volumes = Volumes { master: 1.0, music: 1.0, effect: 1.0 };
 
 const OSR: &str =
     "tests/fixtures/Lylcaruis - Cardboard Box - He He He [SPEEEDDD!!!] (2023-09-29) OsuMania.osr";
@@ -36,7 +39,7 @@ fn song_ducks_to_seventy_percent_through_results() {
     let _ = std::fs::remove_file(&path);
     let hit = DecodedAudio { sample_rate: 1000, channels: 2, frames: 20, samples: vec![0.25; 40] };
     let confirm = timeline.confirm_ms();
-    soundtrack::write_pcm(&timeline, &song, 1.0, 0.0, -1, Some(&hit), &[(confirm, &hit, [1.0; 2], 1.0)], &[], &path, &AtomicBool::new(false)).unwrap();
+    soundtrack::write_pcm(&timeline, &song, 1.0, 0.0, -1, Some(&hit), &[(confirm, &hit, [1.0; 2], 1.0)], &[], UNITY, &path, &AtomicBool::new(false)).unwrap();
     let bytes = std::fs::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     let left: Vec<f32> = bytes
@@ -66,6 +69,22 @@ fn song_ducks_to_seventy_percent_through_results() {
     near(results_start + 337, 0.35 + 0.125);
     near(results_start + 400, 0.35);
     near(left.len() - 1, 0.35); // still playing when the video ends
+
+    let cue = [(timeline.video_ms(1.0), &hit, [0.7; 2], 1.0)];
+    for (music, effect, master) in [(1.0, 0.25, 0.5), (0.0, 1.0, 1.0), (1.0, 0.0, 1.0), (1.0, 1.0, 0.0)] {
+        soundtrack::write_pcm(
+            &timeline, &song, 1.0, 0.0, -1, Some(&hit),
+            &[(confirm as f64, &hit, [1.0; 2], 1.0)], &cue,
+            Volumes { master, music, effect }, &path, &AtomicBool::new(false),
+        ).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let sample = |n: usize| f32::from_le_bytes(bytes[n * 8..n * 8 + 4].try_into().unwrap());
+        assert_eq!(sample(1000), master * music * 0.5);
+        assert_eq!(sample(confirm), master * effect * 0.25);
+        assert_eq!(sample(song_start + 1), master * (music * 0.5 + effect * 0.175));
+        assert_eq!(sample(results_start + 337), master * (music * 0.35 + effect * 0.125));
+    }
 }
 
 #[test]
@@ -88,7 +107,7 @@ fn negative_click_starts_music_at_the_offset_landing_sample() {
     let song = DecodedAudio { sample_rate: 1000, channels: 1, frames: 12_000, samples };
     for offset in [-350.0, 0.0, 180.0] {
         let path = std::env::temp_dir().join(format!("osr-jump-{}-{offset}.f32le", std::process::id()));
-        soundtrack::write_pcm(&timeline, &song, 1.0, offset, -1, None, &[], &[], &path, &AtomicBool::new(false)).unwrap();
+        soundtrack::write_pcm(&timeline, &song, 1.0, offset, -1, None, &[], &[], UNITY, &path, &AtomicBool::new(false)).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         let sample = |n: usize| f32::from_le_bytes(bytes[n * 8..n * 8 + 4].try_into().unwrap());

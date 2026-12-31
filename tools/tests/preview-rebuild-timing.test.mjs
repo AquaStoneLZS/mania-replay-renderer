@@ -31,7 +31,6 @@ class Preview {
   restoreIntro() {}
   openingCues() { return '[]'; }
   gameplayAudio() { return '{}'; }
-  lazerEffectGain() { return 1; }
   musicFrequency() { return 1; }
   setScrollPlaybackRate(rate) { this.scrollRate = rate; }
   meta() {

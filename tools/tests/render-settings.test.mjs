@@ -23,18 +23,26 @@ test('preview and export use the same effective settings and freeze the selected
   assert.equal(exportRequest(state, [], 'sample.mp4', '4:3', settings).video.aspectRatio, '4:3');
 });
 
-test('stable replay and Auto freeze hitsound settings independently of the dock and interface volumes', () => {
-  assert.equal(store.get().stableHitVolume, 0.35);
+test('queued replay and Auto jobs freeze the client mix without preview mute or interface sounds', () => {
   assert.equal(store.get().stableBeatmapHitsounds, true);
   for (const sessionKind of ['replay', 'auto']) {
-    const state = { ...store.get(), sessionKind, stableHitVolume: 0, stableBeatmapHitsounds: false };
+    const state = { ...store.get(), sessionKind, volume: 0.75, musicVolume: 0, effectVolume: 1,
+      stableBeatmapHitsounds: false, muted: true, uiVolume: 0.3 };
     const { playback } = exportRequest(state, [], 'out.mp4', '16:9', {});
-    state.stableHitVolume = 1;
-    state.stableBeatmapHitsounds = true;
-    assert.equal(playback.stableHitVolume, 0);
+    Object.assign(state, { volume: 0.1, musicVolume: 0.95, effectVolume: 0, stableBeatmapHitsounds: true });
+    assert.equal(playback.masterVolume, 0.75);
+    assert.equal(playback.musicVolume, 0);
+    assert.equal(playback.effectVolume, 1);
     assert.equal(playback.stableBeatmapHitsounds, false);
-    assert.equal(exportRequest(state, [], 'next.mp4', '16:9', {}).playback.stableHitVolume, 1);
+    assert.ok(!('muted' in playback || 'uiVolume' in playback || 'stableHitVolume' in playback));
+    assert.equal(exportRequest(state, [], 'next.mp4', '16:9', {}).playback.effectVolume, 0);
   }
+});
+
+test('export limits volume fields and uses the client fallback for invalid values', () => {
+  const state = { ...store.get(), volume: NaN, musicVolume: -0.01, effectVolume: 2 };
+  const { playback } = exportRequest(state, [], 'out.mp4', '16:9', {});
+  assert.deepEqual([playback.masterVolume, playback.musicVolume, playback.effectVolume], [0.5, 0, 1]);
 });
 
 test('Auto uses the chart, rate and date even when a replay is available', () => {

@@ -73,6 +73,21 @@ WebView 的 `<audio>` 定位 MP3 用的是快速定位（按字节估算），�
 
 预览和导出都按画面模式取音，支持皮肤打击音、谱面采样和音符指定的文件（Key 音）。两种画面均不模拟机械键盘声。lazer 画面按本机的 `BeatmapHitsounds` 设置决定[取音链](../../src-tauri/src/lazer/skin/chain.rs)是否包含谱面层。
 
+### 三级音量
+
+[客户端设置读取](../../src-tauri/src/shell/volumes.rs)使用当前用户 stable 配置的百分数，或 lazer 的 `framework.ini` 中 0～1 的值。两者都读取 `VolumeUniversal`、`VolumeMusic`、`VolumeEffect`，各项缺失或无效时分别用 50%、100%、25%。手动覆盖按画面模式与音量项保存，不回写游戏文件。底部滑块与主音量同步，静音按钮只临时静音预览。导出记录入队时的三项数值。
+
+预览的 Web Audio 增益节点与导出 PCM 使用同一关系。每个声道为 `主音量 × (音乐音量 × 歌曲 + 效果音量 × 游戏音效)`。歌曲包含选曲试听和结算压低处理，游戏音效包括回放中的开场、跳过、打击音、自动采样、NC 鼓点和结算掌声。渲染器自身的界面音效仍独立播放。音乐设为 0 时，音效仍按原定时刻播放。混音不额外动态限幅，密集叠音可能超过满幅。
+
+### 谱面内嵌的自动采样
+
+根据 [osu 官方 wiki](https://osu.ppy.sh/wiki/en/Storyboard/Scripting/Audio)，`.osu` 文件 `[Events]` 中的 `Sample,时间,层,"文件名",音量` 在指定谱面毫秒自动播放，音量省略时取 100%。解析器也识别数字事件类型 `5`。这些事件不生成可见物件，不进判定、连击或空按选择。即使关闭谱面打击音，自动采样仍保留。按键音只按原有逻辑触发。两者复用同一个 WAV 时可以同时发声。
+
+- [事件解析](../../src-tauri/src/lazer_play/storyboard.rs)读取时间、音效层、文件和音量。0 和 3 层始终可播放。1 和 2 层按事件时刻的 HP 近似选择，低于一半用 Fail，达到一半用 Pass。条件层在 stable 的实际切换时机待核对。
+- [会话](../../src-tauri/src/session/audio.rs)按谱面时间合并 `sample:` 文件槽与逐键音，保留同毫秒的每个事件。两端使用相同的跳过区间和播放时钟。变速 Mod 使背景采样频率跟随其速度，普通按键音不变调。Auto 的手动倍率只改变事件间隔。stable 的采样变调按 lazer 源码近似。
+- 预览和导出都按谱面文件夹或 lazer 谱面文件表找音，自动采样找不到时跳过，不回退成皮肤音。两种画面都用 `stable_hits_read` 读取自动采样。lazer 画面的物件音仍取自场景资源。仅处理谱面内嵌事件，独立 `.osb` 的声音和故事板画面不在此路径。
+- 依据为 lazer 源码 `2026.1117.0-lazer` 的 `osu.Game/Beatmaps/Formats/LegacyStoryboardDecoder.cs`、`osu.Game/Storyboards/StoryboardSample.cs`、`osu.Game/Storyboards/Drawables/DrawableStoryboard.cs`、`osu.Game/Storyboards/Drawables/DrawableStoryboardSample.cs`、`osu.Game/Rulesets/Mods/ModRateAdjust.cs`。
+
 ### stable 的取音与音量
 
 [音样解析](../../src-tauri/src/lazer_play/samples.rs)和[文件查找](../../src-tauri/src/skin/hits.rs)按 osu 官方 wiki 的 [.osu 格式](https://osu.ppy.sh/wiki/en/Client/File_formats/osu_%28file_format%29#hitsounds)和[皮肤音效](https://osu.ppy.sh/wiki/en/Skinning/Sounds)处理。
@@ -80,8 +95,8 @@ WebView 的 `<audio>` 定位 MP3 用的是快速定位（按字节估算），�
 - 短键和长条头在实际命中时发声。漏击、尾判和掉落后的重抓不额外发声。空按有本列候选时取候选音并居中。播放倍率只改变打击音的触发间隔。
 - normal、whistle、finish、clap 按位选取，零值用 normal。mania 不自动给附加音叠加 normal。指定文件名时只取该文件，关闭谱面打击音或文件缺失时改查皮肤的 `normal-hitnormal`。
 - 物件未指定的音效组、编号与音量从控制点取得。控制点的组为 0 时继承 `[General]`。最终编号 0 跳过谱面，1 用无编号文件，2 及以上查对应编号。关闭谱面打击音或未找到时，改查不带编号的皮肤文件，再按默认来源尝试本机 stable。没有可用音样时该声部静音。
-- stable 默认启用谱面打击音，独立音量默认 35%，范围 0～100%。预览使用独立增益节点，导出在混音前乘同一倍数。主音乐、NC 鼓点和场景音效不受此滑块影响。叠加后可能超过满幅，未额外加入动态限幅。
-- 预览通过 `stable_hits_read` 一次取回文件和索引，按每批最多 8 个文件解码。在当前会话复用，换肤或切换音源后重新取音，不进入全局皮肤音效缓存。两端按解析出的文件去重，单文件最多 16 MiB，编码文件合计最多 128 MiB，单次播放最多 10 秒。已选音样解码失败时跳过该声音。
+- stable 默认启用谱面打击音。关闭后逐键音改查皮肤，背景采样保持原有音源。
+- 预览通过 `stable_hits_read` 一次取回文件和索引，按每批最多 8 个文件解码。在当前会话复用，换肤或切换音源后重新取音，不进入全局皮肤音效缓存。stable 逐键音与两种画面的自动采样按解析出的文件去重，单文件最多 16 MiB，编码文件合计最多 128 MiB，单次播放最多 10 秒。已选音样解码失败时跳过该声音。
 
 空按选音、长条按结尾加 5 ms 查询控制点、音样最低音量 5% 和列声像强度 0.2 按 lazer 源码近似，尚未逐项对照 stable 实机录像。基准为 `2026.1117.0-lazer` 的 `osu.Game/Rulesets/UI/GameplaySampleTriggerSource.cs`、`osu.Game.Rulesets.Mania/Objects/HoldNote.cs`、`osu.Game/Beatmaps/Formats/LegacyBeatmapDecoder.cs`、`osu.Game/Skinning/SkinnableSound.cs` 与 `osu.Game/Rulesets/Objects/Drawables/DrawableHitObject.cs`。最低音量在用户音量之前应用，滑块为 0 时仍然静音。
 

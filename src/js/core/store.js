@@ -8,7 +8,11 @@
 
 export const DEFAULT_BG_BRIGHTNESS = 0;
 export const DEFAULT_UI_VOLUME = 0.25;
-export const DEFAULT_STABLE_HIT_VOLUME = 0.35;
+export const DEFAULT_GAME_VOLUMES = { master: 0.5, music: 1, effect: 0.25 };
+
+export function gameVolume(value, channel) {
+  return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : DEFAULT_GAME_VOLUMES[channel];
+}
 
 // Ready releases the buffer overlay even if optional artwork failed.
 export function pendingSceneAssets() {
@@ -156,12 +160,13 @@ const initialState = {
   // audio
   audioPath: null,
   audioReady: false,
-  stableHitVolume: DEFAULT_STABLE_HIT_VOLUME,
   stableBeatmapHitsounds: true,
-  // dock volume/loop/mute — volume is a Web Audio GainNode value (the clock
-  // is AudioContext.currentTime, unaffected by gain); persistence is
-  // localStorage (the backend Config struct has no volume field).
-  volume: 1.0,
+  gameVolumes: {},
+  volumeOverrides: {},
+  volume: DEFAULT_GAME_VOLUMES.master,
+  musicVolume: DEFAULT_GAME_VOLUMES.music,
+  effectVolume: DEFAULT_GAME_VOLUMES.effect,
+  // Temporary dock mute never changes the mix sent to export.
   muted: false,
   loop: false,
   // export overlay shown (features/export): true from the start of an export
@@ -180,6 +185,13 @@ function set(patch) {
   Object.assign(state, patch);
   if ('aspectChoice' in patch || 'detectedAspect' in patch) {
     state.aspectRatio = state.aspectChoice === 'auto' ? state.detectedAspect ?? '16:9' : state.aspectChoice;
+  }
+  if ('renderMode' in patch || 'gameVolumes' in patch || 'volumeOverrides' in patch) {
+    const client = state.gameVolumes[state.renderMode];
+    const user = state.volumeOverrides[state.renderMode];
+    state.volume = gameVolume(user?.master ?? client?.master, 'master');
+    state.musicVolume = gameVolume(user?.music ?? client?.music, 'music');
+    state.effectVolume = gameVolume(user?.effect ?? client?.effect, 'effect');
   }
   const clockOnly = Object.hasOwn(patch, 'nowMs') && Object.keys(patch).length === 1;
   listeners.forEach((fn) => fn(state, clockOnly));

@@ -32,8 +32,10 @@ export-replay <回放.osr | 谱面.osu> <皮肤目录> <输出.mp4> [选项]
 | `--ffmpeg <路径>` | 指定 `ffmpeg.exe`，默认在程序同目录的 `tools/ffmpeg/` |
 | `--render-mode stable\|lazer` | 渲染模式，默认 `stable` |
 | `--stable-skin-source auto\|builtin` | 默认 `auto` 优先使用本机 stable 贴图，`builtin` 用绿色内置皮肤补图。自定义皮肤始终优先 |
-| `--stable-hit-volume <0..1>` | stable 逐键打击音的音量倍数，默认 0.35。0 保留歌曲、NC 鼓点和场景音效 |
-| `--no-stable-beatmap-hitsounds` | 跳过谱面打击音和 Key 音，沿皮肤栈取音。只有 `auto` 会尝试本机 stable 默认音 |
+| `--master-volume <0..1>` | 主音量，0 表示整个成片静音。三级音量按项跟随当前模式的客户端，无法读取时主音量为 0.5 |
+| `--music-volume <0..1>` | 音乐音量，无法读取时为 1。0 仍保留游玩音效 |
+| `--effect-volume <0..1>` | 效果音量，控制打击音、背景采样、NC 鼓点、掌声等。无法读取时为 0.25 |
+| `--no-stable-beatmap-hitsounds` | 跳过谱面打击音和 Key 音，沿皮肤栈取音。仍会自动播放谱面内嵌的 `Sample`。只有 `auto` 会尝试本机 stable 默认音 |
 | `--texture-mode hd\|sd\|sd-strict` | 默认 `hd` 优先高清图，`sd` 优先普通图且允许高清图回退。`sd-strict` 用于复现 stable 的 SD 模式，忽略外置皮肤的高清图。选图与分辨率无关 |
 | `--score-mode v1\|v2\|lazer` | 计分模式，默认 `v1` |
 | `--resolution WIDTHxHEIGHT`、`--fps <1..240>`、`--bitrate <1..200>` | 使用[预设分辨率](export.md)，如 `1024x768`、`1920x1200`。16:9 也支持 `720p`、`1080p`、`1440p`、`2160p`。默认 1080p60、12 Mbps，各规格按输出尺寸直接渲染 |

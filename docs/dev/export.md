@@ -9,7 +9,7 @@
 图形界面用 [request.js](../../src/js/features/export/request.js) 组装导出请求，`export_start` 接收任务编号、请求和进度通道。[原生命令](../../src-tauri/src/commands/export.rs) 在入队前完成规格校验。请求按以下职责分组。
 
 - `source` 指定回放和已匹配的谱面，或 Auto 的谱面、倍率与日期。
-- `render` 与预览共用 [渲染设置](../../src-tauri/src/session/settings.rs)。`playback` 记录当前预览生效的亮度、轨道颜色、手动卷速和音频偏移。入队时还固定 stable 打击音的 `stableHitVolume`（0～1，默认 0.35）和 `stableBeatmapHitsounds`（默认开启），之后修改设置只影响预览和新任务。
+- `render` 与预览共用 [渲染设置](../../src-tauri/src/session/settings.rs)。`playback` 记录当前预览生效的亮度、轨道颜色、手动卷速和音频偏移。入队时还固定 `masterVolume`、`musicVolume`、`effectVolume`（0～1）和 `stableBeatmapHitsounds`（默认开启）。临时静音不进入请求，入队后的改动只影响预览和新任务。
 - `video` 记录画幅、高度、帧率、码率、全力模式和超采样开关。渲染和编码读取同一份画幅。
 - `textureMode` 记录本次导出的贴图模式，默认取自已加载的预览。默认皮肤来源由 `stableSkinSource` 记录。预览未找到本机原版资源时，入队任务沿用绿色内置来源。皮肤栈、选曲动作、lazer 时钟和输出路径随请求一起固定。传统皮肤按已加载预览的顺序提交，入队时解析为渲染器皮肤库或 stable 的目录路径。没有安装客户端时仍可使用渲染器库的皮肤。
 

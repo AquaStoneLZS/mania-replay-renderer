@@ -1,4 +1,4 @@
-//! Stable hit sample lookup shared by the native export and preview IPC.
+//! Shared lookup for stable hits and timed storyboard samples in both modes.
 //! osu 官方 wiki, Client/File_formats/osu_(file_format)#hitsounds.
 //! A custom index belongs to the beatmap only, never to the skin.
 
@@ -38,16 +38,20 @@ fn map_path(files: &SetFiles, name: &str) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+fn named_sample(files: &SetFiles, file: &str) -> Option<PathBuf> {
+    let name = file.trim().trim_matches('"');
+    if let Some(ext) = Path::new(name).extension().and_then(|s| s.to_str()) {
+        if !EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+            return None;
+        }
+        return map_path(files, name);
+    }
+    EXTENSIONS.iter().find_map(|ext| map_path(files, &format!("{name}.{ext}")))
+}
+
 fn map_sample(files: &SetFiles, key: &SampleKey, stem: &str) -> Option<PathBuf> {
     if let Some(file) = &key.filename {
-        let name = file.trim().trim_matches('"');
-        if let Some(ext) = Path::new(name).extension().and_then(|s| s.to_str()) {
-            if !EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
-                return None;
-            }
-            return map_path(files, name);
-        }
-        return EXTENSIONS.iter().find_map(|ext| map_path(files, &format!("{name}.{ext}")));
+        return named_sample(files, file);
     }
     if !key.use_beatmap_samples() {
         return None;
@@ -68,7 +72,9 @@ fn sound_bytes(path: &Path) -> Option<Vec<u8>> {
     valid.then_some(bytes)
 }
 
-pub(crate) fn resolve(names: &[String], map: Option<&SetFiles>, skins: &SkinStack) -> Samples {
+pub(crate) fn resolve(
+    names: &[String], map: Option<&SetFiles>, skins: &SkinStack, beatmap_hitsounds: bool,
+) -> Samples {
     let mut output = Samples::default();
     let mut loaded = HashMap::new();
     // A single preview reply contains the encoded files plus base64 overhead.
@@ -85,6 +91,11 @@ pub(crate) fn resolve(names: &[String], map: Option<&SetFiles>, skins: &SkinStac
         })
     };
     output.slots = names.iter().map(|name| {
+        // Storyboard samples are independent of beatmap hitsounds. A
+        // missing event file must never turn into a skin hit.
+        if let Some(file) = name.strip_prefix("sample:") {
+            return load(Source::File(named_sample(map?, file)?));
+        }
         let key: SampleKey = serde_json::from_str(name.strip_prefix("hit:")?).ok()?;
         if key.layered || !matches!(key.bank.as_str(), "normal" | "soft" | "drum")
             || !matches!(key.name.as_str(), "hitnormal" | "hitclap" | "hitfinish" | "hitwhistle")
@@ -92,7 +103,7 @@ pub(crate) fn resolve(names: &[String], map: Option<&SetFiles>, skins: &SkinStac
             return None;
         }
         let stem = format!("{}-{}", key.bank, key.name);
-        if let Some(slot) = map.and_then(|files| map_sample(files, &key, &stem))
+        if let Some(slot) = map.filter(|_| beatmap_hitsounds).and_then(|files| map_sample(files, &key, &stem))
             .and_then(|path| load(Source::File(path)))
         {
             return Some(slot);
@@ -149,18 +160,25 @@ mod tests {
         ];
         let stack = SkinStack::new(&[top.clone(), base.clone()]);
         let files = SetFiles::Folder(map.clone());
-        let hits = resolve(&names, Some(&files), &stack);
+        let hits = resolve(&names, Some(&files), &stack, true);
         assert_eq!(hits.slots, [None, Some(0), Some(1), Some(2), Some(0), Some(3), Some(3), Some(0), Some(0)]);
         assert_eq!(hits.files, [b"OggStop".to_vec(), b"RIFFbaseWAVE".to_vec(), b"ID3two".to_vec(), b"RIFFfileWAVE".to_vec()]);
+        let events = ["sample:custom.wav".into(), sample(1, Some("custom.wav")),
+            "sample:missing.wav".into(), "sample:../top/soft-hitnormal.ogg".into()];
+        let both = resolve(&events, Some(&files), &stack, true);
+        assert_eq!(both.slots, [Some(0), Some(0), None, None]);
+        let no_hits = resolve(&events, Some(&files), &stack, false);
+        assert_eq!(no_hits.slots, [Some(0), Some(1), None, None]);
+        assert_eq!(no_hits.files[0], b"RIFFfileWAVE");
         let stored = SetFiles::Stored(vec![("custom.WAV".into(), map.join("custom.wav"))]);
-        let from_store = resolve(&names, Some(&stored), &stack);
+        let from_store = resolve(&names, Some(&stored), &stack, true);
         assert_eq!(from_store.files, [b"OggStop".to_vec(), b"RIFFfileWAVE".to_vec()]);
-        let skin_only = resolve(&names, None, &stack);
+        let skin_only = resolve(&names, None, &stack, true);
         assert_eq!(skin_only.files, [b"OggStop".to_vec()]);
         assert!(skin_only.slots[1..].iter().all(|slot| *slot == Some(0)));
         fs::remove_file(top.join("SOFT-hitnormal.OGG")).unwrap();
-        assert_eq!(resolve(&names, None, &stack).files, [b"RIFFbaseWAVE".to_vec()]);
-        assert_eq!(resolve(&names, None, &SkinStack::new(&[])).slots, [None; 9]);
+        assert_eq!(resolve(&names, None, &stack, true).files, [b"RIFFbaseWAVE".to_vec()]);
+        assert_eq!(resolve(&names, None, &SkinStack::new(&[]), true).slots, [None; 9]);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -178,7 +196,7 @@ mod tests {
                 names.push(format!("hit:{}", serde_json::to_string(&key).unwrap()));
             }
         }
-        let read = |mode| resolve(&names, None, &SkinStack::new(&[]).with_default_source(&root, mode));
+        let read = |mode| resolve(&names, None, &SkinStack::new(&[]).with_default_source(&root, mode), true);
         assert_eq!(read(StableSkinSource::Auto).files.len(), 12);
         assert_eq!(read(StableSkinSource::Builtin).files.len(), 0);
     }

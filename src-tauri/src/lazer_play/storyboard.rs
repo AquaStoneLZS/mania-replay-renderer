@@ -1,4 +1,4 @@
-//! The storyboard timing lazer's gameplay depends on, decoded without
+//! Embedded sample events and the storyboard timing lazer depends on, decoded without
 //! drawing anything (decision D7: storyboards are not rendered): the earliest
 //! event (play may start before zero for it), the latest (results wait
 //! for it, behind the outro skip button), whether the storyboard must stay
@@ -61,7 +61,7 @@ impl Group {
 enum Kind {
     Sprite { commands: Group, loops: Vec<(f64, Group)> },
     Video { offset: f64 },
-    Sample { time: f64 },
+    Sample { time: f64, volume: u8 },
 }
 
 struct Element {
@@ -89,7 +89,7 @@ impl Element {
         let (commands, loops) = match &self.kind {
             Kind::Sprite { commands, loops } => (commands, loops),
             Kind::Video { offset } => return *offset,
-            Kind::Sample { time } => return *time,
+            Kind::Sample { time, .. } => return *time,
         };
         let visible = |c: &Alpha| c.2 > 0.0 || c.3 > 0.0;
         let mut alphas: Vec<Alpha> = Vec::new();
@@ -127,7 +127,7 @@ impl Element {
         match &self.kind {
             Kind::Sprite { commands, loops } => loops.iter().fold(commands.end, |t, (_, l)| t.max(l.end)),
             Kind::Video { offset } => *offset,
-            Kind::Sample { time } => *time,
+            Kind::Sample { time, .. } => *time,
         }
     }
 }
@@ -148,6 +148,7 @@ enum Target {
 /// `.osb`, so variables and the current sprite carry over.
 #[derive(Default)]
 struct Decoder {
+    samples_only: bool,
     elements: Vec<Element>,
     sprite: Option<usize>,
     target: Option<TargetSlot>,
@@ -179,6 +180,9 @@ impl Decoder {
     /// `handleEvents`; a line that throws keeps the state set before the
     /// throw (each `?` below is such a throw).
     fn event(&mut self, line: &str) {
+        if self.samples_only && line.starts_with([' ', '_']) {
+            return;
+        }
         let mut line = line.to_string();
         if line.contains('$') {
             for (key, value) in &self.variables {
@@ -186,11 +190,11 @@ impl Decoder {
             }
         }
         let depth = line.chars().take_while(|&c| c == ' ' || c == '_').count();
-        let split: Vec<&str> = line[depth..].split(',').collect();
         if depth == 0 {
             self.sprite = None;
-            let _ = self.element(&split);
-        } else {
+            let _ = self.element(&line);
+        } else if !self.samples_only {
+            let split: Vec<&str> = line[depth..].split(',').collect();
             if depth < 2 {
                 self.target = self.sprite.map(|i| TargetSlot(i, Target::Commands));
             }
@@ -198,7 +202,13 @@ impl Decoder {
         }
     }
 
-    fn element(&mut self, split: &[&str]) -> Option<()> {
+    fn element(&mut self, line: &str) -> Option<()> {
+        let kind = parse_enum(line.split(',').next()?, &EVENT_TYPES)?;
+        if self.samples_only && kind != 5 {
+            return None;
+        }
+        // Leave a sample's quoted path intact even when it contains commas.
+        let split: Vec<_> = line.splitn(if kind == 5 { 4 } else { usize::MAX }, ',').collect();
         let field = |i: usize| split.get(i).copied();
         let layer = |value: &str| -> Option<String> {
             const LAYERS: [&str; 6] = ["Background", "Fail", "Pass", "Foreground", "Overlay", "Video"];
@@ -213,7 +223,6 @@ impl Decoder {
             ];
             parse_enum(value, &ORIGINS).map(|_| ())
         };
-        let kind = parse_enum(split[0], &EVENT_TYPES)?;
         match kind {
             1 => {
                 let offset = f64::from(parse_int(field(1)?)?);
@@ -241,11 +250,9 @@ impl Decoder {
             5 => {
                 let time = parse_double(field(1)?)?;
                 let layer = layer(field(2)?)?;
-                let path = clean_filename(field(3)?);
-                if let Some(volume) = field(4) {
-                    parse_float(volume)?;
-                }
-                self.elements.push(Element { layer, path, kind: Kind::Sample { time } });
+                let (path, volume) = sample_file(field(3)?)?;
+                let path = if self.samples_only { path.to_string() } else { clean_filename(path) };
+                self.elements.push(Element { layer, path, kind: Kind::Sample { time, volume } });
             }
             _ => {}
         }
@@ -360,6 +367,43 @@ impl Decoder {
     }
 }
 
+/// LegacyStoryboardDecoder.handleEvents defaults missing volume to 100,
+/// then truncates it to an integer. Explicit zero is silent.
+fn sample_file(raw: &str) -> Option<(&str, u8)> {
+    let raw = raw.trim();
+    let (path, rest) = if let Some(quoted) = raw.strip_prefix('"') {
+        quoted.split_once('"')?
+    } else {
+        raw.split_at(raw.find(',').unwrap_or(raw.len()))
+    };
+    if path.trim().is_empty() || path.contains('"') {
+        return None;
+    }
+    let volume = match rest.trim() {
+        "" | "," => 100,
+        rest => parse_float(rest.strip_prefix(',')?)?.clamp(0.0, 100.0) as u8,
+    };
+    Some((path, volume))
+}
+
+/// The chart's own samples, in file order. lazer 源码:
+/// osu.Game/Storyboards/Storyboard.cs and Drawables/DrawableStoryboard.cs
+/// select Fail below half health, Pass otherwise. Use the session's HP
+/// history as the approximation in both styles.
+pub(crate) fn embedded_samples(chart: &str, hp: impl Fn(f64) -> f64) -> impl Iterator<Item = (f64, String, f32)> {
+    let mut decoder = Decoder { samples_only: true, ..Decoder::default() };
+    decoder.parse_stream(chart);
+    decoder.elements.into_iter().filter_map(move |e| {
+        let Kind::Sample { time, volume } = e.kind else { return None };
+        let enabled = match e.layer.as_str() {
+            "Fail" => hp(time) < 0.5,
+            "Pass" => hp(time) >= 0.5,
+            _ => true,
+        };
+        enabled.then_some((time, e.path, f32::from(volume) / 100.0))
+    })
+}
+
 /// `getMainStoryboardFilename`: `Artist - Title (Creator).osb` (the audio
 /// file's stem when the artist is empty), invalid file name characters
 /// removed (`GetValidFilename`).
@@ -411,6 +455,36 @@ impl StoryboardTimes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn samples_accept_quoted_commas_and_filter_only_the_inactive_layer() {
+        let chart = r#"[Events]
+Sample,-100,Background,"a,b.ogg",42.8
+5,0,1,fail.wav
+Sample,0,Pass,pass.wav
+5,1,Fail,fail.wav
+Sample,1,2,pass.wav
+5,2,3,plain.wav,0
+Sample,3,Overlay,"loud.mp3",120
+Sample,4,0,"",80
+Sample,5,0,"bad.wav,60
+Sample,6,0,"bad.wav"extra,50
+Sample,7,0,"bad.wav",NaN
+Sample,NaN,0,bad.wav
+Sample,9,0,missing.wav,invalid
+// Sample,10,0,comment.wav
+[HitObjects]
+Sample,11,0,other.wav
+"#;
+        let events = embedded_samples(chart, |t| if t == 0.0 { 0.5 } else { 0.49 }).collect::<Vec<_>>();
+        assert_eq!(events, [
+            (-100.0, "a,b.ogg".into(), 0.42),
+            (0.0, "pass.wav".into(), 1.0),
+            (1.0, "fail.wav".into(), 1.0),
+            (2.0, "plain.wav".into(), 0.0),
+            (3.0, "loud.mp3".into(), 1.0),
+        ]);
+    }
 
     #[test]
     fn sprite_start_skips_leading_invisible_alpha() {

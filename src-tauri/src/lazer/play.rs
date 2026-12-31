@@ -39,7 +39,7 @@ use crate::lazer_play::{
 pub fn settings() -> Settings {
     let mut settings = Settings::default();
     if let Some(text) = super::localisation::framework_ini() {
-        settings.apply_framework_ini(&text);
+        settings.volume_music = f64::from(crate::shell::volumes::Volumes::framework(&text).music);
         settings.platform_offset = platform_offset(&text);
     }
     let Some(dir) = install::data_root() else { return settings };

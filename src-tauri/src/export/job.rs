@@ -8,6 +8,8 @@ use std::{
 
 use crate::audio::{self, DecodedAudio, song::SongAudio};
 
+use crate::shell::volumes::Volumes;
+
 use super::{Progress, Source, Timeline, VideoSettings, encoder, soundtrack};
 
 /// Values resolved from the active preview after client and skin selection.
@@ -19,8 +21,29 @@ pub struct PlaybackSettings {
     pub scroll_setting: Option<f64>,
     pub global_offset_ms: i16,
     pub local_offset_ms: i16,
-    pub stable_hit_volume: Option<f32>,
+    pub master_volume: Option<f32>,
+    pub music_volume: Option<f32>,
+    pub effect_volume: Option<f32>,
     pub stable_beatmap_hitsounds: Option<bool>,
+}
+
+impl PlaybackSettings {
+    // The GUI freezes all three levels when it queues the job. CLI flags
+    // may override individual channels without changing client settings.
+    pub fn volumes(&self, stable: bool, root: Option<&Path>) -> Volumes {
+        let defaults = if self.master_volume.is_some() && self.music_volume.is_some() && self.effect_volume.is_some() {
+            Volumes::default()
+        } else if stable {
+            Volumes::stable(root)
+        } else {
+            Volumes::lazer()
+        };
+        Volumes {
+            master: self.master_volume.unwrap_or(defaults.master).clamp(0.0, 1.0),
+            music: self.music_volume.unwrap_or(defaults.music).clamp(0.0, 1.0),
+            effect: self.effect_volume.unwrap_or(defaults.effect).clamp(0.0, 1.0),
+        }
+    }
 }
 
 pub struct ExportJob {
@@ -166,22 +189,21 @@ pub fn run(
             samples.insert(name, audio);
         }
     }
-    let effect_gain = input.session.lazer_effect_gain() as f32;
     let opening: Vec<_> = cues.iter().filter_map(|cue| {
         let name = if cue.fallback_count && !samples.contains_key("count3s") { "count" } else { cue.sample };
-        let gain = if cue.lazer { effect_gain } else { 1.0 };
-        Some((timeline.video_ms(cue.time_ms), samples.get(name)?, [gain; 2], 1.0))
+        Some((timeline.video_ms(cue.time_ms), samples.get(name)?, [1.0; 2], 1.0))
     }).collect();
     let mut gameplay_audio = input.session.gameplay_audio();
     // lazer's song select and results samples share the sound files.
     gameplay_audio.cues.extend(input.session.ui_audio());
-    // Stable hit slots can share one resolved file. Keep NC and lazer
-    // slots in their original namespace, independent of hit volume.
+    // One file may be used by many Sample events and by playable notes.
     let stable = job.render.render_mode == crate::session::RenderMode::Stable;
-    let hit_volume = playback.stable_hit_volume.unwrap_or(0.35).clamp(0.0, 1.0);
-    let hits = if stable && hit_volume > 0.0 {
-        let map = playback.stable_beatmap_hitsounds.unwrap_or(true).then_some(&input.files);
-        crate::skin::hits::resolve(&gameplay_audio.sounds, map, &input.skins)
+    let volumes = playback.volumes(stable, job.osu_root.as_deref());
+    let hits = if volumes.master * volumes.effect > 0.0 {
+        crate::skin::hits::resolve(
+            &gameplay_audio.sounds, Some(&input.files), &input.skins,
+            stable && playback.stable_beatmap_hitsounds.unwrap_or(true),
+        )
     } else {
         Default::default()
     };
@@ -192,7 +214,7 @@ pub fn run(
             .map_err(|e| eprintln!("warning: skipping unreadable hit sample: {e}")).ok());
     }
     let mut decode_sample = |name: &str| -> Option<DecodedAudio> {
-        if stable && name.starts_with("hit:") {
+        if name.starts_with("sample:") || (stable && name.starts_with("hit:")) {
             return None;
         }
         if stable {
@@ -215,11 +237,11 @@ pub fn run(
     let gameplay: Vec<_> = gameplay_audio.cues.iter()
         .filter(|cue| !timeline.in_cut(cue.time))
         .filter_map(|cue| {
-            let (sound, gain) = match hits.slots.get(cue.sound) {
-                Some(Some(slot)) => (hit_audio[*slot].as_ref()?, cue.gain.map(|g| g * hit_volume)),
-                _ => (sounds.get(cue.sound)?.as_ref()?, cue.gain),
+            let sound = match hits.slots.get(cue.sound) {
+                Some(Some(slot)) => hit_audio[*slot].as_ref()?,
+                _ => sounds.get(cue.sound)?.as_ref()?,
             };
-            Some((timeline.video_ms(cue.time), sound, gain, f64::from(cue.rate)))
+            Some((timeline.video_ms(cue.time), sound, cue.gain, f64::from(cue.rate)))
         })
         .collect();
     let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -229,7 +251,7 @@ pub fn run(
     progress(Progress::Mixing);
     soundtrack::write_pcm(
         &timeline, &song, input.session.music_frequency(), music_start_ms, input.resources.preview_time_ms,
-        applause.as_ref(), &opening, &gameplay, &temp.pcm, cancelled,
+        applause.as_ref(), &opening, &gameplay, volumes, &temp.pcm, cancelled,
     )?;
     encoder::encode(
         &ffmpeg, &mut input.session, &timeline, &temp.pcm, song.sample_rate, job.video, &temp.video,

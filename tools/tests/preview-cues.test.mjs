@@ -46,7 +46,7 @@ const cues = [0, 1].map(sound => ({ sound, time: 1500, gain: [1, 1] }));
 const skin = name => ({ sounds: { files: sounds }, files: { tone: btoa(name) } });
 let brightness;
 
-async function open(name = 'first', gameplay = cues) {
+async function open(name = 'first', gameplay = cues, files = sounds) {
   transport.stop();
   played.length = 0;
   scene = skin(name);
@@ -58,9 +58,9 @@ async function open(name = 'first', gameplay = cues) {
   const reads = { gameplay: 0, ui: 0, scenes: 0 };
   setSession({
     setBgBrightness(value) { brightness = value; },
-    gameplayAudio() { reads.gameplay++; return JSON.stringify({ sounds, cues: gameplay }); },
+    gameplayAudio() { reads.gameplay++; return JSON.stringify({ sounds: files, cues: gameplay }); },
     uiAudio() { reads.ui++; return JSON.stringify(cues); },
-    openingCues: () => '[]', lazerEffectGain: () => 1,
+    openingCues: () => '[]',
     setLazerScene() { reads.scenes++; }, restoreIntro() {}, hasLazerSelect: () => true,
     editIntro: () => '[{"row":1}]', setScoreMode() {}, setRenderMode() {}, setSkipMode() {},
     skipPlan: () => '{"clickMs":2000,"landMs":3000}',
@@ -363,7 +363,7 @@ test('resume at the landing retains the click tail and omits only cues inside th
   assert.deepEqual(queue.opening.map(cue => cue.timeMs), [1500]);
 });
 
-test('stable hit lookup shares decoded slots, respects the live pack and leaves NC outside the volume bus', async t => {
+test('stable hit lookup shares decoded slots, respects the live pack and keeps NC separate from map hits', async t => {
   const { loadPlaybackCues } = await import('../../src/js/core/preview-cues.js');
   const previous = window.__TAURI__.core.invoke;
   t.after(() => {
@@ -377,7 +377,7 @@ test('stable hit lookup shares decoded slots, respects the live pack and leaves 
     skinStack: ['local:blue'], activeStableSkinSource: 'builtin', stableBeatmapHitsounds: true });
   setSession({
     gameplayAudio: () => JSON.stringify({ sounds: names, cues: names.map((_, sound) => ({ sound, time: 1500, gain: [1, 1] })) }),
-    openingCues: () => '[]', lazerEffectGain: () => 1, setBgBrightness() {}, free() {},
+    openingCues: () => '[]', gpuTransferTo() {}, setBgBrightness() {}, free() {},
   });
   window.__TAURI__.core.invoke = async (cmd, args) => {
     if (cmd === 'skin_sound_read') return { data: { b64: btoa('NC') } };
@@ -397,4 +397,29 @@ test('stable hit lookup shares decoded slots, respects the live pack and leaves 
   store.set({ stableBeatmapHitsounds: false });
   assert.deepEqual((await load()).map(c => c.buffer.name), ['NC', 'skin', 'skin']);
   assert.equal(requests.length, 2);
+});
+
+test('both modes keep overlapping storyboard sounds when beatmap hits are off and skip only the cut', async t => {
+  const { loadPlaybackCues } = await import('../../src/js/core/preview-cues.js');
+  const previous = window.__TAURI__.core.invoke;
+  t.after(() => {
+    window.__TAURI__.core.invoke = previous;
+    store.set({ stableBeatmapHitsounds: true });
+  });
+  const names = ['sample:miss.wav', 'sample:bell.wav', 'sample:layer.ogg'];
+  const rows = [[0, 1400], [1, 1500], [1, 1600], [1, 3000], [2, 3000], [1, 3100]];
+  for (const renderMode of ['stable', 'lazer']) {
+    await open('chart', rows.map(([sound, time]) => ({ sound, time, gain: [0.7, 0.7] })), names);
+    store.set({ renderMode, stableBeatmapHitsounds: false, nowMs: 3020, skipPlan: { clickMs: 1500, landMs: 3000 } });
+    window.__TAURI__.core.invoke = async (cmd, args) => {
+      assert.equal(cmd, 'stable_hits_read');
+      assert.equal(args.beatmapHitsounds, false);
+      return { data: { slots: [null, 0, 1], files: [btoa('bell'), btoa('layer')] } };
+    };
+    const queue = (await loadPlaybackCues(store.get())).gameplay;
+    assert.deepEqual(queue.map(c => [c.time, c.buffer.name]), [[1500, 'bell'], [3000, 'bell'], [3000, 'layer'], [3100, 'bell']]);
+    assert.ok(queue.every(c => c.mapSample && !c.stableHit));
+    assert.equal(queue[0].buffer, queue[1].buffer);
+    window.__TAURI__.core.invoke = previous;
+  }
 });

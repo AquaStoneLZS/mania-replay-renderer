@@ -57,7 +57,7 @@ impl RenderSession {
         };
         let objects = chart_samples_for(chart, &self.lazer.chart_text, &self.columns, spec.is_none());
         let nc = self.rate_mod.is_some_and(|m| m.acronym == "NC");
-        let (files, gain, hits) = if let Some(spec) = spec {
+        let (mut files, gain, hits) = if let Some(spec) = spec {
             let sounds: std::collections::HashMap<_, _> = spec.sounds.hit.iter().map(|(k, id)| (k, *id)).collect();
             let hits = self.sample_hits(&objects, spec.settings.positional_hitsounds_level, |key| sounds.get(key).copied());
             (spec.sounds.files.clone(), spec.settings.hitsound_gain(), hits)
@@ -93,6 +93,24 @@ impl RenderSession {
                 let sound = if let Some(spec) = spec { spec.sounds.nightcore[id]? } else { id };
                 Some(AudioCue { time, sound, gain: [gain as f32; 2], rate: 1.0 })
             }));
+        }
+        // A storyboard sample plays on the chart clock regardless of key
+        // presses. Reuse its file slot, never merge simultaneous events.
+        let mut slots = std::collections::HashMap::new();
+        let hp = |time: f64| self.score_at(time as f32).hp;
+        // lazer 源码: osu.Game/Storyboards/Drawables/DrawableStoryboardSample.cs
+        // and osu.Game/Rulesets/Mods/ModRateAdjust.cs. Sample frequency uses
+        // SpeedChange even on a pitch-preserved track. Approximate stable
+        // the same way. Auto has no rate mod.
+        let sample_rate = self.rate_mod.map_or(1.0, |m| m.speed as f32);
+        for (time, path, volume) in crate::lazer_play::storyboard::embedded_samples(&self.lazer.chart_text, hp) {
+            let sound = *slots.entry(path).or_insert_with_key(|path| {
+                files.push(format!("sample:{path}"));
+                files.len() - 1
+            });
+            cues.push(AudioCue { time, sound, gain: [volume; 2], rate: sample_rate });
+        }
+        if nc || !slots.is_empty() {
             cues.sort_by(|a, b| a.time.total_cmp(&b.time));
         }
         GameplayAudio { sounds: files, cues }
@@ -145,11 +163,10 @@ impl RenderSession {
         use crate::lazer_play::{samples::{balance_gains, AudioCue}, select::{sounds, timeline}};
         let Some(select) = self.lazer_select() else { return Vec::new() };
         let rate = f64::from(self.rate);
-        let gain = self.lazer.scene.as_ref().map_or(1.0, |scene| scene.spec().settings.effect_gain());
         let to_chart = |base: f64, c: sounds::UiCue| AudioCue {
             time: base + c.time * rate,
             sound: c.sound,
-            gain: balance_gains(c.balance).map(|g| (g * c.volume * gain) as f32),
+            gain: balance_gains(c.balance).map(|g| (g * c.volume) as f32),
             rate: c.rate as f32,
         };
         let opening = f64::from(self.play_start_ms) - f64::from(self.intro_ms());
@@ -167,14 +184,6 @@ impl RenderSession {
         }
         cues.sort_by(|a, b| a.time.total_cmp(&b.time));
         cues
-    }
-
-    /// The gain of lazer's UI samples (the skip's confirm) relative to the
-    /// music; 1 outside lazer mode.
-    pub fn lazer_effect_gain(&self) -> f64 {
-        self.lazer.scene.as_ref()
-            .filter(|_| self.render_mode == RenderMode::Lazer)
-            .map_or(1.0, |scene| scene.spec().settings.effect_gain())
     }
 
     /// NC or DC in the stable style.
@@ -217,6 +226,86 @@ mod tests {
         let text = format!("osu file format v14\n[General]\nMode: 3\n[Difficulty]\nCircleSize:4\nOverallDifficulty:8\n\
                             [TimingPoints]\n0,500,4,2,3,80,1,0\n2005,-100,4,3,1,2,0,0\n[HitObjects]\n{notes}");
         RenderSession::from_auto(&text, Default::default(), rate, "").unwrap()
+    }
+
+    #[test]
+    fn event_samples_share_slots_but_play_independently_of_judgements_and_hit_volume() {
+        let mut text = String::from(r#"osu file format v14
+[General]
+Mode:3
+[Difficulty]
+CircleSize:4
+HPDrainRate:10
+[Variables]
+$folder=audio
+[Events]
+Sample,4000,1,"fail.wav",50
+Sample,4000,Pass,"pass.wav"
+5,500,0,"$folder\bell, low.ogg",25
+Sample,500,Foreground,"$folder\bell, low.ogg"
+Sample,625.5,3,"quiet.wav",0
+Sample,800,Fail,"fail.wav"
+Sample,800,2,"pass.wav",35
+[HitObjects]
+"#);
+        for i in 0..12 {
+            text.push_str(&format!("64,192,{},1,0\n", 1000 + i * 200));
+        }
+        let mut session = RenderSession::from_auto(&text, Default::default(), 1.5, "").unwrap();
+        session.key_events.clear();
+        session.set_score_mode("v2").unwrap();
+        assert!(session.score_at(4000.0).hp < 0.5);
+        let stable = session.gameplay_audio();
+        assert_eq!(stable.sounds.len(), 4);
+        let events: Vec<_> = stable.cues.iter()
+            .map(|c| (c.time, stable.sounds[c.sound].as_str(), c.gain, c.rate)).collect();
+        assert_eq!(events, [
+            (500.0, r"sample:audio\bell, low.ogg", [0.25; 2], 1.0),
+            (500.0, r"sample:audio\bell, low.ogg", [1.0; 2], 1.0),
+            (625.5, "sample:quiet.wav", [0.0; 2], 1.0),
+            (800.0, "sample:pass.wav", [0.35; 2], 1.0),
+            (4000.0, "sample:fail.wav", [0.5; 2], 1.0),
+        ]);
+        session.set_render_mode(RenderMode::Lazer);
+        let mut spec = SceneSpec::new(StageSpec::unskinned(4), Default::default());
+        spec.settings.hitsound_volume = 0.0;
+        spec.sounds.files.push("other.wav".into());
+        session.set_lazer_scene(spec).unwrap();
+        let lazer = session.gameplay_audio();
+        assert_eq!(lazer.sounds[1..], stable.sounds);
+        assert_eq!(lazer.cues.len(), stable.cues.len());
+        for (a, b) in lazer.cues.iter().zip(&stable.cues) {
+            assert_eq!((a.time, a.gain, a.sound), (b.time, b.gain, b.sound + 1));
+        }
+    }
+
+    #[test]
+    fn rate_mod_changes_storyboard_frequency_without_retuning_key_hits() {
+        use crate::osr::RateMod;
+        let text = "osu file format v14\n[General]\nMode:3\n[Difficulty]\nCircleSize:4\n\
+                    [Events]\nSample,1000,0,\"event.wav\",75\n[HitObjects]\n64,192,1000,1,0";
+        for (acronym, speed) in [("DT", 1.5), ("HT", 0.75), ("NC", 1.2), ("DC", 0.7)] {
+            let mut session = RenderSession::from_auto(text, Default::default(), speed as f32, "").unwrap();
+            session.rate_mod = Some(RateMod { acronym, speed, adjust_pitch: false });
+            for mode in [RenderMode::Stable, RenderMode::Lazer] {
+                session.set_render_mode(mode);
+                if mode == RenderMode::Lazer {
+                    let mut spec = SceneSpec::new(StageSpec::unskinned(4), Default::default());
+                    let objects = chart_samples(&Beatmap::parse(text).unwrap(), text, &[0, 1, 2, 3]);
+                    spec.sounds.files.push("key.wav".into());
+                    spec.sounds.hit.push((objects[0].samples[0].key.clone(), 0));
+                    session.set_lazer_scene(spec).unwrap();
+                }
+                let audio = session.gameplay_audio();
+                let event = audio.cues.iter().find(|c| audio.sounds[c.sound] == "sample:event.wav").unwrap();
+                assert_eq!((event.time, event.rate), (1000.0, speed as f32));
+                let hit = audio.cues.iter().find(|c| {
+                    let name = &audio.sounds[c.sound];
+                    name.starts_with("hit:") || name == "key.wav"
+                }).unwrap();
+                assert_eq!((hit.time, hit.rate), (1000.0, 1.0));
+            }
+        }
     }
 
     #[test]

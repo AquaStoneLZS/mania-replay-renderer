@@ -311,10 +311,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 19 22 12 13 5"/><polygon points="2 19 11 12 2 5"/></svg>
         </button>
         <span id="time-label" class="time-label">0:00 / 0:00</span>
-        <button id="mute-btn" class="dock-btn" title="静音">
+        <button id="mute-btn" class="dock-btn" title="预览静音">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
         </button>
-        <input type="range" id="volume" class="dock-slider dock-volume" min="0" max="100" value="100" title="音量">
+        <input type="range" id="volume" class="dock-slider dock-volume" min="0" max="100" value="50" title="主音量（预览和导出）">
         <button id="loop-btn" class="dock-btn" title="循环播放">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>
         </button>
@@ -603,6 +603,34 @@
 
           <section class="drawer-panel" data-panel="audio" id="settings-audio" aria-labelledby="heading-audio">
             <h3 class="lz-section-title" id="heading-audio" data-i18n="drawer.tab.audio">音频</h3>
+            <div class="lz-subtitle" data-i18n="settings.group.gameVolumes">预览和导出音量</div>
+            <div id="game-volumes" class="settings-block">
+              <div class="rate-block offset-block">
+                <div class="rate-head">
+                  <label for="master-volume" data-i18n="gameVolume.master">主音量</label>
+                  <output id="master-volume-value" class="rate-value" for="master-volume">50%</output>
+                  <button id="master-volume-reset" type="button" class="qs-btn" data-i18n="offset.followOsu" aria-pressed="true">跟随 osu!</button>
+                </div>
+                <input type="range" id="master-volume" class="dock-slider rate-slider" min="0" max="100" value="50" aria-valuetext="50%">
+              </div>
+              <div class="rate-block offset-block">
+                <div class="rate-head">
+                  <label for="music-volume" data-i18n="gameVolume.music">音乐音量</label>
+                  <output id="music-volume-value" class="rate-value" for="music-volume">100%</output>
+                  <button id="music-volume-reset" type="button" class="qs-btn" data-i18n="offset.followOsu" aria-pressed="true">跟随 osu!</button>
+                </div>
+                <input type="range" id="music-volume" class="dock-slider rate-slider" min="0" max="100" value="100" aria-valuetext="100%">
+              </div>
+              <div class="rate-block offset-block">
+                <div class="rate-head">
+                  <label for="effect-volume" data-i18n="gameVolume.effect">效果音量</label>
+                  <output id="effect-volume-value" class="rate-value" for="effect-volume">25%</output>
+                  <button id="effect-volume-reset" type="button" class="qs-btn" data-i18n="offset.followOsu" aria-pressed="true">跟随 osu!</button>
+                </div>
+                <input type="range" id="effect-volume" class="dock-slider rate-slider" min="0" max="100" value="25" aria-valuetext="25%">
+              </div>
+              <span class="profile-title" data-i18n="gameVolume.hint">效果音量控制打击音等游戏音效。播放器的静音按钮只影响预览。</span>
+            </div>
             <div class="lz-subtitle" data-i18n="settings.group.offsets">音频偏移</div>
             <div class="rate-block offset-block">
               <div class="rate-head">
@@ -627,13 +655,6 @@
                 <input type="checkbox" id="stable-beatmap-hitsounds" class="switch-input" checked>
                 <span class="switch-ui" aria-hidden="true"></span>
               </label>
-              <div class="rate-block">
-                <div class="rate-head">
-                  <label for="stable-hit-volume" data-i18n="stableHitsounds.volume">打击音音量</label>
-                  <output id="stable-hit-volume-value" class="rate-value" for="stable-hit-volume">35%</output>
-                </div>
-                <input type="range" id="stable-hit-volume" class="dock-slider rate-slider" min="0" max="100" step="1" value="35" aria-valuetext="35%">
-              </div>
             </div>
             <div class="lz-subtitle" data-i18n="settings.group.sounds">界面音效</div>
             <label class="auto-switch-row" for="ui-sounds-switch">

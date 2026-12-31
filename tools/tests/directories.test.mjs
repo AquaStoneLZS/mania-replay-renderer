@@ -23,13 +23,21 @@ function setup(scene_font = null) {
   const saved = [];
   const ui = {
     store, picked: 'folder', busy: false, refreshed: 0,
-    reloads: [],
+    reloads: [], volumeReads: [],
     skins: { refreshSkins() { ui.refreshed++; }, reload(reason) { ui.reloads.push(reason); } },
     exporter: { isRunning: () => ui.busy },
   };
   window.__TAURI__.dialog.open = () => ui.picked;
   window.__TAURI__.core.invoke = (cmd, args) => {
     if (cmd === 'config_load') return { data: { scene_font } };
+    if (cmd === 'game_volumes') {
+      const { osuPath, lazerDataPath } = store.get();
+      ui.volumeReads.push([osuPath, lazerDataPath]);
+      return { data: {
+        stable: { master: osuPath === 'stable' ? 0.45 : 0.1 },
+        lazer: { master: lazerDataPath === 'folder' ? 0.77 : 0.2 },
+      } };
+    }
     if (cmd === 'fonts_list') {
       const stable = store.get().osuPath === 'stable';
       return { data: { stable, default: stable ? 'Aller' : 'Segoe UI', families: [{ name: 'Segoe UI' }] } };
@@ -43,10 +51,25 @@ function setup(scene_font = null) {
     }
     return { data: {} };
   };
-  store.set({ osuPath: 'old', lazerDataPath: 'manual', open: false });
+  store.set({ osuPath: 'old', lazerDataPath: 'manual', open: false, renderMode: 'stable' });
   settings.init(ui);
   return { ui, saved, choose: ui.settings.chooseDirectory };
 }
+
+test('startup and committed directory changes refresh both client mixes', async () => {
+  const { ui, choose } = setup();
+  await ui.settings.settled();
+  assert.equal(store.get().volume, 0.1);
+  await choose('stable');
+  assert.equal(store.get().volume, 0.45);
+  store.set({ renderMode: 'lazer' });
+  assert.equal(store.get().volume, 0.2);
+  await choose('lazer');
+  assert.equal(store.get().volume, 0.77);
+  await choose('lazer', true);
+  assert.equal(store.get().volume, 0.2);
+  assert.deepEqual(ui.volumeReads, [['old', 'manual'], ['stable', 'manual'], ['stable', 'folder'], ['stable', null]]);
+});
 
 test('automatic scene font follows the stable folder independently of built-in textures', async () => {
   const { ui, saved, choose } = setup();
