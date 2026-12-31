@@ -30,10 +30,13 @@ const ctx = { store };
 
 const registry = [loop, keys, drop, importer, player, timeline, info, skins, settings, drawer, laneColours, chrome, exporter, recent, guide, update, sfx, rangeFill];
 
+// The chrome checks idle timers and the recent overlay watches loading,
+// both of which can change outside the store between playback frames.
+const clockModules = [loop, timeline, chrome, recent];
 for (const mod of registry) mod.init(ctx);
-for (const mod of registry) {
-  if (mod.onState) store.subscribe((state) => mod.onState(state));
-}
+store.subscribe((state, clockOnly) => {
+  for (const mod of clockOnly ? clockModules : registry) mod.onState?.(state);
+});
 
 // Boot order: detect locale → apply → fill the language dropdown →
 // status "opening" → (events are already wired) → initShell.

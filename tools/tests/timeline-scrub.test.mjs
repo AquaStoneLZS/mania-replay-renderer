@@ -8,7 +8,11 @@ import { chartAtPlayed, playedMs, skipLandingMs } from '../../src/js/core/segmen
 const listeners = {};
 const frames = new Map();
 const draws = [];
-const label = {};
+let labelWrites = 0;
+const label = {
+  get textContent() { return this.text; },
+  set textContent(text) { this.text = text; labelWrites++; },
+};
 let nextId = 0;
 let captured = null;
 let starts = 0;
@@ -67,6 +71,22 @@ test.afterEach(() => {
   pointer('pointercancel', 0);
   app.transport.stop();
   frames.clear();
+});
+
+test('clock-only updates leave unchanged labels alone and mixed patches still reach controls', t => {
+  const notifications = [];
+  t.after(store.subscribe((s, clockOnly) => notifications.push([s.nowMs, clockOnly])));
+  labelWrites = 0;
+  store.set({ nowMs: 100 });
+  store.set({ nowMs: 799 });
+  assert.equal(labelWrites, 0);
+  store.set({ nowMs: 800 });
+  assert.equal(labelWrites, 1);
+  assert.equal(label.textContent, '0:05 / 0:20');
+  store.set({ nowMs: 801, rate: 2 });
+  assert.equal(label.textContent, '0:02 / 0:10');
+  store.set({ rate: 1 });
+  assert.deepEqual(notifications, [[100, true], [799, true], [800, true], [801, false], [801, false]]);
 });
 
 test('press is immediate, each frame uses only the latest move and release wins', async () => {

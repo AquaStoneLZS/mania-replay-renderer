@@ -547,6 +547,9 @@ async function changeSkin(reason) {
   // wait for it instead of dropping the applied stack, then rebuild that
   // session with it. Nothing may await between the wait and the claim.
   while (sessionRebuildActive()) await waitSessionIdle();
+  // A newer stack has its own save and reload queued. Let that pass
+  // read the latest stack once, even if the picks happened in one turn.
+  if (queuedRebuild === 'skin') return;
   const skinStack = currentStack();
   const s = ctx.store.get();
   if (!s.open || (reason === 'preferences' && !preferencesChanged(s))) return;
@@ -559,6 +562,12 @@ async function changeSkin(reason) {
       ? { chartPath: s.chartPath, rate: s.rate, tempId: s.tempId }
       : { osrPath: s.osrPath, replayChartPath: s.replayChartPath, tempId: s.tempId };
     const { data, loadedSkin } = await loadPreviewData(ctx, source, skinStack);
+    // A pick during the read supersedes this result before the expensive
+    // WASM constructor, first repaint and GPU transfer.
+    if (queuedRebuild === 'skin') {
+      finishLoading();
+      return;
+    }
     stepLoading(0.6, 'load.stage.session');
     // Auto loads are timestamped on read. A rebuild keeps the original play date used by export.
     const next = source.chartPath

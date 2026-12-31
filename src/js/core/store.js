@@ -178,7 +178,8 @@ function set(patch) {
   if ('aspectChoice' in patch || 'detectedAspect' in patch) {
     state.aspectRatio = state.aspectChoice === 'auto' ? state.detectedAspect ?? '16:9' : state.aspectChoice;
   }
-  listeners.forEach((fn) => fn(state));
+  const clockOnly = Object.hasOwn(patch, 'nowMs') && Object.keys(patch).length === 1;
+  listeners.forEach((fn) => fn(state, clockOnly));
 }
 
 function subscribe(fn) {

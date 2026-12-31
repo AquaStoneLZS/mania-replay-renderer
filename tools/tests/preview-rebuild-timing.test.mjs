@@ -177,6 +177,34 @@ test('a paused skin reload restores the decoded song end and audition before rep
   assert.equal(store.get().playing, false);
 });
 
+for (const duringRead of [false, true]) {
+  const stage = duringRead ? 'skin read' : 'config save';
+  test('a newer quick pick during ' + stage + ' constructs only the final session', async t => {
+    await openReplay();
+    const original = window.__TAURI__.core.invoke;
+    const loaded = [], saved = [];
+    const configure = t.mock.method(Preview.prototype, 'setSongselect');
+    const first = 'first-' + stage, last = 'last-' + stage;
+    t.mock.method(window.__TAURI__.core, 'invoke', (cmd, args) => {
+      if (cmd === 'config_save') saved.push(args.patch.skin_stack);
+      if (cmd === 'preview_load_bytes') {
+        loaded.push(args.skinNames);
+        if (duringRead && loaded.length === 1) app.skins.useStableSkin(last);
+      }
+      return original(cmd, args);
+    });
+    app.skins.useStableSkin(first);
+    if (!duringRead) app.skins.useStableSkin(last);
+    await app.skins.settled();
+    assert.deepEqual(saved, [[first], [last]]);
+    assert.deepEqual(loaded, duringRead ? [[first], [last]] : [[last]]);
+    assert.equal(configure.mock.callCount(), 1);
+    assert.deepEqual(store.get().skinStack, [last]);
+    assert.equal(store.get().nowMs, 12000);
+    assert.equal(store.get().status, '');
+  });
+}
+
 test('a failed rebuild releases the candidate and keeps the old session usable', async t => {
   await openReplay();
   const old = getSession();

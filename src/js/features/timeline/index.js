@@ -154,9 +154,10 @@ export default {
       head.style.left = `${pct}%`;
       // 读数走全片时间轴：当前 = 距选曲段起点的时长（选曲起点=0:00），总时长 =
       // 选曲+谱面+结算（结算段内进度不得越过总时长）。
-      label.textContent = s.open
+      const text = s.open
         ? `${fmtTime((played - s.playStartMs + ctx.flow.SELECT_MS) / s.rate)} / ${fmtTime(span() / s.rate)}`
         : '—'; // 空会话不显示占位时长
+      if (label.textContent !== text) label.textContent = text;
     }
   },
 };
