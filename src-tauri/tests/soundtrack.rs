@@ -68,6 +68,37 @@ fn song_ducks_to_seventy_percent_through_results() {
     near(left.len() - 1, 0.35); // still playing when the video ends
 }
 
+#[test]
+fn negative_click_starts_music_at_the_offset_landing_sample() {
+    use osr_reply_loader::intro::SkipMode;
+    let root = env!("CARGO_MANIFEST_DIR");
+    let chart = std::fs::read_to_string(format!("{root}/{OSU}")).unwrap()
+        .replace("AudioLeadIn: 0", "AudioLeadIn: 6000");
+    let mut session = RenderSession::from_auto(&chart, HashMap::new(), 1.0, "").unwrap();
+    session.set_skip_mode(SkipMode::At(0.0));
+    // The skip replaces the simultaneous confirmation, not two menu hits.
+    assert_eq!(session.opening_cues(true).len(), 1);
+    session.set_skip_mode(SkipMode::At(5800.0));
+    let timeline = Timeline::new(&session, 12_000.0, false, 30);
+    let (land, click_video) = timeline.jump().unwrap();
+    assert_eq!(click_video, timeline.confirm_ms() + 5800.0);
+    assert!(land > 1000.0);
+    let at = click_video as usize;
+    let samples = (0..12_000).map(|i| i as f32 / 12_000.0).collect();
+    let song = DecodedAudio { sample_rate: 1000, channels: 1, frames: 12_000, samples };
+    for offset in [-350.0, 0.0, 180.0] {
+        let path = std::env::temp_dir().join(format!("osr-jump-{}-{offset}.f32le", std::process::id()));
+        soundtrack::write_pcm(&timeline, &song, 1.0, offset, -1, None, &[], &[], &path, &AtomicBool::new(false)).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let sample = |n: usize| f32::from_le_bytes(bytes[n * 8..n * 8 + 4].try_into().unwrap());
+        assert_eq!(sample(at - 1), song.samples[(-201.0 - offset).max(0.0) as usize]);
+        for n in [0, 1, 1000] {
+            assert_eq!(sample(at + n), song.samples[(land - offset) as usize + n]);
+        }
+    }
+}
+
 /// The `.osr` header's mod mask offset (mode, version, three strings,
 /// six counts, score, combo, perfect).
 fn mods_offset(osr: &[u8]) -> usize {

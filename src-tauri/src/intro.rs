@@ -196,14 +196,19 @@ impl Skip {
         Some(Self { target_ms, jump })
     }
 
+    /// Chart milliseconds with the cut collapsed. Both edges refer to
+    /// the same instant, including when the click precedes chart zero.
+    pub(crate) fn played_ms(jump: Option<(f64, f64)>, chart: f64) -> f64 {
+        match jump {
+            Some((click, land)) if chart >= land => click + (chart - land),
+            Some((click, _)) if chart > click => click,
+            _ => chart,
+        }
+    }
+
     /// Video ms since play started at `now` (the cut is not played).
     pub(crate) fn video_elapsed(this: Option<Self>, now: f64, play_start_ms: f64, rate: f64) -> f64 {
-        let cut = match this.and_then(|s| s.jump) {
-            Some((click, land)) if now >= land => land - click,
-            Some((click, _)) if now > click => now - click,
-            _ => 0.0,
-        };
-        (now - play_start_ms - cut) / rate
+        (Self::played_ms(this.and_then(|s| s.jump), now) - play_start_ms) / rate
     }
 
     /// The skip button: `play-skip` in the bottom-right corner, alpha 0.6.

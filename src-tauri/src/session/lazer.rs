@@ -7,6 +7,23 @@ use crate::judge::{EventInner, GameplayEvent, ManiaJudge, Processor};
 use crate::osr::Replay;
 use crate::osu::Beatmap;
 
+/// Match the input chosen by the active judge. Only the key-only V2
+/// fallback merges edges into a sorted schedule (judge/v2.rs).
+pub(super) fn animation_frames<'a>(
+    set: crate::judge::WindowSet, polls: &'a [(i64, u16)], edges: &'a [(i64, u16)],
+) -> std::borrow::Cow<'a, [(i64, u16)]> {
+    use crate::judge::WindowSet;
+    if set != WindowSet::Lazer && !polls.is_empty() {
+        return polls.into();
+    }
+    if set == WindowSet::ScoreV2 && !edges.is_sorted_by_key(|f| f.0) {
+        let mut ordered = edges.to_vec();
+        ordered.sort_by_key(|f| f.0);
+        return ordered.into();
+    }
+    edges.into()
+}
+
 /// The lazer gameplay scene and what it keeps between frames.
 pub(super) struct LazerState {
     pub(super) scene: Option<crate::lazer_play::LazerPlay>,
@@ -244,7 +261,7 @@ impl RenderSession {
             &chart,
             &self.lazer.chart_text,
             f64::from(self.rate),
-            &self.key_events,
+            &animation_frames(self.judge.set, &self.stable_frames, &self.key_events),
             self.score.params.drain_rate,
         );
         if let Some(brightness) = self.bg_brightness {

@@ -152,17 +152,6 @@ impl LazerPlay {
         let points = multiplier_points(chart, chart_text);
         let range = time_range(spec.settings.scroll_speed, rate, spec.stage.hit_position);
         let keys = spec.stage.columns.len();
-        let mut presses = vec![Vec::new(); keys];
-        let mut last = 0u16;
-        for &(t, mask) in key_events {
-            for (k, column) in presses.iter_mut().enumerate() {
-                let (was, is) = ((last >> k) & 1 == 1, (mask >> k) & 1 == 1);
-                if was != is {
-                    column.push((t as f64, is));
-                }
-            }
-            last = mask;
-        }
         let heights = layout
             .columns
             .iter()
@@ -191,7 +180,7 @@ impl LazerPlay {
         let first_object = chart.hit_objects.first().map_or(0.0, |o| f64::from(o.time_ms));
         let timing = super::skip::PlayTiming::new(first_object, chart_info.audio_lead_in, spec.storyboard.earliest_event);
         let breaks = super::beatmap::BreakTracker::new(&chart_info.breaks, timing.gameplay_start);
-        LazerPlay {
+        let mut scene = LazerPlay {
             rate,
             health_rules: super::hud::health::HealthRules::new(chart, &chart_info.breaks, drain),
             hud_data: super::hud::triangles::PlayData::new(chart, breaks.clone()),
@@ -207,7 +196,30 @@ impl LazerPlay {
             assets,
             layout,
             surface,
-            presses,
+            presses: vec![Vec::new(); keys],
+        };
+        scene.set_key_frames(key_events);
+        scene
+    }
+
+    /// A poll becomes visible only when all preceding polls are due.
+    /// Compute this time before splitting by column, even for unchanged
+    /// masks, so each column supports binary search without reordering.
+    pub(crate) fn set_key_frames(&mut self, frames: &[(i64, u16)]) {
+        self.presses.iter_mut().for_each(Vec::clear);
+        let mut visible_at = i64::MIN;
+        let mut previous = 0;
+        for &(time, mask) in frames {
+            visible_at = visible_at.max(time);
+            if mask == previous {
+                continue;
+            }
+            for (k, column) in self.presses.iter_mut().enumerate() {
+                if (previous ^ mask) & (1 << k) != 0 {
+                    column.push((visible_at as f64, mask & (1 << k) != 0));
+                }
+            }
+            previous = mask;
         }
     }
 
@@ -399,7 +411,7 @@ impl LazerPlay {
     }
 
     /// The (time, pressed) transitions of a column up to `now`, newest last.
-    fn column_presses(&self, column: usize, now: f64) -> &[(f64, bool)] {
+    pub(crate) fn column_presses(&self, column: usize, now: f64) -> &[(f64, bool)] {
         let list = &self.presses[column];
         &list[..list.partition_point(|&(t, _)| t <= now)]
     }

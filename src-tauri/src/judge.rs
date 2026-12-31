@@ -1495,6 +1495,14 @@ impl Processor {
         true
     }
 
+    /// The exact input prefix consumed by the current ruleset. A recorded
+    /// poll can block a later key change with an earlier timestamp.
+    pub fn pressed_mask(&self) -> u16 {
+        self.pressed.iter().enumerate().fold(0, |mask, (k, &down)| {
+            mask | (u16::from(down) << k)
+        })
+    }
+
     /// Per-column elapsed ms since the lighting-relevant edges, on the same
     /// axis as [`Processor::update`]'s chart_time:
     /// `(since hold start, since hold release, since key release)` —

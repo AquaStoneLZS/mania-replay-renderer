@@ -1,11 +1,31 @@
 //! Chart, playback and results boundaries shared by preview and export.
 
-use super::{RenderMode, RenderSession};
+use super::{RenderMode, RenderSession, SceneFrame};
 
 /// Padding after the last visible note, capped by the song's end.
 const PLAY_EDGE_MS: f32 = 1_000.0;
 
+impl SceneFrame {
+    /// Subtract the scene origin before narrowing to the renderer's f32.
+    /// Rounding an absolute timestamp first can even pick the wrong scene.
+    pub(crate) fn at(chart_ms: f64, start: f64, end: f64) -> Self {
+        if chart_ms < start {
+            Self::Select((chart_ms - start) as f32)
+        } else if chart_ms < end {
+            Self::Play(chart_ms as f32)
+        } else {
+            Self::Results((chart_ms - end) as f32)
+        }
+    }
+}
+
 impl RenderSession {
+    /// Absolute chart time, including any negative lead-in. The transport
+    /// has already applied any skip when seeking on the video timeline.
+    pub fn scene_at(&self, chart_ms: f64) -> SceneFrame {
+        SceneFrame::at(chart_ms, f64::from(self.play_start_ms()), f64::from(self.duration_ms()))
+    }
+
     /// The intro's length (chart ms before play start): song select, plus
     /// lazer's PlayerLoader (real ms, at the track's rate) after it.
     pub fn intro_ms(&self) -> f32 {

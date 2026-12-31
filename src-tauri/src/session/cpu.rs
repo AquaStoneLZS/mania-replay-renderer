@@ -21,6 +21,7 @@ impl RenderSession {
             return Vec::new();
         }
         let end = self.duration_ms();
+        self.score.selecting = now_ms < self.play_start_ms;
         let gameplay = (self.play_start_ms..end).contains(&now_ms);
         self.lazer.cancel_tiles();
         self.gpu_draw_list.clear();
@@ -98,6 +99,7 @@ impl RenderSession {
             return;
         }
         self.lazer.cancel_tiles();
+        self.score.selecting = now_ms < self.play_start_ms;
         let mut params = self.advance(now_ms.clamp(self.play_start_ms, self.duration_ms));
         // CPU geometry maps skin units directly to the physical canvas.
         [params.canvas_w, params.canvas_h] = self.render_size();

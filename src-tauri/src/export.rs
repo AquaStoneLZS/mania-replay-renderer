@@ -13,6 +13,7 @@ use std::{collections::HashMap, path::{Path, PathBuf}};
 use crate::{
     beatmap_resources::BeatmapResources,
     gpu::results_draw,
+    intro::Skip,
     osu_db,
     play_input::{self, Play, PlayInput},
     session::{RenderSession, SceneFrame},
@@ -173,20 +174,7 @@ impl Timeline {
         }
     }
 
-    fn cut(&self) -> f64 { self.skip.map_or(0.0, |(click, land)| land - click) }
-
-    fn play_span(&self) -> f64 { self.play_end_ms - self.play_start_ms - self.cut() }
-
-    /// The chart time `play_ms` into the played (cut) play segment.
-    fn chart_ms(&self, play_ms: f64) -> f64 {
-        let chart = play_ms + self.play_start_ms;
-        match self.skip {
-            Some((click, land)) if chart >= click => chart + land - click,
-            _ => chart,
-        }
-    }
-
-    /// Whether a chart time falls in the skipped intro (never shown).
+    /// Gameplay cues survive at both endpoints. Video uses only the landing.
     pub fn in_cut(&self, chart_ms: f64) -> bool {
         self.skip.is_some_and(|(click, land)| chart_ms > click && chart_ms < land)
     }
@@ -198,29 +186,24 @@ impl Timeline {
     }
 
     pub fn frames(&self) -> usize {
-        let duration_ms = (self.intro_ms + self.play_span() + self.results_ms) / self.rate;
+        let duration_ms = self.video_ms(self.play_end_ms + self.results_ms);
         (duration_ms * f64::from(self.fps) / 1000.0).ceil() as usize
     }
 
     pub fn frame(&self, index: usize) -> SceneFrame {
-        let play_ms = index as f64 * self.rate * 1000.0 / f64::from(self.fps) - self.intro_ms;
-        if play_ms < 0.0 {
-            SceneFrame::Select(play_ms as f32)
-        } else if play_ms < self.play_span() {
-            SceneFrame::Play(self.chart_ms(play_ms) as f32)
-        } else {
-            SceneFrame::Results((play_ms - self.play_span()) as f32)
-        }
+        let elapsed = index as f64 * self.rate * 1000.0 / f64::from(self.fps);
+        let played = self.play_start_ms + (elapsed - self.intro_ms);
+        let chart = match self.skip {
+            Some((click, land)) if played >= click => land + (played - click),
+            _ => played,
+        };
+        SceneFrame::at(chart, self.play_start_ms, self.play_end_ms)
     }
 
     /// Video ms of a chart time; times inside the cut map to the click.
     pub fn video_ms(&self, chart_ms: f64) -> f64 {
-        let played = match self.skip {
-            Some((_, land)) if chart_ms >= land => chart_ms - self.cut(),
-            Some((click, _)) if chart_ms > click => click,
-            _ => chart_ms,
-        };
-        (self.intro_ms + played - self.play_start_ms) / self.rate
+        let played = Skip::played_ms(self.skip, chart_ms);
+        (self.intro_ms + (played - self.play_start_ms)) / self.rate
     }
 
     pub fn confirm_ms(&self) -> f64 {
@@ -258,6 +241,37 @@ mod tests {
         assert!(matches!(timeline.frame(at_click - 1), SceneFrame::Play(ms) if ms < 1_000.0));
         assert!(matches!(timeline.frame(at_click), SceneFrame::Play(ms) if ms == 4_000.0));
         assert_eq!(timeline.jump(), Some((4_000.0, SELECT_MS + 1_000.0)));
+    }
+
+    #[test]
+    fn frame_clock_matches_direct_seeks_before_and_after_a_negative_click() {
+        for rate in [0.6, 0.75, 1.0, 1.25, 1.5, f64::from(1.23_f32)] {
+            let timeline = Timeline {
+                intro_ms: SELECT_MS, play_start_ms: -1500.0, play_end_ms: 61_000.125,
+                rate, fps: 60, skip: Some((-123.0, 6303.0)), lazer_select: false,
+                results_ms: RESULTS_MS, lazer_results: false,
+            };
+            assert_eq!(timeline.jump(), Some((6303.0, 5577.0 / rate)));
+            assert_eq!(timeline.video_ms(6303.0), timeline.video_ms(-123.0));
+            assert_eq!(timeline.video_ms(0.0), timeline.video_ms(-123.0));
+            assert_eq!(timeline.results_ms(), 60_274.125 / rate);
+            for n in 0..timeline.frames() {
+                let elapsed = n as f64 * 1000.0 / 60.0 * rate;
+                let chart = if elapsed < 5577.0 { elapsed - 5700.0 } else { elapsed + 726.0 };
+                let direct = SceneFrame::at(chart, -1500.0, 61_000.125);
+                assert_eq!(timeline.frame(n), direct, "frame {n} at {rate}x");
+            }
+        }
+    }
+
+    #[test]
+    fn scene_local_time_is_rounded_only_after_subtraction() {
+        let at = |t| SceneFrame::at(t, -2.0, 39_693.078125);
+        assert!(matches!(at(-2.00000001), SceneFrame::Select(ms) if ms < 0.0));
+        assert_eq!(at(-2.0), SceneFrame::Play(-2.0));
+        assert!(matches!(at(39_693.078124), SceneFrame::Play(_)));
+        assert_eq!(at(39_693.078125), SceneFrame::Results(0.0));
+        assert_eq!(at(40_431.333), SceneFrame::Results(738.254875));
     }
 
     #[test]

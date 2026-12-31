@@ -54,7 +54,7 @@ export-replay <回放.osr | 谱面.osu> <皮肤目录> <输出.mp4> [选项]
 render-frame <谱面.osu> <皮肤目录> <键数> <时刻 ms> <输出.png> [选项]
 ```
 
-用和预览、导出相同的代码画一帧，常用来对照像素。主要选项：
+取帧时刻为谱面绝对毫秒，可为负数或小数。按成片帧号取样时，需先按[时间轴](export.md#时间轴与精确定位)换算倍率、片头和跳过区间。GPU 路径与预览、导出共用场景分段和时间精度。CPU 路径仅画游玩。
 
 | 选项 | 作用 |
 |---|---|
@@ -67,6 +67,7 @@ render-frame <谱面.osu> <皮肤目录> <键数> <时刻 ms> <输出.png> [选�
 | `--stable-skin-source auto\|builtin` | 默认 `auto` 优先使用本机 stable 贴图，`builtin` 用绿色内置皮肤补图。自定义皮肤始终优先 |
 | `--texture-mode hd\|sd\|sd-strict` | 皮肤贴图选择规则同 `export-replay`，默认 `hd` |
 | `--gpu` | 走 GPU 管线 |
+| `--state-json <文件>` | 配合 GPU 取帧保存判定、分数、连击和排名等状态。选曲时返回尚未游玩的状态 |
 | `--score-mode v1\|v2\|lazer`、`--render-mode stable\|lazer` | 计分模式、渲染模式 |
 | `--bg-brightness <0..1>` | 游玩背景亮度，`0` 全暗，`1` 全亮。省略时 stable 默认全暗，lazer 跟随本机设置 |
 | `--lazer-skin <id>` | lazer 模式的皮肤栈，`lazer:<guid>` 用 `;` 分隔；不给就用 lazer 的当前皮肤 |

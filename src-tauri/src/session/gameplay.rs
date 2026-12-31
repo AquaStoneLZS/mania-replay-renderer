@@ -19,6 +19,9 @@ pub(super) struct VisibleNotes {
 /// Score and HUD history track the same prefix of the processor's events.
 /// A rewind or a scoring rule change always resets them together.
 pub(super) struct ScoreState {
+    /// Song selection has no judgements, even if a tail probe or a previous
+    /// gameplay draw left the incremental processor at a later time.
+    pub(super) selecting: bool,
     pub(super) hub: crate::hub::HubCalculator,
     pub(super) mode: crate::hub::ScoreMode,
     pub(super) meter_history: crate::gpu::score_meter::History,
@@ -32,6 +35,7 @@ pub(super) struct ScoreState {
 impl ScoreState {
     pub(super) fn new(params: crate::hub::HubParams) -> Self {
         Self {
+            selecting: true,
             hub: params.calculator(),
             mode: crate::hub::ScoreMode::V1,
             meter_history: Default::default(),
@@ -132,13 +136,7 @@ impl RenderSession {
             &mut self.visible.dropped,
             &mut self.visible.missed,
         );
-        // Binary search the last key event at/below now (events are
-        // time-sorted); a linear walk would rescan the whole replay
-        // history every frame.
-        let idx = self
-            .key_events
-            .partition_point(|&(t, _)| (t as f32 - self.now_offset_ms) <= now_rel);
-        let pressed = if idx > 0 { self.key_events[idx - 1].1 } else { 0 };
+        let pressed = processor.pressed_mask();
         self.consume_events(rows.is_some());
 
         let processor = self.processor.as_ref().unwrap();
@@ -178,6 +176,10 @@ impl RenderSession {
         )
     }
 
+    fn initial_rank(&self) -> usize {
+        self.select.data.as_ref().map_or(0, |data| board::live_index(&data.play_board, 0, &self.player_name))
+    }
+
     fn advance_processor(&mut self, now_rel: f32) {
         // The transport filters live clock jitter. Any backward request here
         // can cross a judgement, even when both frames are within 1 ms.
@@ -188,8 +190,7 @@ impl RenderSession {
             self.score.reset_hub();
             self.cover_clock.reset();
             self.lazer.reset_judgements();
-            let rank = self.select.data.as_ref().map_or(0, |data| board::live_index(&data.play_board, 0, &self.player_name));
-            self.score.ranks.reset(rank);
+            self.score.ranks.reset(self.initial_rank());
         }
         self.score.last_now_rel = now_rel;
         let processor = self.processor.as_mut().unwrap();
@@ -265,7 +266,8 @@ impl RenderSession {
         self.score.last_now_rel = f32::NEG_INFINITY;
         // Rebuild the results curve from the new scoring mode on the next results frame.
         self.results_curve = None;
-        if self.lazer.scene.is_some() {
+        if let Some(scene) = &mut self.lazer.scene {
+            scene.set_key_frames(&super::lazer::animation_frames(set, &self.stable_frames, &self.key_events));
             self.lazer.completed_at = self.last_judgement_ms();
         }
         Ok(())
@@ -288,8 +290,18 @@ impl RenderSession {
 
     /// Current rendered state for native/WebView fixture comparisons.
     pub fn render_state(&self) -> serde_json::Value {
-        let snapshot = self.score.hub.snapshot();
-        let judgements: Vec<_> = self.processor.iter().flat_map(|p| &p.events)
+        let mut initial;
+        let (score, processor) = match &self.processor {
+            Some(processor) if !self.score.selecting => (&self.score, Some(processor)),
+            _ => {
+                initial = ScoreState::new(self.score.params);
+                initial.hub.set_mode(self.score.mode);
+                initial.ranks.reset(self.initial_rank());
+                (&initial, None)
+            }
+        };
+        let snapshot = score.hub.snapshot();
+        let judgements: Vec<_> = processor.into_iter().flat_map(|p| &p.events)
             .filter_map(|ev| {
                 self.judge.judgement_of_event(ev)
                     .map(|grade| (ev.time, ev.column, grade))
@@ -301,9 +313,9 @@ impl RenderSession {
             "combo": snapshot.combo,
             "max_combo": snapshot.max_combo,
             "counts": snapshot.counts,
-            "last_judgement": self.score.last_judgement,
-            "board_index": self.score.ranks.index,
-            "board_changes": self.score.ranks.changes,
+            "last_judgement": score.last_judgement,
+            "board_index": score.ranks.index,
+            "board_changes": score.ranks.changes,
             "judgements": judgements,
             "full_combo": self.full_combo,
             "silver": self.mods.silver_grades(),

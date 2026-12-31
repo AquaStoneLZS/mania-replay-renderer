@@ -27,6 +27,7 @@ use selection::SongSelect;
 pub(crate) use builder::note_census;
 pub(crate) use selection::group_thousands;
 
+#[derive(Debug, PartialEq)]
 pub enum SceneFrame {
     Select(f32),
     Play(f32),
@@ -337,6 +338,7 @@ impl RenderSession {
     }
 
     pub fn prepare_gpu(&mut self, frame: SceneFrame) {
+        self.score.selecting = matches!(frame, SceneFrame::Select(_));
         self.lazer.cancel_tiles();
         self.lazer.drawn = false;
         match (self.render_mode, frame) {

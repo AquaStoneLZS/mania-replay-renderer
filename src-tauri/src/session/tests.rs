@@ -35,20 +35,45 @@ fn auto_and_replay_share_chart_defaults_but_keep_their_own_input() {
 }
 
 #[test]
+fn selection_reports_an_empty_prefix_without_seeking_the_processor() {
+    for mut session in [replay_session(), RenderSession::from_auto(CHART, HashMap::new(), 1.25, "").unwrap()] {
+        assert_eq!(session.render_state()["score"], 0);
+        session.set_songselect(r#"{"scores":[{"player":"A","score":1,"combo":1,"acc":100,"grade":0}]}"#).unwrap();
+        for mode in ["v1", "v2", "lazer"] {
+            session.set_score_mode(mode).unwrap();
+            session.frame_prepare(session.play_start_ms());
+            let initial = session.render_state();
+            assert_eq!(initial["board_index"], 1);
+            assert_eq!(initial["score"], 0);
+            for frame in [SceneFrame::Play(15_000.0), SceneFrame::Results(400.0)] {
+                session.prepare_gpu(frame);
+                assert!(session.render_state()["score"].as_u64().unwrap() > 0);
+                let at = session.score.last_now_rel;
+                session.prepare_gpu(SceneFrame::Select(-1650.0));
+                assert_eq!(session.render_state(), initial);
+                assert_eq!(session.score.last_now_rel, at);
+            }
+            session.prepare_gpu(SceneFrame::Play(15_000.0));
+            assert!(session.render_state()["combo"].as_u64().unwrap() > 0);
+        }
+    }
+}
+
+#[test]
 fn rank_history_rebuilds_after_a_seek_or_score_mode_change() {
     let mut session = replay_session();
     session.set_songselect(r#"{"scores":[{"player":"A","score":1,"combo":1,"acc":100,"grade":0}]}"#).unwrap();
     for mode in ["v1", "v2", "lazer", "v1"] {
         session.set_score_mode(mode).unwrap();
-        session.advance(15_000.0);
+        session.prepare_gpu(SceneFrame::Play(15_000.0));
         let forward = session.render_state();
         assert_eq!(forward["board_index"], 0);
         assert_eq!(forward["board_changes"].as_array().unwrap().len(), 1);
-        session.advance(session.first_hit_ms() - 1_000.0);
+        session.prepare_gpu(SceneFrame::Play(session.first_hit_ms() - 1_000.0));
         let before = session.render_state();
         assert_eq!(before["board_index"], 1);
         assert!(before["board_changes"].as_array().unwrap().is_empty());
-        session.advance(15_000.0);
+        session.prepare_gpu(SceneFrame::Play(15_000.0));
         assert_eq!(session.render_state(), forward);
     }
 }
@@ -771,6 +796,55 @@ fn lazer_play_preserves_hud_history_across_cpu_and_gpu_frames() {
             assert_eq!(switched.lazer.quads, gpu.lazer.quads);
         }
     }
+}
+
+#[test]
+fn pressed_mask_uses_the_judged_prefix_even_across_a_backwards_poll() {
+    use crate::lazer_play::{SceneSpec, spec::StageSpec};
+    let chart = "osu file format v14\n[General]\nMode: 3\n[Difficulty]\nCircleSize:4\nOverallDifficulty:8\n\
+                 [HitObjects]\n64,192,1000,1,0,0:0:0:0:\n192,192,3000,1,0,0:0:0:0:";
+    let edges = vec![(-10, 1), (1000, 2), (1090, 4), (1090, 8), (1110, 2)];
+    let mut polls = edges.clone();
+    // This unchanged frame gates both following edges in stable.
+    polls.insert(2, (1100, 2));
+    for rate in [0.75, 1.0, 1.25, 1.5] {
+        let mut s = RenderSession::from_auto(chart, HashMap::new(), rate, "").unwrap();
+        s.stable_frames.clone_from(&polls);
+        s.key_events.clone_from(&edges);
+        s.processor = None;
+        s.set_lazer_scene(SceneSpec::new(StageSpec::unskinned(4), Default::default())).unwrap();
+        for mode in ["v1", "v2", "lazer", "v1"] {
+            s.set_score_mode(mode).unwrap();
+            let last_edge = if mode == "lazer" { 1090.0 } else { 1100.0 };
+            for (time, mask) in [
+                (-10.5, 0), (-10.0, 1), (999.5, 1), (1000.0, 2), (last_edge - 0.5, 2),
+                (last_edge, 8), (1110.0, 2), (4000.0, 2), (last_edge - 0.5, 2), (last_edge, 8),
+            ] {
+                assert_eq!(s.advance(time).pressed, mask, "{mode} {rate}x @ {time}");
+                let scene = s.lazer.scene.as_ref().unwrap();
+                for k in 0..4 {
+                    let down = scene.column_presses(k, f64::from(time)).last().is_some_and(|&(_, down)| down);
+                    assert_eq!(down, mask & (1 << k) != 0, "{mode} {rate}x @ {time} column {k}");
+                }
+            }
+            assert_eq!(s.stable_frames, polls);
+            assert_eq!(s.key_events, edges);
+        }
+    }
+}
+
+#[test]
+fn key_only_animation_follows_the_selected_rules_without_reordering_the_input() {
+    use crate::judge::WindowSet;
+    use super::lazer::animation_frames;
+
+    let edges = [(900, 1), (1100, 2), (1000, 4), (1000, 8)];
+    let ordered = [(900, 1), (1000, 4), (1000, 8), (1100, 2)];
+    for set in [WindowSet::V1, WindowSet::Lazer] {
+        assert_eq!(animation_frames(set, &[], &edges).as_ref(), edges);
+    }
+    assert_eq!(animation_frames(WindowSet::ScoreV2, &[], &edges).as_ref(), ordered);
+    assert_eq!(animation_frames(WindowSet::ScoreV2, &edges, &ordered).as_ref(), edges);
 }
 
 #[test]

@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
-use crate::session::{RenderSession, SceneFrame, note_census};
+use crate::session::{RenderSession, note_census};
 
 use crate::audio::{song::SongAudio, tempo::Tempo};
 
@@ -294,16 +294,7 @@ impl WasmPreview {
 
     #[wasm_bindgen(js_name = framePrepareGpu)]
     pub fn frame_prepare_gpu(&mut self, now_ms: f64) {
-        let duration_ms = f64::from(self.session.duration_ms());
-        let play_start_ms = f64::from(self.session.play_start_ms());
-        let frame = if now_ms >= duration_ms {
-            SceneFrame::Results((now_ms - duration_ms) as f32)
-        } else if now_ms < play_start_ms {
-            SceneFrame::Select((now_ms - play_start_ms) as f32)
-        } else {
-            SceneFrame::Play(now_ms as f32)
-        };
-        self.session.prepare_gpu(frame);
+        self.session.prepare_gpu(self.session.scene_at(now_ms));
     }
 
     /// Audio length (song ms) once decoded: caps the play window's tail at

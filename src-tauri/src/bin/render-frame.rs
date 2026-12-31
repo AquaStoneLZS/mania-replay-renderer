@@ -45,20 +45,6 @@ use osr_reply_loader::render::{
     DEFAULT_BG_BRIGHTNESS,
 };
 use osr_reply_loader::skin;
-use osr_reply_loader::session::SceneFrame;
-
-/// Last key-mask snapshot at or before `now_rel` (chart-relative ms).
-fn pressed_at(key_events: &[(i64, u16)], first_note: i64, now_rel: f32) -> u16 {
-    let mut pressed = 0u16;
-    for &(t, mask) in key_events {
-        if t - first_note <= now_rel as i64 {
-            pressed = mask;
-        } else {
-            break;
-        }
-    }
-    pressed
-}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -85,8 +71,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let now_ms: f32 = match args[3].parse() {
-        Ok(v) if f32::is_finite(v) => v,
+    let now_ms = match args[3].parse::<f64>() {
+        Ok(v) if (v as f32).is_finite() => v,
         _ => {
             eprintln!("now_ms must be a finite number");
             return ExitCode::from(2);
@@ -311,14 +297,7 @@ fn main() -> ExitCode {
             if let Some(centered) = stage_override.or((stage_pan_x != 0.0).then_some(true)) {
                 session.set_stage_layout(!centered, stage_pan_x);
             }
-            let scene = if now_ms < session.play_start_ms() {
-                SceneFrame::Select(now_ms - session.play_start_ms())
-            } else if now_ms >= session.duration_ms() {
-                SceneFrame::Results(now_ms - session.duration_ms())
-            } else {
-                SceneFrame::Play(now_ms)
-            };
-            session.prepare_gpu(scene);
+            session.prepare_gpu(session.scene_at(now_ms));
             let mut gpu = OffscreenRenderer::with_aspect(aspect, scale)?;
             let mut pixels = Vec::new();
             gpu.submit(session.gpu_frame()?)?;
@@ -350,6 +329,8 @@ fn main() -> ExitCode {
         };
     }
 
+    // The CPU diagnostic path only draws gameplay.
+    let now_ms = now_ms as f32;
     // Load chart.
     let text = match std::fs::read_to_string(chart_path) {
         Ok(t) => t,
@@ -385,7 +366,6 @@ fn main() -> ExitCode {
     let mut reheld = HashSet::new();
     let mut dropped = HashSet::new();
     let mut missed = HashSet::new();
-    let mut pressed: u16 = 0;
     let mut rate = 1.0f32;
     let mut replay: Option<Replay> = None;
     // Hoisted so --bench can advance the judge per frame (the preview
@@ -430,20 +410,9 @@ fn main() -> ExitCode {
             }
         }
         let key_events = decode_osr_key_events(&r);
-        // update() takes chart-RELATIVE time (0 = first note); now_ms is
-        // absolute. key_events are on the SONG axis — the pressed walk must
-        // subtract the first-note offset on the same axis (Processor::new
-        // does it internally).
-        let now_rel = now_ms - notes.rows[0].time;
-        let first_note = notes.rows[0].time as i64;
-        let mut processor = Processor::new_with_frames(
+        processor_opt = Some(Processor::new_with_frames(
             judge, notes, rate, &key_events, &osr_reply_loader::judge::decode_stable_frames(&r),
-        );
-        processor.update(now_rel);
-        // State sets are collected AFTER the renderer exists (they need its
-        // horizon) -- see the render section below.
-        processor_opt = Some(processor);
-        pressed = pressed_at(&key_events, first_note, now_rel);
+        ));
         replay = Some(r);
     } else if auto_play {
         let judge = match ManiaJudge::create(chart.overall_difficulty, WindowMode::NoMod) {
@@ -464,12 +433,7 @@ fn main() -> ExitCode {
         rate = rate_override.unwrap_or(1.0);
         // auto_key_events emits absolute chart ms — the same axis
         // decode_osr_key_events produces, so Processor::new is drop-in.
-        let now_rel = now_ms - notes.rows[0].time;
-        let first_note = notes.rows[0].time as i64;
-        let mut processor = Processor::new(judge, notes, rate, &key_events);
-        processor.update(now_rel);
-        processor_opt = Some(processor);
-        pressed = pressed_at(&key_events, first_note, now_rel);
+        processor_opt = Some(Processor::new(judge, notes, rate, &key_events));
     }
 
     // Scroll speed.
@@ -592,7 +556,7 @@ fn main() -> ExitCode {
         canvas_h: height,
         stage_centered,
         stage_pan_x,
-        pressed,
+        pressed: processor_opt.as_ref().map_or(0, Processor::pressed_mask),
         hit_elapsed_ms,
         light_fx,
         hub: None,
@@ -611,6 +575,14 @@ fn main() -> ExitCode {
         let mut times: Vec<f64> = Vec::with_capacity(n as usize);
         for f in 0..n {
             let frame_now = now_ms + f as f32 * 16.6;
+            let t0 = std::time::Instant::now();
+            if let Some(proc) = processor_opt.as_mut() {
+                let now_rel = frame_now - notes.rows[0].time;
+                proc.update(now_rel);
+                let start = notes.first_visible_row(frame_now, scroll_px_per_ms, hit_units);
+                let end = notes.visible_end_row(frame_now, scroll_px_per_ms, horizon);
+                proc.render_sets(now_rel, start, end, &mut hidden, &mut held, &mut reheld, &mut dropped, &mut missed);
+            }
             let frame_elapsed = processor_opt.as_ref().map(|proc| {
                 proc.hit_elapsed(frame_now - notes.rows[0].time)
                     .into_iter()
@@ -625,29 +597,20 @@ fn main() -> ExitCode {
                     since_key_release_ms: c,
                 }
             });
-            let mut frame_params = FrameParams {
-                masks: Default::default(),
+            let frame_params = FrameParams {
+                masks: masks_at(processor_opt.as_ref(), frame_now),
                 now_ms: frame_now,
                 scroll_px_per_ms,
                 canvas_w: width,
                 canvas_h: height,
                 stage_centered,
                 stage_pan_x,
-                pressed,
+                pressed: processor_opt.as_ref().map_or(0, Processor::pressed_mask),
                 hit_elapsed_ms: frame_elapsed.unwrap_or_default(),
                 light_fx: frame_fx.unwrap_or_default(),
                 hub: None,
                 bg_brightness,
             };
-            let t0 = std::time::Instant::now();
-            if let Some(proc) = processor_opt.as_mut() {
-                let now_rel = frame_now - notes.rows[0].time;
-                proc.update(now_rel);
-                let start = notes.first_visible_row(frame_now, scroll_px_per_ms, hit_units);
-                let end = notes.visible_end_row(frame_now, scroll_px_per_ms, horizon);
-                proc.render_sets(now_rel, start, end, &mut hidden, &mut held, &mut reheld, &mut dropped, &mut missed);
-            }
-            frame_params.masks = masks_at(processor_opt.as_ref(), frame_now);
             let t1 = std::time::Instant::now();
             renderer.render_into(
                 &notes,
