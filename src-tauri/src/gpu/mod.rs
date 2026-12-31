@@ -104,6 +104,10 @@ fn vs(
         let cs = cos(angle);
         let sn = sin(angle);
         px = dst.xy + 0.5 * dst.zw + vec2f(cs * d.x - sn * d.y, sn * d.x + cs * d.y);
+        // Give both backends the same 8-bit subpixel grid before rasterisation.
+        // Slightly different rotated corners can shift the interpolated UVs.
+        let subpixels = 256.0;
+        px = round(px * subpixels) / subpixels;
     }
     let ndc = vec2f(px.x / viewport_and_mask.x * 2.0 - 1.0, 1.0 - px.y / 1080.0 * 2.0);
     var out: VsOut;
@@ -201,6 +205,15 @@ pub fn render_scale() -> f32 {
 pub struct RenderScaleGuard(f32);
 
 impl RenderScaleGuard {
+    /// Both the native asset workers and WASM prepare images for the same canvas.
+    pub(crate) fn for_preview(height: Option<u32>) -> Result<Self, &'static str> {
+        let height = height.unwrap_or(1080);
+        if !matches!(height, 540 | 720 | 1080 | 1440 | 2160) {
+            return Err("unsupported preview height");
+        }
+        Ok(Self::set(height as f32 / 1080.0))
+    }
+
     pub fn set(scale: f32) -> Self {
         Self(RENDER_SCALE.replace(scale))
     }
@@ -222,6 +235,7 @@ pub fn sprite_shader(scale: f32) -> std::borrow::Cow<'static, str> {
     }
     let mut source = SHADER.to_string();
     for (virtual_px, output_px) in [
+        ("let subpixels = 256.0;", "let subpixels = 256.0 * RENDER_SCALE;"),
         ("max(abs(dst.zw), vec2f(0.00001))", "max(abs(dst.zw) * RENDER_SCALE, vec2f(0.00001))"),
         ("let outer = 1.0 - aa;", "let outer = 1.0 - aa * RENDER_SCALE;"),
     ] {
@@ -357,7 +371,8 @@ mod tests {
         assert!(matches!(sprite_shader(1.0), std::borrow::Cow::Borrowed(_)));
         let doubled = sprite_shader(2.0);
         assert!(doubled.starts_with("const RENDER_SCALE: f32 = 2.0;"));
-        assert_eq!(doubled.matches("* RENDER_SCALE").count(), 2);
+        assert_eq!(doubled.matches("* RENDER_SCALE").count(), 3);
+        assert!(doubled.contains("let subpixels = 256.0 * RENDER_SCALE;"));
     }
 
     #[test]

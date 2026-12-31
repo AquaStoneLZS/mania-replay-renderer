@@ -87,13 +87,15 @@ export async function loadPreviewData(ctx, source, skinNames) {
   for (;;) {
     await ctx.aspectSettled?.();
     const textureMode = requestedTextureMode(store.get());
-    const { stableSkinSource } = store.get();
+    const { stableSkinSource, previewHeight } = store.get();
     const data = unwrap(await invoke(source.chartPath ? 'preview_load_chart' : 'preview_load_bytes', {
-      ...source, skinNames, textureMode, stableSkinSource, cached: cachedContentKeys(),
+      ...source, skinNames, textureMode, stableSkinSource, previewHeight, cached: cachedContentKeys(),
     }));
     const now = store.get();
-    if (textureMode !== requestedTextureMode(now) || stableSkinSource !== now.stableSkinSource) continue;
+    if (textureMode !== requestedTextureMode(now) || stableSkinSource !== now.stableSkinSource
+        || previewHeight !== now.previewHeight) continue;
     const loadedSkin = {
+      activePreviewHeight: previewHeight,
       textureMode, activeStableSkinSource: stableSkinSource, stableDefaults: data.stable_defaults === true,
     };
     return { data, loadedSkin };
@@ -127,7 +129,7 @@ export function createReplayPreview(data, introActions = [], scoreMode) {
     bytes,
     data.deferred_names || [],
     data.date_text ?? '',
-    store.get().previewHeight,
+    data.preview_height ?? store.get().previewHeight,
   );
   return configurePreview(next, data, introActions, scoreMode);
 }
@@ -143,7 +145,7 @@ export function createAutoPreview(data, rate, introActions = []) {
     data.deferred_names || [],
     rate,
     data.date_text ?? '',
-    store.get().previewHeight,
+    data.preview_height ?? store.get().previewHeight,
   );
   return configurePreview(next, data, introActions);
 }

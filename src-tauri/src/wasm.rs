@@ -581,11 +581,7 @@ fn build_session(
     build: impl FnOnce() -> Result<RenderSession, JsValue>,
 ) -> Result<RenderSession, JsValue> {
     use crate::content_cache::preview;
-    let height = preview_height.unwrap_or(1080);
-    if !matches!(height, 540 | 720 | 1080 | 1440 | 2160) {
-        return Err(JsValue::from_str("unsupported preview height"));
-    }
-    let _scale = crate::gpu::RenderScaleGuard::set(height as f32 / 1080.0);
+    let _scale = crate::gpu::RenderScaleGuard::for_preview(preview_height).map_err(JsValue::from_str)?;
     preview::begin_session();
     let built = build();
     if built.is_ok() {

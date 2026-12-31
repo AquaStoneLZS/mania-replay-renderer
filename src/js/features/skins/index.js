@@ -566,7 +566,7 @@ async function changeSkin(reason) {
       : createReplayPreview(data, s.introActions);
     const wasGpu = s.pipeline === 'gpu';
     setRebuiltSession(next, {
-      pipeline: 'cpu', ...loadedSkin, activePreviewHeight: s.previewHeight, skinStack,
+      pipeline: 'cpu', ...loadedSkin, skinStack,
       osuLocalOffsetMs: source.chartPath ? s.osuLocalOffsetMs : chartOffset(data.local_offset_ms),
     });
     // 分批加载：缓冲门背景 + 结算/选曲家族后台分片热更新。

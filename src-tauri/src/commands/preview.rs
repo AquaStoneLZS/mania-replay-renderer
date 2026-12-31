@@ -51,13 +51,14 @@ pub(crate) async fn preview_load_bytes(
     replay_chart_path: Option<String>,
     temp_id: Option<String>,
     skin_names: Vec<String>,
+    preview_height: Option<u32>,
     texture_mode: Option<skin::TextureMode>,
     stable_skin_source: Option<skin::StableSkinSource>,
     cached: Option<Vec<String>>,
 ) -> Value {
     let held = held_keys(cached);
     run_blocking(move || preview_load_bytes_blocking(
-        app, osr_path, replay_chart_path, temp_id, skin_names, texture_mode.unwrap_or_default(),
+        app, osr_path, replay_chart_path, temp_id, skin_names, preview_height, texture_mode.unwrap_or_default(),
         stable_skin_source.unwrap_or_default(), &held,
     )).await
 }
@@ -73,6 +74,7 @@ fn preview_load_bytes_blocking(
     replay_chart_path: Option<String>,
     temp_id: Option<String>,
     skin_names: Vec<String>,
+    preview_height: Option<u32>,
     texture_mode: skin::TextureMode,
     stable_skin_source: skin::StableSkinSource,
     held: &HashSet<String>,
@@ -91,7 +93,7 @@ fn preview_load_bytes_blocking(
     };
     let mut data = match preview_data(
         &app, &chart_path, temp_id.as_deref(), Play::Replay(&replay), &skin_names,
-        texture_mode, stable_skin_source, held,
+        preview_height, texture_mode, stable_skin_source, held,
     ) {
         Ok(data) => data,
         Err(e) => return wrap_err(&e),
@@ -110,6 +112,7 @@ pub(crate) async fn preview_load_chart(
     chart_path: String,
     temp_id: Option<String>,
     skin_names: Vec<String>,
+    preview_height: Option<u32>,
     rate: f32,
     texture_mode: Option<skin::TextureMode>,
     stable_skin_source: Option<skin::StableSkinSource>,
@@ -117,7 +120,7 @@ pub(crate) async fn preview_load_chart(
 ) -> Value {
     let held = held_keys(cached);
     run_blocking(move || match preview_data(
-        &app, Path::new(&chart_path), temp_id.as_deref(), Play::Auto(rate), &skin_names,
+        &app, Path::new(&chart_path), temp_id.as_deref(), Play::Auto(rate), &skin_names, preview_height,
         texture_mode.unwrap_or_default(), stable_skin_source.unwrap_or_default(), &held,
     ) {
         Ok(data) => wrap_ok(data),
@@ -131,10 +134,13 @@ fn preview_data(
     temp_id: Option<&str>,
     play: Play<'_>,
     skin_names: &[String],
+    preview_height: Option<u32>,
     texture_mode: skin::TextureMode,
     stable_skin_source: skin::StableSkinSource,
     held: &HashSet<String>,
 ) -> Result<Value, String> {
+    // The worker generates the thumbnails and avatar before WASM receives the payload.
+    let _scale = crate::gpu::RenderScaleGuard::for_preview(preview_height)?;
     let _pack = temporary::hold(app, temp_id, chart_path)?;
     let input = PlayInput::load(chart_path, None, play)?;
     let config = shell::config_store::load(app);
@@ -148,6 +154,7 @@ fn preview_data(
     let assets = load_assets(&input, &stack, root, &font_choice(app, &config), held, &songselect)?;
     let date = input.date_text(None);
     let mut data = assets.into_payload(input.text(), &input.resources, songselect, date);
+    data["preview_height"] = json!(preview_height);
     if let Some(replay) = input.replay {
         let entry = osu_db::find(&entries, &input.md5);
         data["chart_path"] = json!(chart_path.to_string_lossy());
@@ -286,11 +293,16 @@ pub(crate) async fn lazer_play_scene(
     stack: Option<Vec<String>>,
     osr_path: Option<String>,
     auto_rate: f64,
+    preview_height: Option<u32>,
     texture_mode: Option<skin::TextureMode>,
     cached: Option<Vec<String>>,
 ) -> Value {
     let held = held_keys(cached);
     run_blocking(move || {
+        let _scale = match crate::gpu::RenderScaleGuard::for_preview(preview_height) {
+            Ok(scale) => scale,
+            Err(e) => return wrap_err(e),
+        };
         let _pack = match temporary::hold(&app, temp_id.as_deref(), Path::new(&chart_path)) {
             Ok(pack) => pack,
             Err(e) => return wrap_err(&e),

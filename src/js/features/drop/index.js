@@ -120,12 +120,12 @@ async function releaseBeatmap(tempId) {
 // Validate metadata before retiring the old session. Store listeners should
 // always see the path, package ownership and playback mode change together.
 function commitPreview(next, data, loadedSkin, skinStack, patch) {
-  const { tempId, previewHeight, renderMode } = store.get();
+  const { tempId, renderMode } = store.get();
   try {
     if (patch.renderMode && patch.renderMode !== renderMode) next.setRenderMode(patch.renderMode);
     const meta = next.meta();
     setSession(next, {
-      pipeline: 'cpu', activePreviewHeight: previewHeight,
+      pipeline: 'cpu',
       ...loadedSkin, ...metaPatch(meta, data, skinStack), ...patch,
     }, meta);
   } catch (error) {

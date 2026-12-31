@@ -11,8 +11,10 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 globalThis.document = {
   getElementById: id => id === 'buffer-overlay' ? null : { hidden: true, addEventListener() {} },
 };
-globalThis.window = { __TAURI__: { core: { invoke: async cmd => {
+let sceneHeight;
+globalThis.window = { __TAURI__: { core: { invoke: async (cmd, args) => {
   assert.equal(cmd, 'lazer_play_scene');
+  sceneHeight = args.previewHeight;
   return { success: true, data: await scene };
 } } } };
 globalThis.requestAnimationFrame = fn => {
@@ -75,6 +77,13 @@ async function play() {
   assert.equal(store.get().playing, true, store.get().status);
   tick(1);
 }
+
+test('lazer scene assets follow the live session while a height change is pending', async t => {
+  t.after(() => store.set({ activePreviewHeight: 1080, previewHeight: 1080 }));
+  store.set({ activePreviewHeight: 720, previewHeight: 1440 });
+  await open();
+  assert.equal(sceneHeight, 720);
+});
 
 test('one gameplay and UI read across pause, seek and scrub, with fresh position filtering', async () => {
   const reads = await open();

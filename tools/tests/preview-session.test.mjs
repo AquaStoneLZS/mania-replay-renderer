@@ -186,6 +186,30 @@ test('switching textures during a load replaces stale bytes for both replay and 
   }
 });
 
+test('replay and Auto discard thumbnails generated for an obsolete preview height', async t => {
+  const calls = [];
+  const invoke = async (cmd, { previewHeight }) => {
+    calls.push(previewHeight);
+    return { success: true, data: { height: previewHeight } };
+  };
+  globalThis.window = { __TAURI__: { core: { invoke } } };
+  t.after(() => {
+    delete globalThis.window;
+    store.set({ previewHeight: 1080 });
+  });
+  for (const source of [{ osrPath: 'sample.osr' }, { chartPath: 'sample.osu' }]) {
+    store.set({ previewHeight: 540 });
+    const pending = loadPreviewData({}, source, []);
+    await Promise.resolve();
+    store.set({ previewHeight: 720 });
+    const { data, loadedSkin } = await pending;
+    assert.deepEqual(calls.splice(0), [540, 720]);
+    assert.equal(data.height, 720);
+    assert.equal(loadedSkin.activePreviewHeight, 720);
+    assert.equal(store.get().activePreviewHeight, 1080);
+  }
+});
+
 test('default skin changes discard stale assets and keep the live preview until replacement', async t => {
   const calls = [];
   const invoke = async (cmd, { stableSkinSource }) => {

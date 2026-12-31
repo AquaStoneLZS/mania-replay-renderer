@@ -132,7 +132,7 @@ async function loadLazerScene() {
     const stack = s.lazerSkinStack;
     const spec = unwrap(await invoke('lazer_play_scene', {
       chartPath, tempId: s.tempId, stack, osrPath, autoRate: s.rate, cached: cachedContentKeys(),
-      textureMode: s.textureMode,
+      textureMode: s.textureMode, previewHeight: s.activePreviewHeight,
     }));
     if (generation !== lazerSceneGeneration || preview !== session || s.renderMode !== 'lazer') return;
     if (spec.select?.chrome && Number.isInteger(s.lazerClockStart)) {

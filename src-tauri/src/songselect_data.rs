@@ -607,6 +607,29 @@ mod tests {
     }
 
     #[test]
+    fn preview_covers_and_avatars_use_the_physical_render_height() {
+        use crate::gpu::RenderScaleGuard;
+
+        let _outer = RenderScaleGuard::set(2.0);
+        for (height, thumb, avatar) in [
+            (540, (81, 60), (51, 53)),
+            (720, (108, 80), (68, 71)),
+            (1080, (162, 120), (102, 106)),
+            (1440, (216, 160), (136, 141)),
+            (2160, (324, 240), (204, 212)),
+        ] {
+            let _scale = RenderScaleGuard::for_preview(Some(height)).unwrap();
+            assert_eq!(output_px(THUMB_PX), thumb);
+            assert_eq!(output_px(AVATAR_PX), avatar);
+        }
+        assert!(RenderScaleGuard::for_preview(Some(0)).is_err());
+        assert!(RenderScaleGuard::for_preview(Some(u32::MAX)).is_err());
+        assert_eq!(crate::gpu::render_scale(), 2.0);
+        let _default = RenderScaleGuard::for_preview(None).unwrap();
+        assert_eq!(output_px(THUMB_PX), THUMB_PX);
+    }
+
+    #[test]
     fn covers_follow_set_id_then_cache_then_original_filename() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../temp")
             .join(format!("select-covers-{}", std::process::id()));

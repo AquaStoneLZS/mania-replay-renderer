@@ -528,7 +528,10 @@ fn push_text(out: &mut Vec<Sprite>, skin: &GpuSkin, name: &str, x: f32, y: f32, 
 
 /// 指数收敛（stable pow(k, 帧) 的帧率无关形式）：从 1 衰减到 0。
 fn approach(k: f32, dt_ms: f32) -> f32 {
-    k.powf(dt_ms.max(0.0) / 16.667)
+    // Native and WASM powf can disagree by one f32 step. The 800-unit
+    // carousel slide magnifies that into different texture samples.
+    let frames = dt_ms.max(0.0) / 16.667;
+    f64::from(k).powf(f64::from(frames)) as f32
 }
 
 fn ease_out_quad(t: f32) -> f32 {
@@ -1232,6 +1235,13 @@ pub(crate) fn hit_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn carousel_decay_rounds_to_the_same_sample_at_native_and_custom_rates() {
+        assert_eq!(approach(c::ENTER_X_K, 122.0), 0.6869735_f32);
+        assert_eq!(approach(c::ENTER_X_K, 122.0 / 1.25), 0.7405459_f32);
+        assert_eq!(approach(c::ENTER_X_K, -1.0), 1.0);
+    }
 
     #[test]
     fn row_pulse_peaks_on_the_first_beat_after_the_row_appears() {
