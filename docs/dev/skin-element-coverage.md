@@ -11,7 +11,7 @@
 
 **读表方法**　“逐帧”表示绘制处调用 `texture_anim` 或 `meta_anim`，静态图也可走此路径。“静态”表示只取静态表。“首帧”表示传入时间 0。最后一列写明已有断言的层次，或给出仍需做的对照。查到路径、生成绘制指令和测到像素变化是三种不同证据。这里列举仓库用例，不代表已逐项运行。
 
-有两类资源尤其容易被误判为已显示。`ScoreComma` 有字符映射，但现有分数字符串不含逗号。`RankingReplay` 有绘制分支，但会话没有启用该分支。另有一些元素允许解析动画，绘制处只查静态表，需按文末的多帧用例核对。
+有两类资源尤其容易被误判为已显示。`ScoreComma` 有字符映射，但现有分数字符串不含逗号。`RankingReplay` 有绘制分支，但会话没有启用该分支。玩家视角保留重试按钮。准确率的小数点固定用 `ScoreDot`，排行榜的千分位另用 `ScoreEntryGlyph`。
 
 ## 构造批 0 · 34 类
 
@@ -25,10 +25,10 @@
 | 4 | `NoteHead` | `NoteImage{i}H`，可取本列音符图 | 长条头逐帧，按持有、松开和漏击状态选择 | CPU 像素检查按住、松开、补按 |
 | 5 | `NoteBody` | `NoteImage{i}L`，可取头图 | 按 `NoteBodyStyle` 平铺或拉伸，持有时逐帧 | CPU 像素检查纹理相位，指令检查透明和解码失败 |
 | 6 | `NoteTail` | `NoteImage{i}T`，可取头图 | 长条尾逐帧，按尾部翻转和可见区裁剪 | CPU 像素检查尾部翻转和透明边，指令检查 UV |
-| 7 | `StageLeft` | `StageLeft`，默认 `mania-stage-left` | 静态层，右缘贴舞台左侧 | CPU 像素检查宽度和高度，待核多帧命名 |
-| 8 | `StageRight` | `StageRight`，默认 `mania-stage-right` | 静态层，左缘贴舞台右侧 | CPU 像素检查宽度和高度，待核多帧命名 |
+| 7 | `StageLeft` | `StageLeft`，默认 `mania-stage-left` | 静态层，右缘贴舞台左侧 | CPU 像素检查尺寸，普通图与编号帧并存时用普通图 |
+| 8 | `StageRight` | `StageRight`，默认 `mania-stage-right` | 静态层，左缘贴舞台右侧 | CPU 像素检查尺寸，普通图与编号帧并存时用普通图 |
 | 9 | `StageBottom` | `StageBottom`，默认 `mania-stage-bottom` | 逐帧，覆盖按键与音符，位于击打光效下方 | CPU 像素检查黑色遮挡与透明帧，指令检查反向锚点 |
-| 10 | `StageHint` | `StageHint`，默认 `mania-stage-hint` | 静态层，图像中心对齐 `HitPosition` | CPU 像素检查锚点，不能替代 `JudgementLine` 的独立对照 |
+| 10 | `StageHint` | `StageHint`，默认 `mania-stage-hint` | 静态层，图像中心对齐 `HitPosition` | 按静态名取图，`JudgementLine` 独立叠在其上 |
 | 11 | `WarningArrow` | `WarningArrow`，默认 `mania-warningarrow`，只查单图 | GPU 的 `push_warning_arrows` 按警示时刻绘制，未解码时生成替代图 | 指令检查卷轴时钟与镜像，待测透明图和坏图 |
 | 12 | `StageLight` | `StageLight`，默认 `mania-stage-light` | 按下时逐帧乘色，松开后衰减 | CPU 像素和 GPU 指令检查混合方式 |
 | 13 | `LightingN` | `LightingN`，默认 `lightingN` | 命中后短时逐帧加色 | CPU 像素和 GPU 指令检查光效 |
@@ -65,17 +65,17 @@
 
 | 编号 | 元素 | 读取和选择 | 绘制条件与位置 | 已有断言或待核对照 |
 |---:|---|---|---|---|
-| 29 | `RankingPanel` | `ranking-panel` | 静态底板，按布局版本选择纵坐标 | 指令检查旧布局位置，待测多帧命名 |
+| 29 | `RankingPanel` | `ranking-panel` | 静态底板，按布局版本选择纵坐标 | 指令检查旧布局位置，选图测试排除同名编号帧 |
 | 30 | `RankingTitle` | `ranking-title` | 右上标题，静态 | 待在标题完全入场后换图 |
 | 31 | `RankingGraph` | `ranking-graph` | 静态曲线框，血量曲线另画 | 已有曲线长度测试，框图需独立对照 |
 | 32 | `RankingHit` | 根目录六档 `mania-hit*-0` 优先，其次 `mania-hit*`，不取游玩自定义路径 | 静态标签按档位错峰出现，透明标签可隐藏 | 解析及槽检查独立标签和游玩动画共用首帧 |
-| 33 | `RankingMaxCombo` | `ranking-maxcombo` | 最大连击静态标签，数值独立绘制 | 待仅替换标签并核对数值保留 |
-| 34 | `RankingAccuracy` | `ranking-accuracy` | 准确率静态标签，数值独立绘制 | 待仅替换标签并核对数值保留 |
-| 35 | `RankingPerfect` | `ranking-perfect` | 仅满连时显示静态徽记 | 待对照满连和断连，避开入场淡入 |
+| 33 | `RankingMaxCombo` | `ranking-maxcombo` | 优先第 0 帧，缺失时用普通图，数值独立绘制 | 待仅替换标签并核对数值保留 |
+| 34 | `RankingAccuracy` | `ranking-accuracy` | 优先第 0 帧，缺失时用普通图，数值独立绘制 | 待仅替换标签并核对数值保留 |
+| 35 | `RankingPerfect` | `ranking-perfect` | 仅满连时显示，优先第 0 帧，缺失时用普通图 | 待对照满连和断连，避开入场淡入 |
 | 36 | `RankingBackgroundOverlay` | `ranking-background-overlay`，独立特效优先，否则只查栈底 | 静态遮罩旋转并加色，用户层同名图不会胜出 | 解析检查独立特效，待测无客户端 |
 | 37 | `RankingGrade` | `ranking-x/xh/s/sh/a/b/c/d`，普通 X 可用 `ranking-ss` | 结算按终局评级延迟解码大图，只有 SS 和 S 可用银色图 | 会话测试检查银色条件、缓存持有、损坏图、直接定位和重复进入 |
 | 38 | `RankingRetry` | `ranking-retry`，回退 `pause-retry` | 静态，`watching_replay` 为假时取此按钮 | 指令覆盖互斥分支，真实会话默认走这里 |
-| 39 | `RankingReplay` | 新布局取 `pause-replay`，旧布局先查 `ranking-replay` | 静态，仅 `watching_replay` 为真时选用 | 测试手工置真，当前会话构造固定为假，待核产品意图 |
+| 39 | `RankingReplay` | 新布局取 `pause-replay`，旧布局先查 `ranking-replay` | 静态，仅 `watching_replay` 为真时选用 | 测试手工置真。渲染器采用玩家视角，显示重试按钮 |
 | 56 | `ModIcon` | `selection-mod-<枚举名小写>`，按启用且未被覆盖的 Mod 选取 | [Mod 行](../../src-tauri/src/gpu/mod_icons.rs)在游玩和结算均取静态图，缺槽时可用缩写 | 槽顺序有测试，待核游玩早于后台批、坏图与缺图的差别 |
 
 ## 选曲批 2 · 15 类
@@ -122,7 +122,7 @@
 | 槽和指令 | [会话用例](../../src-tauri/src/session/tests.rs)、[gpu_drawlist](../../src-tauri/tests/gpu_drawlist.rs)、[results_draw](../../src-tauri/tests/results_draw.rs)、[Mod 排列](../../src-tauri/tests/judge.rs)检查解码与替换、槽号、顺序、位置及触发条件。手工构造的场景分支仍需真实会话覆盖 |
 | 像素 | [render](../../src-tauri/tests/render.rs) 中的 `stage_side_image_keeps_own_width_and_fills_height`、`stage_hint_anchors_on_its_texture_centre`、`animated_note_cycles_frames_by_chart_time`、`lights_draw_with_their_blend_modes` 分别检查侧板、判定位置图片、音符和光效。[前景遮挡用例](../../src-tauri/tests/gpu_drawlist.rs)同时断言 CPU 像素和 GPU 指令。GPU 最终像素仍要用同一真实回放、同一时间与同一输出尺寸分别取预览帧和原生帧 |
 
-**多帧与静态消费者。** [search_element](../../src-tauri/src/skin/elements.rs)从 `-0` 连续取帧，到首个缺号为止。一张作为静态图，两张及以上只登记为动画，优先于同名静态图。[GpuSkin](../../src-tauri/src/gpu/skin.rs)的 `meta` 与舞台的 `texture` 只读静态表。先用仅有静态图、仅 `-0`、`-0/-1`、静态图与两帧并存四组，核对侧板、判定位置图片和结算底板。静态入口能否取到图与原版是否支持播放该图的动画应分开确认。
+**多帧与静态消费者。** [search_element](../../src-tauri/src/skin/elements.rs)从 `-0` 连续取帧，到首个缺号为止。一张作为静态图，两张及以上只登记为动画，优先于同名静态图。[GpuSkin](../../src-tauri/src/gpu/skin.rs)的 `meta` 与舞台的 `texture` 只读静态表。[静态图测试](../../src-tauri/src/skin/static_tests.rs)覆盖侧板、提示图、结算面板、标题、曲线框和大小评级。这些元素通过 `search_texture` 直接查找指定图片。结算最高连击、准确率和满连标签只优先查第 0 帧。
 
 **同文件多用途。** 会话测试将 `StageLeft` 指向短音符的一张动画帧，再用相同内容、不同文件名的侧板作静态层像素对照。预览交接测试轮流保留银色 SS 和 S 小图，确认未选中的小图不会因音符复用文件而重新占槽。`shared_result_frame_preserves_gameplay_animation_selection` 比较完整动画和第 1 帧损坏两组，检查游玩判定、结算标签各自的来源、帧序和传输批次。
 

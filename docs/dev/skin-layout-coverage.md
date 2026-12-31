@@ -1,8 +1,8 @@
 # stable 皮肤布局字段覆盖表
 
-范围为 [`ManiaLayout`](../../src-tauri/src/skin/layout.rs) 的 **56 个字段**。其中 47 个来自 `[Mania]` 或对应键数，3 个来自 `[General]`，4 个来自 `[Fonts]`，2 个来自 `[Colours]`。一组列名计一个字段。这个数字不涵盖所有 `skin.ini` 键，也不能与贴图种类数相加。
+范围为 [`ManiaLayout`](../../src-tauri/src/skin/layout.rs) 的 **57 个字段**。其中 48 个来自 `[Mania]` 或对应键数，3 个来自 `[General]`，4 个来自 `[Fonts]`，2 个来自 `[Colours]`。一组列名计一个字段。这个数字不涵盖所有 `skin.ini` 键，也不能与贴图种类数相加。
 
-**52 个字段能沿代码追到资源选择、几何或绘制，4 个仅完成解析。** 四个缺口为 `ColumnRight`、`JudgementLine`、`SpecialStyle`、`StageSeparation`。此外，`ColourJudgementLine` 在本结构中没有字段。部分字段只影响特定场景、取值或图层，详见各行限制。
+**54 个字段能沿代码追到资源选择、几何或绘制，3 个仅完成解析。** 仅解析的字段为 `ColumnRight`、`SpecialStyle` 和 `StageSeparation`。部分字段只影响特定场景、取值或图层，详见各行限制。
 
 ## 如何沿代码核查
 
@@ -27,8 +27,9 @@
 | 8 | `LightPosition` | `light_position` | `StageLight` 柱光底边 | 在按下和松开淡出时测底边，勿用击打爆光作对照 |
 | 9 | `ScorePosition` | `score_position` | `draw_hub` 中判定图片的纵向中心 | 在判定可见时测中心，右上分数不应移动 |
 | 10 | `ComboPosition` | `combo_position` | `combo_y` → 连击数字与断连残影的纵向中心 | 用非零连击及断连前后画面核对 |
-| 11 | `JudgementLine` | `judgement_line` | **仅解析**，默认关闭，`skin-check` 可打印 | 静态层只画 `StageHint` 图片。现有行尾注释测试只断言解析值 |
-| 12 | `SpecialStyle` | `special_style` | **仅解析**，以整数非零转布尔，1 和 2 已合并 | 左右布局无法区分，默认名仍按键数与列号选取 |
+| 11 | `JudgementLine` | `judgement_line` | 设为 1 时在提示图上叠加横线，缺省关闭 | 检查开关、提示图中心与舞台边界 |
+| 57 | `ColourJudgementLine` | `judgement_line_colour` | 控制附加线的颜色，默认白色 | 关闭判定线时颜色无效，独立于提示图 |
+| 12 | `SpecialStyle` | `special_style` | **仅解析**，区分 0、1、2 和对应的 None、Left、Right | 尚未按左右特殊键重排默认图片，显式列名按原列号读取 |
 | 13 | `StageSeparation` | `stage_separation` | **仅解析**，默认 40 | 当前 `StageGeometry` 只有一组连续列。单舞台画面无法验证双舞台间距 |
 | 14 | `KeysUnderNotes` | `keys_under_notes` | CPU 轨道与 GPU 列表选择在音符前或后画按键 | 用不透明交叠区检查遮挡。已有列表顺序断言 |
 | 15 | `UpsideDown` | `upside_down` | **部分生效**，前景贴顶，预警箭头镜像定位并翻转 | 这两个分支均有列表断言。未见整条轨道、按键和音符随该键反向 |
@@ -92,10 +93,10 @@
 
 依据 [osu 官方 wiki 的 skin.ini 说明](https://osu.ppy.sh/wiki/en/Skinning/skin.ini#mania)选取对照条件。下列范围超出当前代码能证明的行为。
 
-- **判定线**。附加线画在 `StageHint` 之上，`ColourJudgementLine` 默认白色。先固定完全透明的提示图再切换开关和颜色，随后换成带标记的提示图，分别验证两者和遮挡顺序。线宽、位置和混合仍需实机录像对照。
+- **判定线**。附加线画在 `StageHint` 之上，`ColourJudgementLine` 默认白色。静态层像素测试 `judgement_line_overlays_the_hint_only_inside_the_stage` 检查横线颜色、纵向落点和横向边界。线宽和混合采用[绘制说明](rendering.md#附加判定线)中的规则，仍需 stable 实机录像反推核对。
 - **舞台与特殊键**。`SpecialStyle` 适用于大于 4 的偶数键。0 表示无特殊样式，1 为单舞台左侧或双舞台外侧，2 为单舞台右侧或双舞台内侧。用 6K、8K 和不适用键数作对照。`StageSeparation` 只在双舞台时比较。`ColumnRight` 涉及绘制右界，需另测宽列与画幅变化，不能直接从默认值推出裁切规则。
 - **列分隔线和反向舞台**。规范允许逐线指定宽度。用不同宽度的相邻分隔线检查列表后续项。`UpsideDown` 应同时观察按键位置、音符方向、长条各部件及前景，单测前景贴顶不够。
-- **静态层与动画**。静态遍历按元素区分用途。[会话测试](../../src-tauri/src/session/tests.rs)的 `static_side_panel_can_share_an_animated_note_frame` 比较侧板共用音符首帧和单独复制同一张图的静态层像素。侧板本身使用多帧命名是另一种情况。`build_static_layer` 的侧图和提示图只查静态表，仍需对照原版核实此时的取图规则。
+- **静态层与动画**。静态遍历按元素区分用途。[会话测试](../../src-tauri/src/session/tests.rs)的 `static_side_panel_can_share_an_animated_note_frame` 比较侧板共用音符首帧和单独复制同一张图的静态层像素。[静态图用例](../../src-tauri/src/skin/static_tests.rs)另测普通文件与编号帧并存、只有编号帧和显式指定某一帧。
 
 ## 已有断言入口
 

@@ -909,6 +909,19 @@ impl StageRenderer {
             };
             draw_texture_scaled(&mut pm, t, stage_px_x, hit_y - h / 2.0, stage_px_w, h);
         }
+        // osu 官方 wiki (Skinning/skin.ini) and lazer 源码:
+        // osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyHitTarget.cs.
+        // The optional box starts at the hint centre and is one 768-space unit tall.
+        if self.layout.judgement_line {
+            let height = canvas_h as f32 / 768.0;
+            if let Some(rect) = tiny_skia::Rect::from_xywh(stage_px_x, hit_y, stage_px_w, height) {
+                let [r, g, b, a] = self.layout.judgement_line_colour;
+                let alpha = if a == 0 { 255 } else { a };
+                let mut line = Paint::default();
+                line.set_color_rgba8(r, g, b, (f32::from(alpha) * 0.9).round() as u8);
+                pm.fill_rect(rect, &line, Transform::identity(), None);
+            }
+        }
 
         pm
     }
@@ -2011,6 +2024,35 @@ impl NoteData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn judgement_line_overlays_the_hint_only_inside_the_stage() {
+        let params = FrameParams {
+            now_ms: 0.0, scroll_px_per_ms: 1.0, canvas_w: 1024, canvas_h: 768,
+            stage_centered: false, stage_pan_x: 0.0, pressed: 0, hit_elapsed_ms: vec![],
+            light_fx: Default::default(), hub: None, bg_brightness: 0.0,
+        };
+        let draw = |settings: &str| {
+            let ini = format!("[Mania]\nKeys: 4\nColumnStart: 20\nColumnWidth: 30\nHitPosition: 400\n{settings}");
+            let probe = |name: &str| (name == "skin.ini").then(|| ini.as_bytes().to_vec());
+            let mut renderer = StageRenderer::with_probe(&crate::skin::load_with(&probe, 4), &probe);
+            let mut hint = Pixmap::new(2, 20).unwrap();
+            hint.fill(Color::from_rgba8(0, 0, 255, 255));
+            let kind = ElementKind::StageHint;
+            renderer.textures.insert(kind.clone(), build_texture(&kind, "hint.png", Some(Arc::new(hint))));
+            renderer.build_static_layer(&params, (1024, 768), 0.0)
+        };
+        let off = draw("JudgementLine: 0");
+        let red = draw("JudgementLine: 1\nColourJudgementLine: 255,0,0");
+        let white = draw("JudgementLine: 1");
+        assert_eq!(off.pixel(100, 640).unwrap().blue(), 255);
+        assert!(red.pixel(100, 640).unwrap().red() >= 229);
+        assert_eq!(red.pixel(100, 640).unwrap().green(), 0);
+        assert!(white.pixel(100, 640).unwrap().green() >= 229);
+        for (x, y) in [(31, 640), (224, 640), (100, 639), (100, 641)] {
+            assert_eq!(red.pixel(x, y), off.pixel(x, y));
+        }
+    }
 
     #[test]
     fn decode_premultiplies_with_truncation_at_every_alpha() {

@@ -49,7 +49,8 @@ lazer 列表中两处传统皮肤分别为 `stable:local:<目录名>` 和 `stabl
 
 ## 4. 动画帧
 
-- 文件名带 `-N` 的是帧序列，按 0 到 n 排列。有帧序列的元素优先于同名的静态图。
+- 支持动画的元素按 `-0`、`-1` 等连续编号查找，帧序列优先于普通图。
+- 按 osu 官方 wiki 的[舞台元素](https://osu.ppy.sh/wiki/en/Skinning/osu%21mania)和[结算元素](https://osu.ppy.sh/wiki/en/Skinning/Interface#ranking-screen)说明，左右侧板、提示图、结算面板、标题、曲线框和大小评级使用静态名，只有编号帧时继续按静态图规则回退。皮肤明确指定 `StageLeft: note-0` 时直接查找 `note-0`。结算最高连击、准确率和满连标签优先第 0 帧，再找普通图。
 - 每个元素的动画时长在加载皮肤时算一次。选帧逻辑只有一处——`skin/anim.rs` 的 `frame_index`，CPU 渲染器和 GPU 绘制列表都调它，两条管线不会各算各的。
 
 ## 5. 皮肤栈

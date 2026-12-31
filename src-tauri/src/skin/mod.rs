@@ -16,6 +16,8 @@ mod stable_effects;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use stable_effects::stable_aller;
 pub mod layout;
+#[cfg(test)]
+mod static_tests;
 
 use std::path::{Path, PathBuf};
 
@@ -81,8 +83,7 @@ pub enum ElementKind {
     RankingGrade { grade: usize, silver: bool },
     /// retry 按钮 @ 屏幕右缘 y=576（wiki：回退 pause-retry）。
     RankingRetry,
-    /// replay 按钮 @ 屏幕右缘 y=672，仅 retry 不可用时上移 576（wiki；
-    /// 本渲染器 retry 恒可用、恒双钮）；回退 pause-replay。
+    /// The replay button is reserved for spectator results. Player results show retry.
     RankingReplay,
     // ---- 选曲场景（锚点 = stable 实机反推 + 皮肤视频对照）----
     /// 顶部横幅（自然宽 1366px，右段 1px 竖条拉伸补满帧宽）。
@@ -374,7 +375,23 @@ fn load_elements(probe: elements::Probe, keys: usize, results_wide: Option<bool>
     let mut anims = Vec::new();
     let mut resolve =
         |kind: ElementKind, name: &str, fallback: Option<&str>| {
-            match elements::search_element(probe, name, fallback) {
+            // osu 官方 wiki (Skinning/osu!mania, Skinning/Interface) and lazer 源码:
+            // osu.Game.Rulesets.Mania/Skinning/Legacy/Legacy{StageBackground,HitTarget}.cs
+            // and osu.Game/Screens/RankingV2/Legacy/LegacyRanking{Grade,Panel}.cs.
+            // These lookups use the literal texture name, even if it ends in "-0".
+            let source = match kind {
+                ElementKind::StageLeft | ElementKind::StageRight | ElementKind::StageHint
+                | ElementKind::RankingPanel | ElementKind::RankingTitle | ElementKind::RankingGraph
+                | ElementKind::RankingGrade { .. }
+                | ElementKind::RankingGradeSmall { .. } => elements::search_texture(probe, name, fallback)
+                    .map(elements::ElementSource::Single),
+                // osu 官方 wiki (Skinning/Interface, Ranking screen): only frame zero is shown.
+                ElementKind::RankingMaxCombo | ElementKind::RankingAccuracy | ElementKind::RankingPerfect =>
+                    elements::search_texture(probe, &format!("{name}-0"), Some(name))
+                        .map(elements::ElementSource::Single),
+                _ => elements::search_element(probe, name, fallback),
+            };
+            match source {
                 Ok(elements::ElementSource::Single(path)) => {
                     found.push((kind, PathBuf::from(path)));
                 }
@@ -443,11 +460,11 @@ fn load_elements(probe: elements::Probe, keys: usize, results_wide: Option<bool>
     resolve(ElementKind::ScorebarBg, "scorebar-bg", None);
     resolve(ElementKind::ScorebarColour, "scorebar-colour", None);
 
+    resolve(ElementKind::StageLeft, &layout.stage_left, Some(&defaults.stage_left));
+    resolve(ElementKind::StageRight, &layout.stage_right, Some(&defaults.stage_right));
+    resolve(ElementKind::StageHint, &layout.stage_hint, Some(&defaults.stage_hint));
     for (kind, custom, default) in [
-        (ElementKind::StageLeft, &layout.stage_left, &defaults.stage_left),
-        (ElementKind::StageRight, &layout.stage_right, &defaults.stage_right),
         (ElementKind::StageBottom, &layout.stage_bottom, &defaults.stage_bottom),
-        (ElementKind::StageHint, &layout.stage_hint, &defaults.stage_hint),
         (ElementKind::StageLight, &layout.stage_light, &defaults.stage_light),
         (ElementKind::LightingN, &layout.lighting_n, &defaults.lighting_n),
         (ElementKind::LightingL, &layout.lighting_l, &defaults.lighting_l),

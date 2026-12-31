@@ -46,7 +46,8 @@ pub struct ManiaLayout {
     pub score_position: f32,
     pub combo_position: f32,
     pub judgement_line: bool,
-    pub special_style: bool,
+    pub judgement_line_colour: [u8; 4],
+    pub special_style: u8,
     pub stage_separation: f32,
     pub keys_under_notes: bool,
     pub upside_down: bool,
@@ -262,7 +263,8 @@ impl ManiaLayout {
             score_position: 300.0, // stable 实值（lazer LegacyManiaSkinConfiguration；wiki"居中"说法与源码不符）
             combo_position: 111.0, // 同上
             judgement_line: false,
-            special_style: false,
+            judgement_line_colour: [255; 4],
+            special_style: 0,
             stage_separation: 40.0,
             keys_under_notes: false,
             upside_down: false,
@@ -450,8 +452,15 @@ impl ManiaLayout {
         layout.light_position = float_or(&get, "LightPosition", layout.light_position);
         layout.score_position = float_or(&get, "ScorePosition", layout.score_position);
         layout.combo_position = float_or(&get, "ComboPosition", layout.combo_position);
-        layout.judgement_line = bool_or(&get, "JudgementLine", layout.judgement_line);
-        layout.special_style = int_or(&get, "SpecialStyle", 0) != 0;
+        layout.judgement_line = get("JudgementLine").is_some_and(|v| v.trim() == "1");
+        layout.judgement_line_colour = colour_or(&get, "ColourJudgementLine", [255; 4]);
+        // osu 官方 wiki (Skinning/skin.ini) and lazer 源码:
+        // osu.Game/Skinning/LegacyManiaSkinDecoder.cs accepts the enum names too.
+        layout.special_style = match get("SpecialStyle").as_deref().map(str::trim) {
+            Some("1" | "Left") => 1,
+            Some("2" | "Right") => 2,
+            _ => 0,
+        };
         layout.stage_separation = float_or(&get, "StageSeparation", layout.stage_separation);
         layout.keys_under_notes = bool_or(&get, "KeysUnderNotes", layout.keys_under_notes);
         layout.upside_down = bool_or(&get, "UpsideDown", layout.upside_down);
@@ -552,6 +561,25 @@ impl ManiaLayout {
 mod tests {
     use super::ManiaLayout;
     use crate::ini_reader::parse_ini;
+
+    #[test]
+    fn mania_stage_fields_keep_their_values_per_key_count() {
+        for (value, expected) in [("0", 0), ("None", 0), ("1", 1), ("Left", 1), ("2", 2), ("Right", 2), ("3", 0)] {
+            let ini = parse_ini(&format!(
+                "[Mania]\nKeys: 6\nColumnRight: 33\nStageSeparation: 57\nSpecialStyle: {value}\n\
+                 [Mania]\nKeys: 8\nJudgementLine: 1\nColourJudgementLine: 11,22,33"
+            ));
+            let six = ManiaLayout::resolve(&ini, 6);
+            assert_eq!(six.special_style, expected);
+            assert_eq!((six.column_right, six.stage_separation), (33.0, 57.0));
+            assert!(!six.judgement_line);
+            let eight = ManiaLayout::resolve(&ini, 8);
+            assert_eq!((eight.column_right, eight.stage_separation), (19.0, 40.0));
+            assert_eq!(eight.special_style, 0);
+            assert!(eight.judgement_line);
+            assert_eq!(eight.judgement_line_colour, [11, 22, 33, 255]);
+        }
+    }
 
     #[test]
     fn note_height_uses_the_first_matching_mania_section_in_ini_units() {
