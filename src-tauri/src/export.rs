@@ -8,17 +8,13 @@ mod video;
 
 pub use video::VideoSettings;
 
-use std::{collections::HashMap, fs, path::{Path, PathBuf}};
-
-use md5::{Digest, Md5};
+use std::{collections::HashMap, path::{Path, PathBuf}};
 
 use crate::{
-    beatmap_resources::{self, BeatmapResources},
+    beatmap_resources::BeatmapResources,
     gpu::results_draw,
-    osr::Replay,
-    osu::Beatmap,
     osu_db,
-    play_input,
+    play_input::{self, Play, PlayInput},
     session::{RenderSession, SceneFrame},
 };
 
@@ -74,18 +70,18 @@ pub fn load(
     if let Some(dir) = skin_dirs.iter().find(|dir| !dir.is_dir()) {
         return Err(format!("skin directory not found: {}", dir.display()));
     }
-    let replay = match source {
-        Source::Replay { osr, .. } => {
-            let bytes = fs::read(osr).map_err(|e| format!("read replay: {e}"))?;
-            let replay = Replay::parse(&bytes).map_err(|e| format!("parse replay: {e}"))?;
-            Some((bytes, replay))
+    let replay;
+    let (play, chart, auto_date) = match source {
+        Source::Replay { osr, chart } => {
+            replay = play_input::read_replay(osr)?.1;
+            (Play::Replay(&replay), chart.as_ref(), None)
         }
-        Source::Auto { .. } => None,
+        Source::Auto { chart, rate, date_text } => (Play::Auto(*rate), Some(chart), date_text.as_deref()),
     };
     let entries = osu_root.map(|root| osu_db::or_no_stable(osu_db::read_file(root))).unwrap_or_default();
-    let (chart_path, lazer_files) = match (source, &replay) {
-        (Source::Replay { chart: Some(chart), .. } | Source::Auto { chart, .. }, _) => (chart.clone(), None),
-        (_, Some((_, replay))) => match (osu_db::find(&entries, &replay.beatmap_md5), osu_root) {
+    let (chart_path, files) = match (chart, &play) {
+        (Some(chart), _) => (chart.clone(), None),
+        (None, Play::Replay(replay)) => match (osu_db::find(&entries, &replay.beatmap_md5), osu_root) {
             (Some(entry), Some(root)) => (root.join("Songs").join(&entry.folder_name).join(&entry.filename), None),
             _ => {
                 let found = crate::lazer::library::lookup(&replay.beatmap_md5)?
@@ -93,83 +89,30 @@ pub fn load(
                 (found.chart, Some(found.files))
             }
         },
-        (_, None) => unreachable!("only a replay looks its beatmap up"),
+        (None, Play::Auto(_)) => unreachable!("Auto always has a chart"),
     };
-    let chart_bytes = fs::read(&chart_path).map_err(|e| format!("read matched beatmap: {e}"))?;
-    let chart_md5: String = Md5::digest(&chart_bytes).iter().map(|byte| format!("{byte:02x}")).collect();
-    if replay.as_ref().is_some_and(|(_, replay)| !chart_md5.eq_ignore_ascii_case(&replay.beatmap_md5)) {
-        return Err(format!(
-            "beatmap contents do not match the replay: {}", chart_path.display()
-        ));
-    }
-    let files = match lazer_files {
-        Some(files) => files,
-        None => play_input::chart_files(&chart_path, &chart_md5)?,
-    };
-    let chart_text = std::str::from_utf8(&chart_bytes)
-        .map_err(|e| format!("beatmap is not UTF-8: {e}"))?
-        .trim_start_matches('\u{feff}');
-    let chart = Beatmap::parse(chart_text).map_err(|e| e.to_string())?;
-    if chart.mode != 3 || replay.as_ref().is_some_and(|(_, replay)| replay.mode != 3) {
-        return Err("export requires an osu!mania replay and beatmap".into());
-    }
-    crate::judge::check_keys(chart.circle_size.round() as usize)?;
-    let resources = beatmap_resources::collect(chart_text, &files);
-    let mut skins = crate::skin::SkinStack::new(skin_dirs).with_texture_mode(texture_mode);
-    if let Some(root) = osu_root {
-        skins = skins.with_stable_effects(root).with_default_source(root, stable_skin_source);
-    }
+    let input = PlayInput::load(&chart_path, files, play)?;
+    let scores = osu_root
+        .and_then(|root| crate::scores_db::read_file(root).ok())
+        .and_then(|all| crate::scores_db::find(&all, &input.md5).map(<[_]>::to_vec))
+        .unwrap_or_default();
+    let songselect = input.songselect(&entries, osu_root, profile, &scores);
+    let skins = play_input::skin_stack(skin_dirs, osu_root, texture_mode, stable_skin_source);
     let mut images = HashMap::new();
     images.extend(crate::fonts::scene_fonts(font, osu_root)
         .into_iter().map(|(name, bytes)| (name.to_string(), bytes)));
-    if let Some(bg) = &resources.background {
-        match fs::read(&bg.path) {
-            Ok(bytes) if bytes.len() <= 24 * 1024 * 1024 => {
-                images.insert("__bg__.png".into(), bytes);
-            }
-            Ok(_) => eprintln!("warning: background exceeds the preview's 24 MiB limit"),
-            Err(e) => eprintln!("warning: background unreadable: {e}"),
-        }
+    if let Some(bg) = input.background() {
+        images.insert("__bg__.png".into(), bg);
     }
-    let date_text = match &replay {
-        Some((_, replay)) => play_input::replay_date_text(replay),
-        None => match source {
-            Source::Auto { date_text: Some(text), .. } => text.clone(),
-            _ => play_input::auto_date_text(),
-        },
-    };
-    // The song select lists the same set as the preview's.
-    let (ss_entries, ss_folder) = play_input::chart_set(&entries, &chart_md5, &chart_path, &files, osu_root);
-    let rate = match (source, &replay) {
-        (Source::Auto { rate, .. }, _) => *rate,
-        (_, replay) => replay.as_ref().map_or(1.0, |(_, replay)| replay.rate()),
-    };
-    let songselect = crate::songselect_data::build(
-        &ss_entries,
-        ss_folder.as_deref(),
-        &chart_md5,
-        &chart,
-        &files,
-        osu_root.unwrap_or(Path::new(".")),
-        // Autoplay has no player: the user panel shows only the settings' name.
-        replay.as_ref().map_or("", |(_, replay)| &replay.player_name),
-        profile,
-        &osu_root
-            .and_then(|root| crate::scores_db::read_file(root).ok())
-            .and_then(|all| crate::scores_db::find(&all, &chart_md5).map(<[_]>::to_vec))
-            .unwrap_or_default(),
-        replay.as_ref().map(|(_, replay)| replay),
-        rate,
-    );
     play_input::read_skin_files(
-        &skins, skins.load(chart.circle_size.round().max(1.0) as usize), &songselect,
+        &skins, skins.load(input.keys), &songselect,
         |_, name, bytes| { images.insert(name, bytes); },
     )?;
     images.extend(songselect.images);
-    let mut session = match &replay {
-        Some((bytes, _)) => RenderSession::from_replay(bytes, chart_text, images, &date_text)?,
-        None => RenderSession::from_auto(chart_text, images, rate, &date_text)?,
-    };
+    let date = input.date_text(auto_date);
+    let mut session = RenderSession::from_parsed(
+        input.text(), &input.chart, &input.resources, input.replay, input.rate, images, &date,
+    )?;
     session.set_songselect(&songselect.payload.to_string())?;
     if !session.missing().is_empty() {
         eprintln!(
@@ -180,7 +123,7 @@ pub fn load(
     let applause = skins
         .find_file(&["applause.wav", "applause.mp3", "applause.ogg"])
         .map(|(_, path)| path);
-    Ok(LocalPlay { session, resources, applause, skins, chart_path })
+    Ok(LocalPlay { session, resources: input.resources, applause, skins, chart_path })
 }
 
 #[cfg(test)]

@@ -1,8 +1,155 @@
 //! Shared native play inputs for preview and export. No Tauri or webview state.
 
-use std::path::{Path, PathBuf};
+use std::{fs, path::{Path, PathBuf}};
 
-use crate::{beatmap_resources::{self, SetFiles}, osu, osu_db, skin};
+use crate::{
+    beatmap_resources::{self, BeatmapResources, SetFiles},
+    judge, osr::Replay, osu, osu_db, scores_db, shell::import::md5_hex, skin, songselect_data,
+};
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) fn read_replay(osr_path: &Path) -> Result<(Vec<u8>, Replay), String> {
+    let bytes = fs::read(osr_path).map_err(|_| "cannot read .osr file")?;
+    let replay = parse_replay(&bytes)?;
+    Ok((bytes, replay))
+}
+
+fn parse_replay(bytes: &[u8]) -> Result<Replay, String> {
+    // A valid header alone does not mean that a replay can be played.
+    let mut replay = Replay::parse(bytes).map_err(|e| format!("replay parse failed: {e}"))?;
+    if replay.mode != 3 {
+        return Err("the replay is not an osu!mania replay".into());
+    }
+    if replay.beatmap_md5.len() != 32 || !replay.beatmap_md5.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err("invalid replay beatmap MD5".into());
+    }
+    if replay.frames.iter().all(|frame| frame.delta_ms == -12345) {
+        return Err("the replay has no input frames".into());
+    }
+    replay.beatmap_md5.make_ascii_lowercase();
+    Ok(replay)
+}
+
+pub(crate) enum Play<'a> {
+    Replay(&'a Replay),
+    Auto(f32),
+}
+
+/// The matched bytes, their parsed chart and sidecars stay together. Library
+/// lookup and temporary pack ownership belong to the caller.
+pub(crate) struct PlayInput<'a> {
+    path: &'a Path,
+    text: String,
+    pub md5: String,
+    pub chart: osu::Beatmap,
+    pub keys: usize,
+    files: SetFiles,
+    pub resources: BeatmapResources,
+    pub replay: Option<&'a Replay>,
+    pub rate: f32,
+}
+
+impl<'a> PlayInput<'a> {
+    pub fn load(path: &'a Path, files: Option<SetFiles>, play: Play<'a>) -> Result<Self, String> {
+        let bytes = fs::read(path).map_err(|e| format!("cannot read chart: {e}"))?;
+        Self::from_bytes(path, bytes, files, play)
+    }
+
+    pub fn from_bytes(
+        path: &'a Path, bytes: Vec<u8>, files: Option<SetFiles>, play: Play<'a>,
+    ) -> Result<Self, String> {
+        let (replay, rate) = match play {
+            Play::Replay(replay) => (Some(replay), replay.rate()),
+            Play::Auto(rate) => (None, if rate > 0.0 { rate } else { 1.0 }),
+        };
+        // Replay identity includes the BOM and the original line endings.
+        let md5 = md5_hex(&bytes);
+        if replay.is_some_and(|r| !r.beatmap_md5.eq_ignore_ascii_case(&md5)) {
+            return Err("beatmap contents do not match the replay".into());
+        }
+        let text = String::from_utf8(bytes).map_err(|e| format!("chart parse failed: {e}"))?;
+        let source = text.trim_start_matches('\u{feff}');
+        let chart = osu::Beatmap::parse(source).map_err(|e| format!("chart parse failed: {e}"))?;
+        if chart.mode != 3 {
+            return Err("the beatmap is not an osu!mania chart".into());
+        }
+        let keys = chart.circle_size.round() as usize;
+        if keys == 0 {
+            return Err("chart parse failed: circle size decodes to 0 keys".into());
+        }
+        match replay {
+            Some(r) => {
+                r.column_order(keys)?;
+            }
+            None => judge::check_keys(keys)?,
+        }
+        let files = match files {
+            Some(files) => files,
+            None => chart_files(path, &md5)?,
+        };
+        let resources = beatmap_resources::collect(source, &files);
+        Ok(Self { path, text, md5, chart, keys, files, resources, replay, rate })
+    }
+
+    pub fn text(&self) -> &str {
+        self.text.trim_start_matches('\u{feff}')
+    }
+
+    pub fn date_text(&self, auto_date: Option<&str>) -> String {
+        match self.replay {
+            Some(replay) => replay_date_text(replay),
+            None => auto_date.map(str::to_owned).unwrap_or_else(auto_date_text),
+        }
+    }
+
+    pub fn songselect(
+        &self,
+        library: &[osu_db::BeatmapEntry],
+        root: Option<&Path>,
+        profile: &songselect_data::Profile,
+        scores: &[scores_db::ScoreEntry],
+    ) -> songselect_data::SongSelect {
+        let (entries, folder) = chart_set(library, &self.md5, self.path, &self.files, root);
+        songselect_data::build(
+            &entries, folder.as_deref(), &self.md5, &self.chart, &self.files,
+            root.unwrap_or(Path::new(".")),
+            // Only the profile can supply a player name for Auto.
+            self.replay.map_or("", |r| r.player_name.as_str()),
+            profile, scores, self.replay, self.rate,
+        )
+    }
+
+    pub fn background(&self) -> Option<Vec<u8>> {
+        let bg = self.resources.background.as_ref()?;
+        match fs::read(&bg.path) {
+            Ok(bytes) if bytes.len() <= 24 * 1024 * 1024 => Some(bytes),
+            Ok(_) => {
+                eprintln!("warning: background exceeds the 24 MiB limit");
+                None
+            }
+            Err(e) => {
+                eprintln!("warning: background unreadable: {e}");
+                None
+            }
+        }
+    }
+}
+
+pub(crate) fn skin_stack(
+    dirs: &[PathBuf],
+    root: Option<&Path>,
+    texture_mode: skin::TextureMode,
+    source: skin::StableSkinSource,
+) -> skin::SkinStack {
+    let stack = skin::SkinStack::new(dirs).with_texture_mode(texture_mode);
+    match root {
+        Some(root) => stack.with_stable_effects(root).with_default_source(root, source),
+        None => stack,
+    }
+}
 
 /// Where a chart's sidecar files are: a chart in lazer's file store resolves
 /// them through its set, any other chart through its folder (decision D14).
@@ -40,12 +187,12 @@ pub(crate) fn read_skin_files(
     Ok(())
 }
 
-pub(crate) fn replay_date_text(replay: &crate::osr::Replay) -> String {
+fn replay_date_text(replay: &Replay) -> String {
     format_osr_date_unix((replay.timestamp_ticks - 621_355_968_000_000_000) / 10_000)
 }
 
 /// The date an Auto play shows: now.
-pub(crate) fn auto_date_text() -> String {
+fn auto_date_text() -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     format_osr_date_unix(now.map_or(0, |d| d.as_millis() as i64))
 }
@@ -157,7 +304,7 @@ fn lazer_set_entries(files: &beatmap_resources::SetFiles) -> Vec<osu_db::Beatmap
 
 /// Only use the stable listing for the indexed file. Copies with the same
 /// hash can have different siblings, backgrounds and song audio.
-pub(crate) fn chart_set<'a>(
+fn chart_set<'a>(
     library: &'a [osu_db::BeatmapEntry],
     chart_md5: &str,
     chart_path: &Path,
@@ -185,7 +332,6 @@ fn chart_entries(
     folder_name: &str,
     charts: impl Iterator<Item = (String, PathBuf)>,
 ) -> Vec<osu_db::BeatmapEntry> {
-    use md5::{Digest, Md5};
     let folder_name = folder_name.to_string();
     let mut out = Vec::new();
     for (filename, path) in charts {
@@ -200,11 +346,7 @@ fn chart_entries(
         if chart.mode != 3 {
             continue;
         }
-        let md5 = {
-            let mut h = Md5::new();
-            h.update(&bytes);
-            h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()
-        };
+        let md5 = md5_hex(&bytes);
         let bpm = chart
             .timing_points
             .iter()

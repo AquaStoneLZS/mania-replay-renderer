@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use super::{AspectRatio, LazerState, RenderMode, RenderSession, ScoreState, SongSelect};
+use crate::beatmap_resources::{self, BeatmapResources, SetFiles};
 use crate::intro::{Opening, SkipMode};
 use crate::judge::{decode_osr_key_events, note_data, ManiaJudge};
 use crate::osr::Replay;
@@ -17,11 +18,8 @@ impl RenderSession {
         images: HashMap<String, Vec<u8>>,
         date_text: &str,
     ) -> Result<Self, String> {
-        // Replay skins may use mixed-case names. The aliases borrow the original bytes.
-        let lower: HashMap<_, _> = images.iter().map(|(name, bytes)| (name.to_lowercase(), bytes)).collect();
-        let probe = |rel: &str| images.get(rel).or_else(|| lower.get(&rel.to_lowercase()).copied()).cloned();
         let replay = Replay::parse(osr_bytes).map_err(|e| format!("replay: {e}"))?;
-        Self::build(chart_text, &images, &probe, Some(&replay), replay.rate(), date_text)
+        Self::from_text(chart_text, images, Some(&replay), replay.rate(), date_text)
     }
 
     /// Auto has no replay marker or mods. Its key stream is generated from the chart.
@@ -31,24 +29,40 @@ impl RenderSession {
         rate: f32,
         date_text: &str,
     ) -> Result<Self, String> {
-        let probe = |rel: &str| images.get(rel).cloned();
         let rate = if rate > 0.0 { rate } else { 1.0 };
-        Self::build(chart_text, &images, &probe, None, rate, date_text)
+        Self::from_text(chart_text, images, None, rate, date_text)
     }
 
-    fn build(
+    fn from_text(
         chart_text: &str,
-        images: &HashMap<String, Vec<u8>>,
-        probe: crate::skin::elements::Probe,
+        images: HashMap<String, Vec<u8>>,
         replay: Option<&Replay>,
         rate: f32,
         date_text: &str,
     ) -> Result<Self, String> {
         let chart_text = chart_text.strip_prefix('\u{feff}').unwrap_or(chart_text);
-        let chart =
-            Beatmap::parse(chart_text).map_err(|e| format!("chart: {e}"))?;
+        let chart = Beatmap::parse(chart_text).map_err(|e| format!("chart: {e}"))?;
+        let resources = beatmap_resources::collect(chart_text, &SetFiles::Folder(Default::default()));
+        Self::from_parsed(chart_text, &chart, &resources, replay, rate, images, date_text)
+    }
+
+    /// Native export already has the validated replay, chart and opening resources.
+    pub(crate) fn from_parsed(
+        chart_text: &str,
+        chart: &Beatmap,
+        resources: &BeatmapResources,
+        replay: Option<&Replay>,
+        rate: f32,
+        images: HashMap<String, Vec<u8>>,
+        date_text: &str,
+    ) -> Result<Self, String> {
+        // Replay skins may use mixed-case names. The aliases borrow the original bytes.
+        let lower = replay.map(|_| images.iter()
+            .map(|(name, bytes)| (name.to_lowercase(), bytes)).collect::<HashMap<_, _>>());
+        let probe = &|rel: &str| images.get(rel)
+            .or_else(|| lower.as_ref()?.get(&rel.to_lowercase()).copied()).cloned();
         let mods = replay.map(|r| crate::mods::ReplayMods(r.mods)).unwrap_or_default();
-        let mut notes = note_data(&chart).map_err(|e| format!("notes: {e}"))?;
+        let mut notes = note_data(chart).map_err(|e| format!("notes: {e}"))?;
         let keys = notes.keys;
         let columns = if let Some(replay) = replay {
             let columns = replay.column_order(keys)?;
@@ -59,7 +73,7 @@ impl RenderSession {
         };
 
         let (first_hit_ms, last_hit_ms) = playable_bounds(&notes);
-        let (mut loaded, opening) = session_skin(probe, keys, &chart, chart_text, first_hit_ms, replay)?;
+        let (mut loaded, opening) = session_skin(probe, keys, chart, resources, first_hit_ms, replay)?;
         #[cfg(target_arch = "wasm32")]
         let skin_texture_slots = skin_texture_slots(&loaded);
         let pending_grades = defer_grades(&mut loaded, probe);
@@ -110,14 +124,14 @@ impl RenderSession {
         drop(pixels);
         let player_name = replay.map_or("osu!", |r| r.player_name.as_str());
         let info = super::selection::SceneInfo {
-            chart: &chart,
+            chart,
             player: player_name,
             date_text,
             counts: note_census(&notes),
             length_ms: last_hit_ms / rate,
-            bpm_text: super::selection::bpm_display_text(&chart, last_hit_ms, bpm, rate),
+            bpm_text: super::selection::bpm_display_text(chart, last_hit_ms, bpm, rate),
         };
-        let select = SongSelect::new(&mut gpu_skin, images, info);
+        let select = SongSelect::new(&mut gpu_skin, &images, info);
         let mod_icons = crate::gpu::mod_icons::slots(mods, |bit| {
             gpu_skin.meta(&crate::skin::ElementKind::ModIcon(bit)).is_some()
         });
@@ -231,16 +245,12 @@ fn session_skin(
     probe: crate::skin::elements::Probe,
     keys: usize,
     chart: &Beatmap,
-    chart_text: &str,
+    resources: &BeatmapResources,
     first_hit_ms: f32,
     replay: Option<&Replay>,
 ) -> Result<(LoadedSkin, Opening), String> {
     let mut skin = crate::skin::load_selection(probe, keys)?;
-    let resources = crate::beatmap_resources::collect(
-        chart_text,
-        &crate::beatmap_resources::SetFiles::Folder(std::path::PathBuf::new()),
-    );
-    let opening = Opening::new(chart, &resources, first_hit_ms, f64::from(skin.layout.hit_position), replay);
+    let opening = Opening::new(chart, resources, first_hit_ms, f64::from(skin.layout.hit_position), replay);
     // Resolution and the fallback report still cover the whole skin.
     skin.found.retain(|(kind, _)| opening.needs(kind));
     skin.anims.retain(|(kind, _)| opening.needs(kind));

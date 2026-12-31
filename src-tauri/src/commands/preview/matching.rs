@@ -11,32 +11,8 @@ use tauri::{AppHandle, Manager};
 use crate::{
     commands::{library, storage},
     lazer,
-    osr::Replay,
     shell::{config_store, import, osu_path},
 };
-
-pub(super) fn read_replay(osr_path: &str) -> Result<(Vec<u8>, Replay), String> {
-    let bytes = fs::read(osr_path).map_err(|_| "cannot read .osr file")?;
-    let replay = parse_replay(&bytes)?;
-    Ok((bytes, replay))
-}
-
-fn parse_replay(bytes: &[u8]) -> Result<Replay, String> {
-    // A valid header alone does not mean that a replay can be played.
-    let mut replay = Replay::parse(bytes).map_err(|e| format!("replay parse failed: {e}"))?;
-    if replay.mode != 3 {
-        return Err("the replay is not an osu!mania replay".into());
-    }
-    if replay.beatmap_md5.len() != 32 || !replay.beatmap_md5.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        return Err("invalid replay beatmap MD5".into());
-    }
-    if replay.frames.iter().all(|frame| frame.delta_ms == -12345) {
-        return Err("the replay has no input frames".into());
-    }
-    replay.beatmap_md5.make_ascii_lowercase();
-    Ok(replay)
-}
 
 fn retry(code: &str, message: &str) -> Value {
     json!({ "success": false, "code": code, "error": message })
@@ -218,22 +194,10 @@ mod tests {
     }
 
     #[test]
-    fn damaged_frame_blob_is_not_a_missing_chart() {
-        let bytes = fs::read(&fixtures("osr")[0]).unwrap();
-        let truncated = &bytes[..bytes.len() - 100];
-        assert!(Replay::parse_header(truncated).is_ok());
-        assert!(
-            parse_replay(truncated)
-                .unwrap_err()
-                .starts_with("replay parse failed:")
-        );
-    }
-
-    #[test]
     fn loose_files_and_folder_match_the_same_difficulty_in_either_order() {
         let mut charts = fixtures("osu");
         for path in fixtures("osr") {
-            let (_, replay) = read_replay(path.to_str().unwrap()).unwrap();
+            let (_, replay) = crate::play_input::read_replay(&path).unwrap();
             let md5 = &replay.beatmap_md5;
             let matches = |chart: &&PathBuf| import::md5_hex(&fs::read(chart).unwrap()) == *md5;
             let correct = charts.iter().find(matches).unwrap().clone();

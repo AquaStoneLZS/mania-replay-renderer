@@ -2,14 +2,19 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
 import store from '../../src/js/core/store.js';
-import { ensureWasm, getSession, wasmMod } from '../../src/js/core/preview-session.js';
+import { createAutoPreview, ensureWasm, getSession, wasmMod } from '../../src/js/core/preview-session.js';
 import { loadAudio, srcClock, syncSong } from '../../src/js/core/preview-audio.js';
+import { exportRequest } from '../../src/js/features/export/request.js';
 
 // Run the skin reload, transport and decoded-song reuse paths. The renderer
 // records the timing it sees before its first repaint.
 class Preview {
   duration = 40000;
-  static newAuto() { return new Preview(); }
+  static newAuto(chart, names, bytes, deferred, rate, dateText) {
+    const preview = new Preview();
+    preview.dateText = dateText;
+    return preview;
+  }
   setSongselect() {}
   applySettings() {}
   setBgBrightness() {}
@@ -253,6 +258,29 @@ test('silent Auto uses rebuilt timing without inheriting audio from another sess
   assert.equal(store.get().durationMs, 40000);
   assert.equal(store.get().playStartMs, -200);
   assert.equal(store.get().nowMs, 8500);
+});
+
+test('Auto rebuild across a minute boundary keeps the play date used by export', async t => {
+  syncSong(null);
+  const opened = '12:59', later = '13:00';
+  const data = { chart: 'map', images: {}, songselect: {}, date_text: opened };
+  const first = createAutoPreview(data, 1.25);
+  assert.equal(first.dateText, opened);
+  setSession(first, {
+    open: true, sessionKind: 'auto', chartPath: 'map.osu', rate: 1.25, dateText: opened,
+    audioPath: null, audioReady: false, renderMode: 'stable', osuLocalOffsetMs: 17, localOffsetOverride: null,
+  });
+  t.mock.method(window.__TAURI__.core, 'invoke', () => ({
+    data: { ...data, date_text: later, local_offset_ms: 42 },
+  }));
+  await app.skins.reload('defaults');
+  assert.notEqual(getSession(), first);
+  const state = store.get();
+  const request = exportRequest(state, [], 'out.mp4', state.aspectRatio, {});
+  assert.equal(request.source.dateText, opened);
+  assert.equal(getSession().dateText, request.source.dateText);
+  assert.equal(request.playback.localOffsetMs, 17);
+  assert.equal(createAutoPreview({ ...data, chart: 'other', date_text: later }, 1).dateText, later);
 });
 
 test('lazer scene timing wins over the stable play window after a reload', async () => {

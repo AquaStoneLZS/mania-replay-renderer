@@ -560,8 +560,9 @@ async function changeSkin(reason) {
       : { osrPath: s.osrPath, replayChartPath: s.replayChartPath, tempId: s.tempId };
     const { data, loadedSkin } = await loadPreviewData(ctx, source, skinStack);
     stepLoading(0.6, 'load.stage.session');
+    // Auto loads are timestamped on read. A rebuild keeps the original play date used by export.
     const next = source.chartPath
-      ? createAutoPreview(data, source.rate, s.introActions)
+      ? createAutoPreview({ ...data, date_text: s.dateText }, source.rate, s.introActions)
       : createReplayPreview(data, s.introActions);
     const wasGpu = s.pipeline === 'gpu';
     setRebuiltSession(next, {
