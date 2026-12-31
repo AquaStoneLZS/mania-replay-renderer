@@ -612,19 +612,13 @@ fn image_map(
             .to_vec();
         images.insert(name, bytes);
     }
-    // 分批占位播种：空字节让探针命中（解析层只记名字不解码）——
-    // found/missing 与纹理槽位链路完整；空字节在 GpuSkin::build 里
-    // 走既有解码失败路径 = decoded=false 的 fallback 槽位（无字节不占
-    // uploads），loadSkinElement 的 replace_texture 因此有槽可换。
-    // or_insert_with：跨家族共用同名图的 skin.ini（如布局键指向
-    // menu-button-background）下真字节在场，占位不得覆盖游玩族字节。
+    // Keep deferred slots undecoded until loadSkinElement supplies bytes.
+    // A placeholder must never replace a shared gameplay texture.
     for name in deferred_names.iter() {
         if let Some(name) = name.as_string() {
             images.entry(name).or_insert_with(Vec::new);
         }
     }
-    // Every skin layer's skin.ini rides in `images` under its layer key
-    // (`skin::layer_key`); the stacked loader counts layers by those keys.
     Ok(images)
 }
 

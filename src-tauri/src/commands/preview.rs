@@ -339,9 +339,8 @@ fn load_skin_payload(
     let mut def_results = serde_json::Map::new();
     let mut def_select = serde_json::Map::new();
     let mut def_names = Vec::new();
-    // Keep unused opening names visible to the resolver without sending
-    // whole animations over IPC. A shared path can still carry real bytes
-    // for another element; image_map never overwrites those with a placeholder.
+    // Unused opening images need no bytes. A shared path may still carry
+    // real bytes for another element, which take priority over placeholders.
     let mut loaded = stack.load(chart.circle_size.round().max(1.0) as usize);
     // The first row of judge::note_data, without building a second note table
     // (converted maps can start with a non-mania object).
@@ -360,8 +359,9 @@ fn load_skin_payload(
         def_names.push(name.to_string_lossy().into_owned());
         false
     });
+    loaded.anims.retain(|(kind, _)| opening.needs(kind));
     play_input::read_skin_files(stack, loaded, songselect, |kind, name, bytes| {
-        // Element images may go as cache markers; skin.ini always ships.
+        // Element images may go as cache markers; the selection always ships.
         let bytes = if kind.is_some() { content_cache::ship(bytes, held) } else { bytes };
         let encoded = Value::String(STANDARD.encode(bytes));
         match kind.as_ref().map(crate::skin::family_of) {
@@ -475,6 +475,14 @@ mod tests {
     use super::*;
     use crate::beatmap_resources::SetFiles;
 
+    fn preview_selection(assets: &PreviewAssets) -> skin::LoadedSkin {
+        let probe = |name: &str| {
+            assert_eq!(name, skin::SELECTION);
+            Some(STANDARD.decode(assets.images[name].as_str().unwrap()).unwrap())
+        };
+        skin::load_selection(&probe, 4).unwrap()
+    }
+
     #[test]
     fn preview_handover_preserves_shared_fields_and_deferred_images() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -484,7 +492,7 @@ mod tests {
         );
         let assets = PreviewAssets {
             stable_defaults: true,
-            images: serde_json::Map::from_iter([("skin0/skin.ini".into(), json!("ini"))]),
+            images: serde_json::Map::from_iter([(skin::SELECTION.into(), json!("selection"))]),
             deferred: json!({ "results": { "grade": "bytes" }, "select": {} }),
             deferred_names: vec!["grade".into()],
         };
@@ -500,11 +508,65 @@ mod tests {
             "audio_missing": true,
             "preview_time_ms": 1200,
             "date_text": "date",
-            "images": { "skin0/skin.ini": "ini", "cover": "AAEC" },
+            "images": { (skin::SELECTION): "selection", "cover": "AAEC" },
             "deferred": { "results": { "grade": "bytes" }, "select": {} },
             "deferred_names": ["grade"],
             "songselect": { "title": "title" },
         }));
+    }
+
+    #[test]
+    fn shared_result_frame_preserves_gameplay_animation_selection() {
+        use skin::ElementKind::{Hit300g, RankingHit};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../temp");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join(format!("hit-animation-{}.resources", std::process::id()));
+        let (chart, text) = intro::tests::chart(1000, 0);
+        let resources = beatmap_resources::collect(&text, &SetFiles::Folder(PathBuf::new()));
+        let select = songselect_data::SongSelect::default();
+        let first = Path::new("skin0/mania-hit300g-0.png");
+        let second = Path::new("skin0/mania-hit300g-1.png");
+        let fallback = Path::new("skin1/mania-hit300g@2x.png");
+        let label = RankingHit { judgement: 0 };
+        for broken in [false, true] {
+            let stack = skin::SkinStack::test_hit_animation(&path, broken);
+            let initial = stack.load(4);
+            let assets = load_skin_payload(&stack, &chart, &resources, None, &Default::default(), &select).unwrap();
+            let mut files = std::collections::HashMap::new();
+            play_input::read_skin_files(&stack, initial.clone(), &select, |_, name, bytes| {
+                files.insert(name, bytes);
+            }).unwrap();
+            std::fs::remove_file(&path).unwrap();
+
+            for key in [first, second] {
+                assert_eq!(assets.images.contains_key(key.to_str().unwrap()), !broken);
+            }
+            assert_eq!(assets.images.contains_key(fallback.to_str().unwrap()), broken);
+            assert_eq!(assets.deferred["results"].get(first.to_str().unwrap()).is_some(), broken);
+            assert_eq!(files.contains_key(second.to_str().unwrap()), !broken);
+            let preview = preview_selection(&assets);
+            let export = skin::load_selection(&|name| files.get(name).cloned(), 4).unwrap();
+            let expected = if broken { vec![fallback] } else { vec![first, second] };
+            let selection = |skin: &skin::LoadedSkin| {
+                skin.found.iter().filter(|(k, _)| *k == Hit300g)
+                    .map(|(_, path)| path.clone()).collect::<Vec<_>>()
+            };
+            assert_eq!(
+                [selection(&initial), selection(&preview), selection(&export)],
+                [expected.clone(), expected.clone(), expected],
+                "initial, preview, export (broken = {broken})"
+            );
+            for loaded in [&initial, &preview, &export] {
+                assert_eq!(loaded.path_of(&label), Some(first));
+                assert!(loaded.from_stable.contains(&label));
+                assert_eq!(loaded.from_stable.contains(&Hit300g), !broken);
+                // With no user skin, the built-in layer triggers no missing-skin hint.
+                assert!(!loaded.from_base.contains(&Hit300g));
+                assert_eq!(loaded.rejected_stable.contains(&(Hit300g, second.to_owned())), broken);
+                let frames = loaded.anims.iter().find(|(k, _)| *k == Hit300g);
+                assert_eq!(frames.map(|(_, paths)| paths.len()), (!broken).then_some(2));
+            }
+        }
     }
 
     #[test]
@@ -542,12 +604,7 @@ mod tests {
             let note = if mode == SdStrict { "skin1/mania-note2.png" } else { "skin0/mania-note2@2x.png" };
             assert!(assets.images.contains_key(note));
             assert!(assets.images.contains_key("skin2/mania-stage-left@2x.png"));
-            // Simulate WASM at handover: only deferred names exist until the upload.
-            let probe = |name: &str| {
-                assets.images.get(name).map(|v| STANDARD.decode(v.as_str().unwrap()).unwrap())
-                    .or_else(|| assets.deferred_names.iter().any(|n| n == name).then(Vec::new))
-            };
-            let skin = skin::load_stack(&probe, 4);
+            let skin = preview_selection(&assets);
             assert_eq!(skin.path_of(&skin::ElementKind::Note { column: 1 }), Some(Path::new(note)));
             let panel = format!("skin0/ranking-panel{suffix}");
             assert_eq!(skin.path_of(&skin::ElementKind::RankingPanel), Some(Path::new(&panel)));
@@ -588,11 +645,8 @@ mod tests {
         }
         assert!(assets.images.contains_key(shared));
         assert!(assets.deferred["select"].get(shared).is_none());
-        let preview = skin::load_stack(&|name| {
-            assets.images.get(name).map(|v| STANDARD.decode(v.as_str().unwrap()).unwrap())
-                .or_else(|| assets.deferred_names.iter().any(|n| n == name).then(Vec::new))
-        }, 4);
-        for resolved in [preview, skin::load_stack(&|name| export.get(name).cloned(), 4)] {
+        let preview = preview_selection(&assets);
+        for resolved in [preview, skin::load_selection(&|name| export.get(name).cloned(), 4).unwrap()] {
             assert_eq!(resolved.path_of(&Note { column: 0 }), Some(Path::new(shared)));
             for grade in 0..6 {
                 let badge = RankingGradeSmall { grade };
@@ -637,11 +691,8 @@ mod tests {
             play_input::read_skin_files(&stack, stack.load(4), &select, |_, name, bytes| {
                 export.insert(name, bytes);
             }).unwrap();
-            let preview = skin::load_stack(&|name| {
-                assets.images.get(name).map(|v| STANDARD.decode(v.as_str().unwrap()).unwrap())
-                    .or_else(|| assets.deferred_names.iter().any(|n| n == name).then(Vec::new))
-            }, 4);
-            let native = skin::load_stack(&|name| export.get(name).cloned(), 4);
+            let preview = preview_selection(&assets);
+            let native = skin::load_selection(&|name| export.get(name).cloned(), 4).unwrap();
             for (column, (extra, name)) in badges.into_iter().enumerate() {
                 let key = skin::layer_key(0, name);
                 assert_eq!(export[&key], png);

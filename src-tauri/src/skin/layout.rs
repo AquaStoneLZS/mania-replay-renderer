@@ -31,7 +31,7 @@ pub fn key_texture(keycount: usize, key: usize) -> &'static str {
 }
 
 /// Resolved `[Mania]` section for one key count.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ManiaLayout {
     pub keys: usize,
     pub column_start: f32,
@@ -170,10 +170,13 @@ fn bool_or(props: &dyn Fn(&str) -> Option<String>, key: &str, default: bool) -> 
     props(key).map(|v| v.trim() != "0").unwrap_or(default)
 }
 
+// JSON would turn infinities and NaN into null in the session selection.
+fn finite_float(value: &str) -> Option<f32> {
+    value.trim().parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
 fn float_or(props: &dyn Fn(&str) -> Option<String>, key: &str, default: f32) -> f32 {
-    props(key)
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(default)
+    props(key).as_deref().and_then(finite_float).unwrap_or(default)
 }
 
 /// `R,G,B[,A]` → RGBA (missing alpha = 255). Unparsable → default.
@@ -200,7 +203,7 @@ fn comma_floats_or(props: &dyn Fn(&str) -> Option<String>, key: &str, default: &
     match props(key) {
         Some(v) if !v.trim().is_empty() => v
             .split(',')
-            .map(|p| p.trim().parse::<f32>().unwrap_or(0.0))
+            .map(|p| finite_float(p).unwrap_or(0.0))
             .collect(),
         _ => default.to_vec(),
     }
@@ -391,7 +394,7 @@ impl ManiaLayout {
             .iter()
             .find(|s| s.section.eq_ignore_ascii_case("General"))
             .and_then(|s| s.keys.get("Version"))
-            .and_then(|v| v.trim().parse::<f32>().ok())
+            .and_then(|v| finite_float(v))
         {
             layout.skin_version = v;
         }
@@ -455,8 +458,8 @@ impl ManiaLayout {
         layout.width_for_note_height_scale = section
             .keys
             .get("WidthForNoteHeightScale")
-            .and_then(|v| v.trim().parse::<f32>().ok())
-            .filter(|w| w.is_finite() && *w > 0.0);
+            .and_then(|v| finite_float(v))
+            .filter(|w| *w > 0.0);
         layout.note_body_style = int_or(&get, "NoteBodyStyle", layout.note_body_style);
         // Version gates (stable behaviour): the body-tiling engine and the
         // tail-flip default both shipped with 2.5 — older skins force

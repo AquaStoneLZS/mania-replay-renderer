@@ -114,8 +114,7 @@ pub fn read_skin_ini(skin_path: &str) -> Vec<Section> {
     }
 }
 
-/// Parse skin.ini from in-memory text (the wasm preview feeds this from
-/// the front-end's byte map instead of the filesystem).
+/// Parse skin.ini from in-memory text for a single layer.
 pub fn read_skin_ini_text(ini: &str) -> Vec<Section> {
     parse_ini(ini)
 }

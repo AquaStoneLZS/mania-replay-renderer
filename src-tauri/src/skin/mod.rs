@@ -23,7 +23,7 @@ use crate::ini_reader;
 pub use layout::ManiaLayout;
 
 /// One loadable skin element, resolved to an image path.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ElementKind {
     Key { column: usize },
     KeyDown { column: usize },
@@ -129,7 +129,7 @@ pub enum ElementKind {
     RankingGradeSmall { grade: usize },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SelectExtra {
     Logo, BackLayer, Forum, CursorMiddle, StarBurst, LevelBar, LevelBackground, SilverX, SilverS,
 }
@@ -150,10 +150,10 @@ impl SelectExtra {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LoadedSkin {
-    /// Name of the skin (native: the directory name; wasm: provided by the
-    /// front-end). Display only.
+    /// Native display path. Only relative texture keys cross the handover.
+    #[serde(skip)]
     pub skin_dir: PathBuf,
     pub layout: ManiaLayout,
     /// Elements found on disk (kind → image file name relative to the skin
@@ -174,6 +174,8 @@ pub struct LoadedSkin {
     pub from_base: Vec<ElementKind>,
     /// The selected element comes from the local client, not a custom skin.
     pub from_stable: Vec<ElementKind>,
+    /// First invalid local default file that ruled out each element.
+    pub rejected_stable: Vec<(ElementKind, PathBuf)>,
     pub results_wide: bool,
     pub results_score_overlap: i32,
 }
@@ -302,7 +304,7 @@ pub fn family_of(kind: &ElementKind) -> u8 {
     }
 }
 
-/// native 专用（wasm 侧走 load_with + 字节表；文件索引仅 native 有）。
+/// Load a single directory without the default layers.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn load(skin_dir: &Path, keys: usize) -> LoadedSkin {    let index = file_index(skin_dir);
     let read = |rel: &str| {
@@ -604,31 +606,32 @@ fn load_elements(probe: elements::Probe, keys: usize, results_wide: Option<bool>
         anims,
         from_base: Vec::new(),
         from_stable: Vec::new(),
+        rejected_stable: Vec::new(),
         results_wide,
         results_score_overlap,
     }
 }
 
 /// Byte-map key of `rel` inside skin layer `layer` (0 = highest priority).
-/// Every layer ships a `skin.ini` key (empty bytes when the skin has none);
-/// that key is how [`load_stack`] counts the layers.
 pub fn layer_key(layer: usize, rel: &str) -> String {
     format!("skin{layer}/{rel}")
 }
 
-/// Bit order in the session byte map. Keep the original six ordinary grades
-/// in the low bits so older masks still leave the silver variants available.
-pub(crate) const UNUSED_SMALL_GRADES: &str = "__unused_small_grades__";
-pub(crate) const SMALL_GRADES: [ElementKind; 8] = [
-    ElementKind::RankingGradeSmall { grade: 0 },
-    ElementKind::RankingGradeSmall { grade: 1 },
-    ElementKind::RankingGradeSmall { grade: 2 },
-    ElementKind::RankingGradeSmall { grade: 3 },
-    ElementKind::RankingGradeSmall { grade: 4 },
-    ElementKind::RankingGradeSmall { grade: 5 },
-    ElementKind::SelectExtra(SelectExtra::SilverX),
-    ElementKind::SelectExtra(SelectExtra::SilverS),
-];
+pub(crate) const SELECTION: &str = "__skin_selection__";
+
+/// Raw maps can still be resolved directly. A reduced map must use its
+/// selection: a shared first frame cannot prove that an animation was valid.
+pub(crate) fn load_selection(probe: elements::Probe, keys: usize) -> Result<LoadedSkin, String> {
+    let Some(bytes) = probe(SELECTION) else {
+        return Ok(load_stack(probe, keys));
+    };
+    let skin: LoadedSkin = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("invalid skin selection: {e}"))?;
+    if skin.layout.keys != keys {
+        return Err(format!("skin selection is for {} keys, expected {keys}", skin.layout.keys));
+    }
+    Ok(skin)
+}
 
 /// (kind, resource name, source dll part). The part selects
 /// `osu!{part}.dll` and its `osu_{part}.ResourcesStore.resources`.
@@ -639,8 +642,7 @@ const STABLE_EFFECTS: [(ElementKind, &str, &str); 4] = [
     (ElementKind::EditorRateArrow, "editor-rate-arrow", "ui"),
 ];
 
-// The virtual layer travels through the same skin.ini byte map as user layers.
-// Mark it explicitly so the WASM resolver retains the original sprite semantics.
+// Identify the local default layer while probing the complete stack.
 const STABLE_DEFAULT_INI: &[u8] = b"[General]\nName: osu!stable (local resources)\nVersion: latest\n";
 
 /// Load a skin stack (like resource packs: the top layer wins). Each
@@ -659,7 +661,6 @@ pub fn load_stack(probe: elements::Probe, keys: usize) -> LoadedSkin {
 
 // The native host probes the DLL index cheaply, then validates only images
 // that won against all user skins. A bad frame rejects the entire animation.
-// The WASM byte map already contains only the final validated selections.
 fn resolve_stack(probe: elements::Probe, keys: usize, valid: impl Fn(&str) -> bool) -> LoadedSkin {
     let count = (0..)
         .take_while(|&i| probe(&layer_key(i, "skin.ini")).is_some())
@@ -720,23 +721,14 @@ fn resolve_stack(probe: elements::Probe, keys: usize, valid: impl Fn(&str) -> bo
         }
     }
 
-    // Optional elements never enter `missing`, and the handover byte map
-    // holds only the file each element resolved to. An optional element
-    // won by an upper layer is then absent from the bottom one, so append
-    // the kinds the upper layers found (pitfalls §25).
+    // Optional elements never enter `missing`. Include kinds provided
+    // only by upper layers, preserving the bottom layer's order (§25).
     for (layer, _) in &layers[..count - 1] {
         for (kind, _) in &layer.found {
             if !kinds.contains(kind) {
                 kinds.push(kind.clone());
             }
         }
-    }
-
-    // An omitted badge must not fall back, appear missing, or occupy a slot
-    // when another element (e.g. NoteImage0) uses the same file.
-    if let Some([unused]) = probe(UNUSED_SMALL_GRADES).as_deref() {
-        kinds.retain(|kind| SMALL_GRADES.iter().position(|badge| badge == kind)
-            .is_none_or(|bit| *unused & (1u8 << bit) == 0));
     }
 
     let mut out = LoadedSkin {
@@ -747,6 +739,7 @@ fn resolve_stack(probe: elements::Probe, keys: usize, valid: impl Fn(&str) -> bo
         anims: Vec::new(),
         from_base: Vec::new(),
         from_stable: Vec::new(),
+        rejected_stable: Vec::new(),
         results_wide: layers[0].0.results_wide,
         results_score_overlap: layers[0].0.results_score_overlap,
     };
@@ -758,7 +751,16 @@ fn resolve_stack(probe: elements::Probe, keys: usize, valid: impl Fn(&str) -> bo
         let first = if kind == ElementKind::RankingBackgroundOverlay { count - 1 } else { 0 };
         let source = (first..count).find(|&i| {
             let mut files = layers[i].0.found.iter().filter(|(k, _)| *k == kind).peekable();
-            files.peek().is_some() && (Some(i) != stable_layer || files.all(|(_, p)| valid(&p.to_string_lossy())))
+            if files.peek().is_none() {
+                return false;
+            }
+            if Some(i) == stable_layer
+                && let Some((_, path)) = files.find(|(_, p)| !valid(&p.to_string_lossy()))
+            {
+                out.rejected_stable.push((kind.clone(), prefixed(i, path)));
+                return false;
+            }
+            true
         });
         let Some(i) = source else {
             let tried = layers[count - 1]
@@ -811,6 +813,7 @@ fn resolve_stack(probe: elements::Probe, keys: usize, valid: impl Fn(&str) -> bo
         if let Some(name) = score_x_texture(&layer_probe, score_prefix) {
             if Some(i) == stable_layer {
                 if !valid(&name) {
+                    out.rejected_stable.push((ElementKind::ScoreX, prefixed(i, Path::new(&name))));
                     continue;
                 }
                 out.from_stable.push(ElementKind::ScoreX);
@@ -1076,6 +1079,24 @@ pub(crate) fn all_kinds() -> Vec<ElementKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_keeps_layout_and_rejects_invalid_handover_without_probing_images() {
+        let ini = b"[General]\nVersion: NaN\n[Mania]\nKeys: 4\nColumnStart: inf\nColumnWidth: 32.5,NaN,29,30";
+        let original = load_with(&|key| (key == "skin.ini").then(|| ini.to_vec()), 4);
+        let bytes = serde_json::to_vec(&original).unwrap();
+        let probe = |key: &str| {
+            assert_eq!(key, SELECTION);
+            Some(bytes.clone())
+        };
+        let selected = load_selection(&probe, 4).unwrap();
+        assert_eq!(selected.layout, original.layout);
+        assert_eq!(selected.layout.column_width, [32.5, 0.0, 29.0, 30.0]);
+        assert_eq!(selected.layout.column_start, ManiaLayout::default_for(4).column_start);
+        assert_eq!(selected.layout.skin_version, f32::MAX);
+        assert!(load_selection(&probe, 7).is_err());
+        assert!(load_selection(&|_| Some(b"{".to_vec()), 4).is_err());
+    }
 
     #[test]
     fn stable_layer_follows_user_layers_and_rejects_a_broken_animation_as_a_unit() {

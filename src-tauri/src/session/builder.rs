@@ -59,7 +59,7 @@ impl RenderSession {
         };
 
         let (first_hit_ms, last_hit_ms) = playable_bounds(&notes);
-        let (mut loaded, opening) = session_skin(probe, keys, &chart, chart_text, first_hit_ms, replay);
+        let (mut loaded, opening) = session_skin(probe, keys, &chart, chart_text, first_hit_ms, replay)?;
         #[cfg(target_arch = "wasm32")]
         let skin_texture_slots = skin_texture_slots(&loaded);
         let pending_grades = defer_grades(&mut loaded, probe);
@@ -234,8 +234,8 @@ fn session_skin(
     chart_text: &str,
     first_hit_ms: f32,
     replay: Option<&Replay>,
-) -> (LoadedSkin, Opening) {
-    let mut skin = crate::skin::load_stack(probe, keys);
+) -> Result<(LoadedSkin, Opening), String> {
+    let mut skin = crate::skin::load_selection(probe, keys)?;
     let resources = crate::beatmap_resources::collect(
         chart_text,
         &crate::beatmap_resources::SetFiles::Folder(std::path::PathBuf::new()),
@@ -244,7 +244,7 @@ fn session_skin(
     // Resolution and the fallback report still cover the whole skin.
     skin.found.retain(|(kind, _)| opening.needs(kind));
     skin.anims.retain(|(kind, _)| opening.needs(kind));
-    (skin, opening)
+    Ok((skin, opening))
 }
 
 // Keep compressed badges lazy. A cache marker, however, must be resolved

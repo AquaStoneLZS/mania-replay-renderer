@@ -13,30 +13,24 @@ pub(crate) fn chart_files(chart_path: &Path, chart_md5: &str) -> Result<SetFiles
     Ok(SetFiles::Folder(chart_path.parent().unwrap_or(Path::new(".")).to_path_buf()))
 }
 
-/// Hand every file the stacked skin load needs to `consume`: the manifest
-/// and each layer's skin.ini (kind `None`), then the required elements.
+/// Send the resolved selection (kind `None`) followed by its image bytes.
 pub(crate) fn read_skin_files(
     stack: &skin::SkinStack,
-    loaded: skin::LoadedSkin,
+    mut loaded: skin::LoadedSkin,
     songselect: &crate::songselect_data::SongSelect,
     mut consume: impl FnMut(Option<skin::ElementKind>, String, Vec<u8>),
 ) -> Result<(), String> {
-    let mut unused = 0u8;
-    for (bit, badge) in skin::SMALL_GRADES.iter().enumerate() {
-        if !songselect.needs_texture(badge) {
-            unused |= 1 << bit;
-        }
-    }
-    if unused != 0 {
-        consume(None, skin::UNUSED_SMALL_GRADES.into(), vec![unused]);
-    }
-    for layer in 0..stack.layers() {
-        let key = skin::layer_key(layer, "skin.ini");
-        let bytes = stack.read(&key).unwrap_or_default();
-        consume(None, key, bytes);
-    }
+    // Drop unused badges by kind, even if a note still needs their file.
+    let needed = |kind: &skin::ElementKind| songselect.needs_texture(kind);
+    loaded.found.retain(|(kind, _)| needed(kind));
+    loaded.anims.retain(|(kind, _)| needed(kind));
+    loaded.missing.retain(|(kind, _)| needed(kind));
+    loaded.rejected_stable.retain(|(kind, _)| needed(kind));
+    loaded.from_base.retain(needed);
+    loaded.from_stable.retain(needed);
+    let selection = serde_json::to_vec(&loaded).map_err(|e| format!("skin selection: {e}"))?;
+    consume(None, skin::SELECTION.into(), selection);
     for (kind, name) in loaded.found {
-        if !songselect.needs_texture(&kind) { continue; }
         let name = name.to_string_lossy().to_string();
         let bytes = stack
             .read(&name)

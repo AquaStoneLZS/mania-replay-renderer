@@ -8,7 +8,7 @@
 
 1. [INI 读取](../../src-tauri/src/ini_reader.rs)保留重复段。[布局解析](../../src-tauri/src/skin/layout.rs)的 `resolve` 取首个匹配键数的段。`i` 从 0 开始，`n` 从 1 开始。段名忽略大小写，字段名按代码中的拼写查找。
 2. [皮肤栈](../../src-tauri/src/skin/mod.rs)的 `load_elements` 按各层自己的布局解析元素名。`resolve_stack` 取首个有匹配段的层作为整体布局，无匹配时取底层。元素可另从其他层取得，不能用最终布局的图片名推断命中路径。选曲字色、结算字距等例外见表。
-3. [预览](../../src-tauri/src/commands/preview.rs)和[导出](../../src-tauri/src/export.rs)经 [`read_skin_files`](../../src-tauri/src/play_input.rs)传每层的 `skin.ini` 和选中的文件。预览还会向 [WASM](../../src-tauri/src/wasm.rs) 传延迟资源名。[会话构建](../../src-tauri/src/session/builder.rs)的 `session_skin` 在字节表上再次调用 `load_stack`，再按开场需求筛选。两次解析的一致性需要单独验证。
+3. [预览](../../src-tauri/src/commands/preview.rs)和[导出](../../src-tauri/src/export.rs)经 [`read_skin_files`](../../src-tauri/src/play_input.rs)传递选图清单和图片。预览还会向 [WASM](../../src-tauri/src/wasm.rs) 传延迟资源名。[会话构建](../../src-tauri/src/session/builder.rs)的 `session_skin` 读取清单中的布局并核对谱面键数，再按开场需求筛选。检查布局时应同时核对各列数值、选曲字色和结算参数。
 4. [静态层](../../src-tauri/src/render/mod.rs)供 CPU 和 GPU 共用。[轨道几何](../../src-tauri/src/render/geometry.rs)确定列边界。[动态绘制](../../src-tauri/src/gpu/drawlist.rs)按时间构造精灵列表，CPU 轨道绘制见 `render/mod.rs`。[HUD](../../src-tauri/src/gpu/hub_draw.rs)、[选曲](../../src-tauri/src/gpu/songselect_draw.rs)和[结算](../../src-tauri/src/gpu/results_draw.rs)分别消费场景字段。仅查 CPU 轨道画面无法证明所有场景生效。
 
 下表记录静态代码证据。最后一列给出应检查的可见变化或已有测试覆盖的层次。**未标注像素断言的行仍需逐项做成片和预览对照。** 测试文件见文末，列出测试表示存在该断言，不代表已完成实机验收。

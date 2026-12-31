@@ -5,8 +5,8 @@
 ## 如何追一张图
 
 1. [布局](../../src-tauri/src/skin/layout.rs)提供列图、舞台图和字体前缀。[皮肤栈](../../src-tauri/src/skin/mod.rs)的 `load_elements` 逐层解析，`resolve_stack` 决定来源。一般先在本层找指定名、默认名及允许的替代图，再找下一层。表中列出的独立特效、固定名和版本分支优先按各自规则检查。
-2. [共享读取](../../src-tauri/src/play_input.rs)的 `read_skin_files` 传递各层配置和选中的文件。[导出](../../src-tauri/src/export.rs)直接收集字节。[预览](../../src-tauri/src/commands/preview.rs)的 `load_skin_payload` 按 `family_of` 分批，同一路径只在最早需要的批次发送。预览批次顺序为构造 **0** → 选曲 **2** → 结算 **1**，批次不限制使用场景。
-3. [会话构造](../../src-tauri/src/session/builder.rs)的 `session_skin` 再对文件表执行 `load_stack`。预览为延迟资源保留名称，用 `skin_texture_slots` 将同一文件映射到各用途和帧。应分别核对第一次解析的路径、第二次解析的元素、解码状态、绘制时实际引用的纹理槽。
+2. [共享读取](../../src-tauri/src/play_input.rs)的 `read_skin_files` 传递选图清单和所需文件。[导出](../../src-tauri/src/export.rs)直接收集字节。[预览](../../src-tauri/src/commands/preview.rs)的 `load_skin_payload` 按 `family_of` 分批，同一路径只在最早需要的批次发送。预览批次顺序为构造 **0** → 选曲 **2** → 结算 **1**，批次不限制使用场景。
+3. [会话构造](../../src-tauri/src/session/builder.rs)的 `session_skin` 经 `load_selection` 取得原生选图结果。预览为延迟资源保留名称，用 `skin_texture_slots` 将同一文件映射到各用途和帧。应分别核对清单中的来源层、文件名和帧序，以及延迟加载前后的解码状态和绘制时实际引用的纹理槽。
 4. [场景选择](../../src-tauri/src/session/stable.rs)决定何时构建绘制列表。舞台静态层由 [StageRenderer](../../src-tauri/src/render/mod.rs) 生成，GPU 同样使用这张底图。下表以完整 GPU 路径为准。[stable CPU 降级预览](../../src-tauri/src/session/cpu.rs)仅画舞台，选曲和结算停在游玩边界，不能用它验证这些场景、HUD 或排行榜。
 
 **读表方法**　“逐帧”表示绘制处调用 `texture_anim` 或 `meta_anim`，静态图也可走此路径。“静态”表示只取静态表。“首帧”表示传入时间 0。最后一列写明已有断言的层次，或给出仍需做的对照。查到路径、生成绘制指令和测到像素变化是三种不同证据。这里列举仓库用例，不代表已逐项运行。
@@ -124,6 +124,6 @@
 
 **多帧与静态消费者。** [search_element](../../src-tauri/src/skin/elements.rs)从 `-0` 连续取帧，到首个缺号为止。一张作为静态图，两张及以上只登记为动画，优先于同名静态图。[GpuSkin](../../src-tauri/src/gpu/skin.rs)的 `meta` 与舞台的 `texture` 只读静态表。先用仅有静态图、仅 `-0`、`-0/-1`、静态图与两帧并存四组，核对侧板、判定位置图片和结算底板。静态入口能否取到图与原版是否支持播放该图的动画应分开确认。
 
-**同文件多用途。** 会话测试将 `StageLeft` 指向短音符的一张动画帧，再用相同内容、不同文件名的侧板作静态层像素对照。预览交接测试轮流保留银色 SS 和 S 小图，确认未选中的小图不会因音符复用文件而重新占槽。另需核查游玩判定动画与结算标签共用首帧时，精简文件表能否保留整组回退的结果。
+**同文件多用途。** 会话测试将 `StageLeft` 指向短音符的一张动画帧，再用相同内容、不同文件名的侧板作静态层像素对照。预览交接测试轮流保留银色 SS 和 S 小图，确认未选中的小图不会因音符复用文件而重新占槽。`shared_result_frame_preserves_gameplay_animation_selection` 比较完整动画和第 1 帧损坏两组，检查游玩判定、结算标签各自的来源、帧序和传输批次。
 
 **条件未触发与缺图。** 对照组先确认元素在当前场景可见，再只替换目标图为醒目色块、透明图、损坏文件或移除该文件，分别记录来源层、被选中的槽、目标区域的像素变化和区域外是否保持不变。预览与导出同时漏画也会得到零差异，不能只比较两端。

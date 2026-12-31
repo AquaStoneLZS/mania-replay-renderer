@@ -278,6 +278,31 @@ mod tests {
         index
     }
 
+    impl crate::skin::SkinStack {
+        pub(crate) fn test_hit_animation(path: &Path, broken: bool) -> Self {
+            let png = tiny_skia::Pixmap::new(1, 1).unwrap().encode_png().unwrap();
+            let mut record = (png.len() as u32).to_le_bytes().to_vec();
+            record.push(2);
+            record.extend(png);
+            let mut bytes = directory(&[("mania-hit300g-0", 0), ("mania-hit300g-1", record.len() as u32)]);
+            bytes.extend(&record);
+            if broken {
+                record[17] = 0; // Break IHDR but keep frame 1 in the resource index.
+            }
+            bytes.extend(record);
+            let entries = index_records(&bytes, 0..bytes.len() as u64).unwrap();
+            std::fs::write(path, bytes).unwrap();
+            let store = Store {
+                path: path.to_owned(),
+                stamp: stamp(&path.metadata().unwrap()).unwrap(),
+                entries,
+            };
+            let mut stack = Self::new(&[]);
+            stack.stable_defaults = Some(StableDefaults([None, Some(Arc::new(store))]));
+            stack
+        }
+    }
+
     #[test]
     fn font_records_require_a_bounded_byte_array() {
         let record = [32, 3, 0, 0, 0, 10, 20, 30];
