@@ -46,7 +46,7 @@ pub(crate) struct PlayInput<'a> {
     pub md5: String,
     pub chart: osu::Beatmap,
     pub keys: usize,
-    files: SetFiles,
+    pub files: SetFiles,
     pub resources: BeatmapResources,
     pub replay: Option<&'a Replay>,
     pub rate: f32,
@@ -154,8 +154,19 @@ pub(crate) fn skin_stack(
 /// Where a chart's sidecar files are: a chart in lazer's file store resolves
 /// them through its set, any other chart through its folder (decision D14).
 pub(crate) fn chart_files(chart_path: &Path, chart_md5: &str) -> Result<SetFiles, String> {
+    resolve_files(chart_path, || Ok(chart_md5.to_owned()))
+}
+
+// Folder-backed samples need no chart read or fresh digest on playback.
+pub(crate) fn hit_files(chart_path: &Path) -> Option<SetFiles> {
+    resolve_files(chart_path, || {
+        fs::read(chart_path).map(|bytes| md5_hex(&bytes)).map_err(|e| e.to_string())
+    }).ok()
+}
+
+fn resolve_files(chart_path: &Path, md5: impl FnOnce() -> Result<String, String>) -> Result<SetFiles, String> {
     if crate::lazer::install::data_dir().is_some_and(|dir| chart_path.starts_with(dir.join("files"))) {
-        return Ok(crate::lazer::library::lookup(chart_md5)?.ok_or("beatmap not found in the lazer library")?.files);
+        return Ok(crate::lazer::library::lookup(&md5()?)?.ok_or("beatmap not found in the lazer library")?.files);
     }
     Ok(SetFiles::Folder(chart_path.parent().unwrap_or(Path::new(".")).to_path_buf()))
 }

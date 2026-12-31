@@ -76,7 +76,7 @@ fn cue_frames(audio: &DecodedAudio, rate: f64) -> usize {
 /// Use one clock for video frames and audio samples, with event positions
 /// rounded once, never by accumulating the rounded duration of each frame.
 /// `frequency`: the part of the timeline's rate played by resampling.
-/// `gameplay`: the lazer scene's gameplay samples, any order.
+/// `gameplay`: hit samples, Nightcore and scene sounds in either mode, any order.
 pub fn write_pcm(
     timeline: &Timeline,
     song: &impl Pcm,

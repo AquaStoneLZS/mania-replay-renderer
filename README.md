@@ -61,7 +61,8 @@
 
 ## 注意事项
 
-- **打击音取决于画面模式**。lazer 画面的预览和导出支持皮肤打击音、谱面打击音和音符指定的自定义音频（Key 音）。是否使用谱面音效沿用本机 lazer 的设置。stable 画面支持皮肤上卷，暂不播放逐个音符的打击音。两种画面都不会额外叠加机械键盘声。
+- stable 画面支持上卷皮肤。
+- **打击音和 Key 音**。两种画面的预览和导出都支持皮肤打击音、谱面打击音和音符指定的音频文件（Key 音）。stable 画面在「设置 → 音频」里默认开启「使用谱面打击音」，音量为 35%。关闭该开关可只用皮肤音效，音量调到 0% 可静音逐键打击音。lazer 画面沿用本机 lazer 的设置。两种画面都不会额外叠加机械键盘声。
 1. **打不开或直接退出**：多半是缺 WebView2 运行时，请先安装微软的 WebView2 Evergreen 引导程序。
 2. **导出不可用**：确认压缩包是完整解压的，`tools\ffmpeg` 和 exe 在同一目录。
 3. **lazer 渲染模式不可用**：需要本机装有 osu!lazer，没装时程序会退回 stable 模式并提示。
@@ -102,6 +103,8 @@ lazer 画面跟随本机 osu!lazer 的新版结算页开关。开启后，GPU �
 | 参数 | 作用 |
 |---|---|
 | `--render-mode stable\|lazer` | 渲染模式，默认 `stable` |
+| `--stable-hit-volume <0..1>` | stable 打击音音量，默认 0.35。0 仅静音逐键打击音 |
+| `--no-stable-beatmap-hitsounds` | stable 跳过谱面打击音和 Key 音，改用皮肤打击音 |
 | `--score-mode v1\|v2\|lazer` | 计分模式，默认 `v1` |
 | `--resolution WIDTHxHEIGHT`、`--fps`、`--bitrate` | 支持[预设分辨率](docs/dev/export.md)，如 `1600x1200`、`1920x1200`。16:9 也可写 `720p`、`1080p`、`1440p` 或 `2160p`。默认 1080p60、H.264 12 Mbps |
 | `--full-power` | 启用全力模式：GPU 侧转 NV12，减少传输量 |

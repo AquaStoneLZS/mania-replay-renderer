@@ -141,16 +141,19 @@ fn stable_nightcore_resamples_and_beats() {
     let dt = session(&osr);
     assert_eq!(dt.rate(), 1.5);
     assert_eq!(dt.music_frequency(), 1.0, "DT stretches");
-    assert!(dt.gameplay_audio().cues.is_empty(), "DT has no beat");
+    let hits = dt.gameplay_audio();
+    assert!(!hits.cues.is_empty());
+    assert!(hits.sounds.iter().all(|name| name.starts_with("hit:")), "DT has no NC beat");
 
     osr[at..at + 4].copy_from_slice(&((DOUBLE_TIME | NIGHTCORE) as i32).to_le_bytes());
     let nc = session(&osr);
     assert_eq!(nc.rate(), 1.5);
     assert_eq!(nc.music_frequency(), 1.5, "NC resamples the whole rate");
     let audio = nc.gameplay_audio();
-    assert_eq!(audio.sounds, ["nightcore-hat", "nightcore-clap", "nightcore-kick", "nightcore-finish"]);
-    assert!(!audio.cues.is_empty());
+    assert_eq!(&audio.sounds[..4], ["nightcore-hat", "nightcore-clap", "nightcore-kick", "nightcore-finish"]);
+    assert_eq!(&audio.sounds[4..], hits.sounds);
+    assert_eq!(audio.cues.iter().filter(|c| c.sound >= 4).count(), hits.cues.len());
     let (start, end) = (f64::from(nc.play_start_ms()), f64::from(nc.duration_ms()));
-    assert!(audio.cues.iter().all(|c| c.time >= start && c.time < end && c.sound < 4 && c.rate == 1.0));
+    assert!(audio.cues.iter().filter(|c| c.sound < 4).all(|c| c.time >= start && c.time < end && c.rate == 1.0));
     assert!(audio.cues.iter().any(|c| c.sound == 2), "kicks sound");
 }

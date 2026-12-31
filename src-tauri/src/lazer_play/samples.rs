@@ -1,4 +1,4 @@
-//! lazer's gameplay samples: the hit samples a mania chart gives its
+//! Gameplay samples: the hit samples a mania chart gives its
 //! objects, which of them a key press plays, and Nightcore's beat.
 //!
 //! Ported from lazer (MIT, tag `2026.1117.0-lazer`):
@@ -131,7 +131,7 @@ struct SamplePoint {
 /// The `[General]` defaults and the sample points of `[TimingPoints]`.
 /// Lines sharing a time keep the last inherited line's point, else the
 /// first uninherited line's.
-fn sample_points(chart_text: &str) -> Vec<SamplePoint> {
+fn sample_points(chart_text: &str, stable: bool) -> Vec<SamplePoint> {
     let (mut default_bank, mut default_volume) = (0, 100);
     let mut section = "";
     let mut points: Vec<SamplePoint> = Vec::new();
@@ -164,7 +164,12 @@ fn sample_points(chart_text: &str) -> Vec<SamplePoint> {
             "timing" => {
                 let split: Vec<&str> = line.split(',').collect();
                 let Ok(time) = split[0].trim().parse::<f64>() else { continue };
-                let bank = if split.len() >= 4 { parse_int(split[3]) } else { default_bank };
+                let mut bank = if split.len() >= 4 { parse_int(split[3]) } else { default_bank };
+                // osu 官方 wiki: Client/File_formats/osu_(file_format)#timing-points.
+                // Explicit zero selects the beatmap default in stable.
+                if stable && bank == 0 {
+                    bank = default_bank;
+                }
                 let custom_bank = if split.len() >= 5 { parse_int(split[4]) } else { 0 };
                 let volume = if split.len() >= 6 { parse_int(split[5]) } else { default_volume };
                 let timing_change = split.len() < 7 || split[6].starts_with('1');
@@ -197,6 +202,12 @@ fn sample_points(chart_text: &str) -> Vec<SamplePoint> {
     }
     if let Some((_, p, _)) = pending {
         points.push(p);
+    }
+    if stable && points.is_empty() {
+        points.push(SamplePoint {
+            time: 0.0, bank: bank_name(default_bank).filter(|s| *s != "none").unwrap_or("normal").into(),
+            volume: default_volume.clamp(0, 100), custom_bank: 0,
+        });
     }
     points
 }
@@ -241,16 +252,21 @@ fn read_custom_sample_banks(raw: &str, info: &mut BankInfo) {
 }
 
 /// `convertSoundType`, then `LegacySampleControlPoint.ApplyTo`.
-fn object_samples(hit_sound: i32, info: &BankInfo, point: Option<&SamplePoint>) -> Vec<HitSample> {
-    // (name, bank, bank specified, layered)
+fn object_samples(hit_sound: i32, info: &BankInfo, point: Option<&SamplePoint>, stable: bool) -> Vec<HitSample> {
+    // (name, bank, layered)
     let mut raw: Vec<(String, Option<String>, bool)> = Vec::new();
     let file = info.filename.as_ref().filter(|f| !f.is_empty());
+    // osu 官方 wiki: Client/File_formats/osu_(file_format)#hitsounds.
+    // Mania does not imply hitnormal under additions. A named keysound
+    // replaces all additions in stable, while lazer retains them.
     if file.is_none() {
         let layered = hit_sound != 0 && hit_sound & 1 == 0;
-        raw.push(("hitnormal".into(), info.normal.clone(), layered));
+        if !stable || !layered {
+            raw.push(("hitnormal".into(), info.normal.clone(), layered));
+        }
     }
     for (bit, name) in [(4, "hitfinish"), (2, "hitwhistle"), (8, "hitclap")] {
-        if hit_sound & bit != 0 {
+        if hit_sound & bit != 0 && (!stable || file.is_none()) {
             raw.push((name.into(), info.additions.clone(), false));
         }
     }
@@ -282,7 +298,13 @@ fn object_samples(hit_sound: i32, info: &BankInfo, point: Option<&SamplePoint>) 
 /// Sliders and spinners (never in mania-native charts) are left out.
 /// `columns`: the played column of each chart column (`Replay::column_order`).
 pub fn chart_samples(chart: &Beatmap, chart_text: &str, columns: &[usize]) -> Vec<ObjectSamples> {
-    let points = sample_points(chart_text);
+    chart_samples_for(chart, chart_text, columns, false)
+}
+
+pub(crate) fn chart_samples_for(
+    chart: &Beatmap, chart_text: &str, columns: &[usize], stable: bool,
+) -> Vec<ObjectSamples> {
+    let points = sample_points(chart_text, stable);
     chart.hit_objects.iter().filter_map(|obj| {
         let column = *columns.get(usize::from(chart.column_of(obj)))?;
         let start = f64::from(obj.time_ms);
@@ -300,7 +322,7 @@ pub fn chart_samples(chart: &Beatmap, chart_text: &str, columns: &[usize]) -> Ve
         };
         // `applySamples`: the point at the object's end.
         let point = sample_point_at(&points, end + CONTROL_POINT_LENIENCY);
-        Some(ObjectSamples { column, start, end, hold, samples: object_samples(obj.hit_sound, &info, point) })
+        Some(ObjectSamples { column, start, end, hold, samples: object_samples(obj.hit_sound, &info, point, stable) })
     }).collect()
 }
 
@@ -350,7 +372,7 @@ pub struct Cue {
 /// that produced a judgement (hit or miss) in that column.
 pub fn hit_cues(
     objects: &[ObjectSamples], settled: &[Settled], presses: &[Vec<f64>], judged: &[Vec<f64>],
-    miss_window: f64, positional_level: f64, sound_of: &dyn Fn(&SampleKey) -> Option<usize>,
+    miss_window: f64, positional_level: f64, mut sound_of: impl FnMut(&SampleKey) -> Option<usize>,
 ) -> Vec<Cue> {
     let columns = presses.len();
     let mut cues = Vec::new();
@@ -626,6 +648,17 @@ mod tests {
         let indexed = SampleKey { name: "hitnormal".into(), bank: "drum".into(), custom_bank: 3, layered: false, filename: None };
         assert_eq!(indexed.lookup_names(), ["Gameplay/drum-hitnormal3", "Gameplay/drum-hitnormal", "Gameplay/hitnormal"]);
         assert_eq!(HitSample { key: indexed, volume: 2 }.gain(), 0.05);
+    }
+
+    #[test]
+    fn stable_inherits_the_beatmap_bank_while_lazer_preserves_explicit_zero() {
+        for point in ["", "0,500,4,0,0,100,1,0"] {
+            let text = format!("{HEAD}[TimingPoints]\n{point}\n[HitObjects]\n64,192,100,1,0\n");
+            let chart = chart(&text);
+            let bank = |stable| chart_samples_for(&chart, &text, &[0, 1, 2, 3], stable)[0].samples[0].key.bank.clone();
+            assert_eq!(bank(true), "soft");
+            assert_eq!(bank(false), "normal");
+        }
     }
 
     #[test]

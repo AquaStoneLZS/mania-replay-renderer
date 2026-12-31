@@ -50,6 +50,7 @@
 
 | 来源 | 许可 | 用法 |
 |---|---|---|
+| osu!stable 默认打击音 | 本机客户端资源，未随包授权分发 | 自动来源仅在运行时从本机 `osu!gameplay.dll` 读取 normal、soft、drum 三组默认 WAV。只在内存中使用，不入库、不分发 |
 | [ppy/osu-resources](https://github.com/ppy/osu-resources) | CC-BY-NC 4.0；Torus、Torus-Alternate、Venera 字体另需商业授权 | lazer 渲染模式的贴图、音效、位图字体与 Classic/Retro 内置皮肤素材，运行时从玩家本机 lazer 安装的 `osu.Game.Resources.dll` 读取。禁止复制进仓库或随包分发；其中的着色器（如 `sh_ArgonBarPath.fs`）同属 CC-BY-NC，不搬代码，按画面效果自写 |
 | 界面音效（osu-resources 的 `Samples/UI/`、`Samples/SongSelect/`、`Samples/Keyboard/`） | 同 osu-resources | 程序界面的悬停、点击、打字等音效：运行时从本机资源 DLL 读取，没装 lazer 就不播 |
 | 选曲页的 logo、图标、头像与国旗（osu-resources） | 同 osu-resources | 运行时从本机资源 DLL 的 `Textures/Menu/logo.png`、`Textures/Icons/`、`Textures/Online/avatar-guest.png`、`Textures/Flags/` 读取 |

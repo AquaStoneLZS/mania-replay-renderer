@@ -33,6 +33,7 @@ pub enum Source {
 pub struct LocalPlay {
     pub session: RenderSession,
     pub resources: BeatmapResources,
+    pub(crate) files: crate::beatmap_resources::SetFiles,
     pub applause: Option<PathBuf>,
     /// The skin stack the session was built from (skin sounds for export).
     pub skins: crate::skin::SkinStack,
@@ -124,7 +125,7 @@ pub fn load(
     let applause = skins
         .find_file(&["applause.wav", "applause.mp3", "applause.ogg"])
         .map(|(_, path)| path);
-    Ok(LocalPlay { session, resources: input.resources, applause, skins, chart_path })
+    Ok(LocalPlay { session, resources: input.resources, files: input.files, applause, skins, chart_path })
 }
 
 #[cfg(test)]

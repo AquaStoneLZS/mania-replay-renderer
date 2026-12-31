@@ -232,6 +232,8 @@ mod tests {
         assert_eq!(request.render.stage.pan_x, -17.0);
         assert!(!request.render.hud.scoreboard);
         assert_eq!(request.playback.global_offset_ms, -10);
+        assert_eq!(request.playback.stable_hit_volume, Some(0.35));
+        assert_eq!(request.playback.stable_beatmap_hitsounds, Some(true));
         assert_eq!(request.playback.scroll_setting, Some(19.2));
         assert!(matches!(request.source, export::Source::Replay { chart: Some(_), .. }));
     }

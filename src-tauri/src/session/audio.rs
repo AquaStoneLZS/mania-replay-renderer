@@ -2,6 +2,7 @@
 
 use super::{RenderMode, RenderSession};
 use crate::judge::EventInner;
+use crate::lazer_play::samples::{Cue, ObjectSamples, SampleKey};
 use crate::osu::Beatmap;
 
 /// Skin sample names of `NightcoreSample`, in its order.
@@ -31,25 +32,76 @@ impl RenderSession {
             .collect()
     }
 
-    /// The lazer scene's gameplay samples: what each hit and
-    /// press plays, and Nightcore's beat, with lazer's mixer gains
-    /// relative to the music. Empty outside lazer mode.
+    /// Gameplay sounds on the chart clock. Stable hosts resolve sample
+    /// keys against the beatmap and skin; lazer has its scene's file IDs.
     pub fn gameplay_audio(&self) -> crate::lazer_play::samples::GameplayAudio {
         use crate::lazer_play::samples::{
-            balance_gains, chart_samples, hit_cues, nightcore_cues, plays_hats, AudioCue, GameplayAudio, Settled,
+            balance_gains, chart_samples_for, nightcore_cues, plays_hats, AudioCue, GameplayAudio,
         };
-        if self.render_mode == RenderMode::Stable {
-            return self.stable_nightcore_audio();
+        let spec = match self.render_mode {
+            RenderMode::Stable => None,
+            RenderMode::Lazer => {
+                let Some(scene) = &self.lazer.scene else { return GameplayAudio::default() };
+                Some(scene.spec())
+            }
+        };
+        // Preview caches these tables. Keep the temporary stable chart
+        // only for the query, including Nightcore's control points.
+        let parsed;
+        let chart = if let Some(chart) = &self.lazer.chart {
+            chart
+        } else {
+            let Ok(chart) = Beatmap::parse(&self.lazer.chart_text) else { return GameplayAudio::default() };
+            parsed = chart;
+            &parsed
+        };
+        let objects = chart_samples_for(chart, &self.lazer.chart_text, &self.columns, spec.is_none());
+        let nc = self.rate_mod.is_some_and(|m| m.acronym == "NC");
+        let (files, gain, hits) = if let Some(spec) = spec {
+            let sounds: std::collections::HashMap<_, _> = spec.sounds.hit.iter().map(|(k, id)| (k, *id)).collect();
+            let hits = self.sample_hits(&objects, spec.settings.positional_hitsounds_level, |key| sounds.get(key).copied());
+            (spec.sounds.files.clone(), spec.settings.hitsound_gain(), hits)
+        } else {
+            let mut files = if nc { STABLE_NIGHTCORE_SOUNDS.map(String::from).to_vec() } else { Vec::new() };
+            let mut sounds = std::collections::HashMap::new();
+            // Approximate stable panning with the lazer default. Send
+            // only keys actually played to the stable sample loader.
+            let hits = self.sample_hits(&objects, 0.2, |key| {
+                if let Some(&id) = sounds.get(key) {
+                    return Some(id);
+                }
+                let id = files.len();
+                files.push(format!("hit:{}", serde_json::to_string(key).unwrap()));
+                sounds.insert(key.clone(), id);
+                Some(id)
+            });
+            (files, 1.0, hits)
+        };
+        let mut cues: Vec<AudioCue> = hits.into_iter().map(|c| AudioCue {
+            time: c.time, sound: c.sound, gain: balance_gains(c.balance).map(|g| (g * c.volume * gain) as f32), rate: 1.0,
+        }).collect();
+        if nc {
+            // Stable approximates the beat with lazer 源码
+            // osu.Game/Rulesets/Mods/ModNightcore.cs.
+            let points = crate::lazer_play::timing::ControlPoints::from_chart(chart);
+            let jump = self.skip.and_then(|skip| skip.jump);
+            let beats = nightcore_cues(
+                &points, plays_hats(&self.lazer.chart_text), f64::from(self.play_start_ms), f64::from(self.duration_ms()), jump,
+            );
+            cues.extend(beats.into_iter().filter_map(|(time, sample)| {
+                let id = sample as usize;
+                let sound = if let Some(spec) = spec { spec.sounds.nightcore[id]? } else { id };
+                Some(AudioCue { time, sound, gain: [gain as f32; 2], rate: 1.0 })
+            }));
+            cues.sort_by(|a, b| a.time.total_cmp(&b.time));
         }
-        let Some(scene) = self.lazer.scene.as_ref().filter(|_| self.render_mode == RenderMode::Lazer) else {
-            return GameplayAudio::default();
-        };
-        let spec = scene.spec();
-        let Some(chart) = &self.lazer.chart else { return GameplayAudio::default() };
-        let objects = chart_samples(chart, &self.lazer.chart_text, &self.columns);
-        let sounds: std::collections::HashMap<_, _> = spec.sounds.hit.iter().cloned().collect();
+        GameplayAudio { sounds: files, cues }
+    }
 
-        // How the judge settled each object, and which presses judged.
+    fn sample_hits(
+        &self, objects: &[ObjectSamples], level: f64, sound_of: impl FnMut(&SampleKey) -> Option<usize>,
+    ) -> Vec<Cue> {
+        use crate::lazer_play::samples::{hit_cues, Settled};
         let keys = self.notes.keys;
         let first = f64::from(self.first_hit_ms());
         let mut settled = vec![Settled::default(); objects.len()];
@@ -69,6 +121,8 @@ impl RenderSession {
                     }
                 }
                 EventInner::Release { .. } => settled[id].judged_at = Some(t),
+                // Regrabbing an early head is still a consumed press.
+                EventInner::RegrabHold if self.render_mode == RenderMode::Stable => judged[ev.column].push(t),
                 _ => {}
             }
         }
@@ -82,52 +136,7 @@ impl RenderSession {
             }
             last = mask;
         }
-        let settings = &spec.settings;
-        let hits = hit_cues(
-            &objects, &settled, &presses, &judged, f64::from(self.judge.miss_window()),
-            settings.positional_hitsounds_level, &|key| sounds.get(key).copied(),
-        );
-        let gain = settings.hitsound_gain();
-        let mut cues: Vec<AudioCue> = hits.into_iter().map(|c| AudioCue {
-            time: c.time, sound: c.sound, gain: balance_gains(c.balance).map(|g| (g * c.volume * gain) as f32), rate: 1.0,
-        }).collect();
-        if self.lazer_rate_mod().is_some_and(|m| m.acronym == "NC") {
-            let points = crate::lazer_play::timing::ControlPoints::from_chart(chart);
-            let jump = self.skip.and_then(|skip| skip.jump);
-            let beats = nightcore_cues(
-                &points, plays_hats(&self.lazer.chart_text), f64::from(self.play_start_ms), f64::from(self.duration_ms()), jump,
-            );
-            cues.extend(beats.into_iter().filter_map(|(time, sample)| Some(AudioCue {
-                time, sound: spec.sounds.nightcore[sample as usize]?, gain: [gain as f32; 2], rate: 1.0,
-            })));
-        }
-        cues.sort_by(|a, b| a.time.total_cmp(&b.time));
-        GameplayAudio { sounds: spec.sounds.files.clone(), cues }
-    }
-
-    /// Nightcore's beat in the stable style: the skin's `nightcore-*`
-    /// sounds (`sounds` holds skin sample names; a skin without them is
-    /// silent — stable's own fallback samples are not shipped). The beat
-    /// pattern is lazer's `NightcoreBeatContainer` (lazer 源码
-    /// `osu.Game/Rulesets/Mods/ModNightcore.cs`), an approximation of
-    /// stable's that has not been checked against it.
-    fn stable_nightcore_audio(&self) -> crate::lazer_play::samples::GameplayAudio {
-        use crate::lazer_play::samples::{nightcore_cues, plays_hats, AudioCue, GameplayAudio};
-        if self.stable_pitch_mod() != Some("NC") {
-            return GameplayAudio::default();
-        }
-        let Ok(chart) = Beatmap::parse(&self.lazer.chart_text) else { return GameplayAudio::default() };
-        let points = crate::lazer_play::timing::ControlPoints::from_chart(&chart);
-        let jump = self.skip.and_then(|skip| skip.jump);
-        let beats = nightcore_cues(
-            &points, plays_hats(&self.lazer.chart_text), f64::from(self.play_start_ms), f64::from(self.duration_ms()), jump,
-        );
-        GameplayAudio {
-            sounds: STABLE_NIGHTCORE_SOUNDS.map(String::from).to_vec(),
-            cues: beats.into_iter()
-                .map(|(time, sample)| AudioCue { time, sound: sample as usize, gain: [1.0; 2], rate: 1.0 })
-                .collect(),
-        }
+        hit_cues(objects, &settled, &presses, &judged, f64::from(self.judge.miss_window()), level, sound_of)
     }
 
     /// lazer's UI samples on the chart clock: song select's from
@@ -204,6 +213,50 @@ mod tests {
     use super::*;
     use crate::lazer_play::{SceneSpec, samples::{chart_samples, sample_keys}, spec::StageSpec};
 
+    fn stable_session(notes: &str, rate: f32) -> RenderSession {
+        let text = format!("osu file format v14\n[General]\nMode: 3\n[Difficulty]\nCircleSize:4\nOverallDifficulty:8\n\
+                            [TimingPoints]\n0,500,4,2,3,80,1,0\n2005,-100,4,3,1,2,0,0\n[HitObjects]\n{notes}");
+        RenderSession::from_auto(&text, Default::default(), rate, "").unwrap()
+    }
+
+    #[test]
+    fn stable_uses_explicit_layers_and_exclusive_keysounds() {
+        let session = stable_session("64,192,1000,1,0\n64,192,1200,1,0,0:0:0:50:\n\
+                                      192,192,1400,1,8,1:3:4:60:\n320,192,1600,1,3,1:0:0:0:\n\
+                                      448,192,1800,1,15,3:2:4:40:piano.wav", 1.0);
+        let audio = session.gameplay_audio();
+        assert_eq!(audio.sounds.len(), 5);
+        assert_eq!(audio.cues.len(), 6);
+        let key = |i: usize| -> SampleKey {
+            serde_json::from_str(audio.sounds[audio.cues[i].sound].strip_prefix("hit:").unwrap()).unwrap()
+        };
+        assert_eq!(audio.cues[0].sound, audio.cues[1].sound);
+        assert_eq!((key(0).name.as_str(), key(0).bank.as_str(), key(0).custom_bank), ("hitnormal", "soft", 3));
+        assert_eq!(audio.cues[0].gain, [0.8, 0.64]);
+        assert_eq!(audio.cues[1].gain, [0.5, 0.4]);
+        assert_eq!((key(2).name.as_str(), key(2).bank.as_str(), key(2).custom_bank), ("hitclap", "drum", 4));
+        assert_eq!((key(3).name.as_str(), key(4).name.as_str(), key(4).bank.as_str()), ("hitnormal", "hitwhistle", "normal"));
+        assert_eq!(key(5).filename.as_deref(), Some("piano.wav"));
+        assert_eq!(audio.cues[5].gain, [0.36, 0.4]);
+    }
+
+    #[test]
+    fn stable_uses_chart_press_times_and_only_the_hold_head() {
+        for rate in [0.75, 1.0, 1.5] {
+            let mut session = stable_session("64,192,1000,128,0,2000:0:0:0:0:\n448,192,3200,1,0", rate);
+            // Empty press, late hold head, drop and regrab. The last note times out.
+            session.key_events = vec![(200, 1), (240, 0), (1020, 1), (1300, 0), (1500, 1), (2000, 0)];
+            session.set_score_mode("v2").unwrap();
+            let audio = session.gameplay_audio();
+            assert_eq!(audio.cues.iter().map(|c| c.time).collect::<Vec<_>>(), [200.0, 1020.0]);
+            assert_eq!(audio.cues[0].gain, [0.05; 2]);
+            assert_eq!(audio.cues[1].gain, [0.05, 0.04]);
+            assert!(audio.cues.iter().all(|c| c.rate == 1.0));
+            assert_eq!(audio.cues[0].sound, audio.cues[1].sound);
+            assert!(audio.sounds[audio.cues[1].sound].contains("\"drum\""));
+        }
+    }
+
     #[test]
     fn stacked_notes_play_the_sample_of_the_judged_object() {
         // The preceding spinner is not a mania object. At the shared
@@ -211,7 +264,13 @@ mod tests {
         let text = "osu file format v14\n[General]\nMode: 3\n[Difficulty]\nCircleSize:4\nOverallDifficulty:8\n\
                     [HitObjects]\n64,192,900,8,0,950\n64,192,1000,1,0,0:0:0:0:a.wav\n64,192,1000,1,0,0:0:0:0:b.wav";
         let mut session = RenderSession::from_auto(text, Default::default(), 1.0, "").unwrap();
+        let stable = session.gameplay_audio();
+        assert_eq!(stable.sounds.len(), 1);
+        assert!(stable.sounds[0].contains("a.wav"));
         session.set_score_mode("lazer").unwrap();
+        let stable = session.gameplay_audio();
+        assert_eq!(stable.sounds.len(), 1);
+        assert!(stable.sounds[0].contains("b.wav"));
         session.set_render_mode(RenderMode::Lazer);
         let mut spec = SceneSpec::new(StageSpec::unskinned(4), Default::default());
         let samples = chart_samples(&Beatmap::parse(text).unwrap(), text, &[0, 1, 2, 3]);

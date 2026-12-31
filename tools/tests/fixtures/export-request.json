@@ -15,6 +15,8 @@
     "laneColours": { "mode": "skin", "uniform": [0, 0, 0, 255], "individual": {} },
     "bgBrightness": 0.25,
     "scrollSetting": 19.2,
+    "stableHitVolume": 0.35,
+    "stableBeatmapHitsounds": true,
     "globalOffsetMs": -10,
     "localOffsetMs": 0
   },

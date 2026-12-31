@@ -23,6 +23,20 @@ test('preview and export use the same effective settings and freeze the selected
   assert.equal(exportRequest(state, [], 'sample.mp4', '4:3', settings).video.aspectRatio, '4:3');
 });
 
+test('stable replay and Auto freeze hitsound settings independently of the dock and interface volumes', () => {
+  assert.equal(store.get().stableHitVolume, 0.35);
+  assert.equal(store.get().stableBeatmapHitsounds, true);
+  for (const sessionKind of ['replay', 'auto']) {
+    const state = { ...store.get(), sessionKind, stableHitVolume: 0, stableBeatmapHitsounds: false };
+    const { playback } = exportRequest(state, [], 'out.mp4', '16:9', {});
+    state.stableHitVolume = 1;
+    state.stableBeatmapHitsounds = true;
+    assert.equal(playback.stableHitVolume, 0);
+    assert.equal(playback.stableBeatmapHitsounds, false);
+    assert.equal(exportRequest(state, [], 'next.mp4', '16:9', {}).playback.stableHitVolume, 1);
+  }
+});
+
 test('Auto uses the chart, rate and date even when a replay is available', () => {
   const state = {
     ...store.get(), sessionKind: 'auto', chartPath: 'auto.osu', osrPath: 'previous.osr',

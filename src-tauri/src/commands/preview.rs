@@ -102,6 +102,42 @@ fn preview_load_bytes_blocking(
     wrap_ok(data)
 }
 
+/// Resolve hit slots together for one live chart. Never send sample paths
+/// to the webview, or include temporary pack bytes in the global skin cache.
+#[tauri::command]
+pub(crate) async fn stable_hits_read(
+    app: AppHandle,
+    chart_path: PathBuf,
+    temp_id: Option<String>,
+    skin_names: Vec<String>,
+    stable_skin_source: skin::StableSkinSource,
+    beatmap_hitsounds: bool,
+    names: Vec<String>,
+) -> Value {
+    run_blocking(move || {
+        let _pack = match temporary::hold(&app, temp_id.as_deref(), &chart_path) {
+            Ok(pack) => pack,
+            Err(error) => return wrap_err(&error),
+        };
+        let config = shell::config_store::load(&app);
+        let osu_path = config.osu_path.or_else(shell::osu_path::auto_detect);
+        let root = osu_path.as_deref().and_then(stable_root);
+        let dirs = match Folders::new(&app, root).stack(&skin_names) {
+            Ok(dirs) => dirs,
+            Err(error) => return wrap_err(&error),
+        };
+        let mut stack = skin::SkinStack::new(&dirs);
+        if let Some(root) = root {
+            stack = stack.with_default_source(root, stable_skin_source);
+        }
+        let files = beatmap_hitsounds.then(|| play_input::hit_files(&chart_path)).flatten();
+        let hits = skin::hits::resolve(&names, files.as_ref(), &stack);
+        let mut data = json!({ "slots": hits.slots });
+        data["files"] = Value::Array(hits.files.into_iter().map(|b| Value::String(STANDARD.encode(b))).collect());
+        wrap_ok(data)
+    }).await
+}
+
 /// Chart-only handover for the AUTO preview: same payload shape as
 /// [`preview_load_bytes`] minus the `.osr` — the webview replaces the
 /// replay with the synthetic autoplay stream; `rate` comes from the UI

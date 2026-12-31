@@ -1,6 +1,7 @@
 // Settings and configuration. The pipeline toggle lives in core/preview-pipeline.js.
 
 import { initLibrary } from './library.js';
+import { initStableHitsounds } from './stable-hitsounds.js';
 import { el, $ } from '../../core/dom.js';
 import { pickDirectory, pickFile, pickFiles, errorMessage, saveConfig, invoke, unwrap } from '../../core/ipc.js';
 import { applyOffsets, applyRenderMode } from '../../core/loop.js';
@@ -27,6 +28,7 @@ let fontImportId = 0;
 let importBtn = null;
 let lastLocale = null;
 let lastLazerInstalled = null;
+let syncStableHitsounds;
 let uiSoundsSwitch = null;
 let uiVolume = null;
 let uiVolumeValue = null;
@@ -473,6 +475,7 @@ export default {
     }
     fillRenderModeSelect(ctx.store.get().lazerInstalled);
     renderModeSelect.addEventListener('change', () => setRenderMode(renderModeSelect.value));
+    syncStableHitsounds = initStableHitsounds(ctx.store);
     uiSoundsSwitch = $('ui-sounds-switch');
     uiVolume = $('ui-volume');
     uiVolumeValue = $('ui-volume-value');
@@ -520,6 +523,7 @@ export default {
         button.setAttribute('aria-pressed', String(value === s.renderMode));
       }
     }
+    syncStableHitsounds(s);
     if (uiSoundsSwitch.checked !== s.uiSounds) uiSoundsSwitch.checked = s.uiSounds;
     const volume = String(Math.round(s.uiVolume * 100));
     if (uiVolume.value !== volume) uiVolume.value = volume;

@@ -620,6 +620,21 @@
               </div>
               <input type="range" id="local-offset" class="dock-slider rate-slider" min="-1000" max="1000" step="1" value="0" disabled>
             </div>
+            <div id="stable-hitsounds-heading" class="lz-subtitle" data-i18n="settings.group.stableHitsounds">osu!stable 打击音</div>
+            <div id="stable-hitsounds" class="settings-block">
+              <label class="auto-switch-row" for="stable-beatmap-hitsounds">
+                <span data-i18n="stableHitsounds.beatmap">使用谱面打击音</span>
+                <input type="checkbox" id="stable-beatmap-hitsounds" class="switch-input" checked>
+                <span class="switch-ui" aria-hidden="true"></span>
+              </label>
+              <div class="rate-block">
+                <div class="rate-head">
+                  <label for="stable-hit-volume" data-i18n="stableHitsounds.volume">打击音音量</label>
+                  <output id="stable-hit-volume-value" class="rate-value" for="stable-hit-volume">35%</output>
+                </div>
+                <input type="range" id="stable-hit-volume" class="dock-slider rate-slider" min="0" max="100" step="1" value="35" aria-valuetext="35%">
+              </div>
+            </div>
             <div class="lz-subtitle" data-i18n="settings.group.sounds">界面音效</div>
             <label class="auto-switch-row" for="ui-sounds-switch">
               <span data-i18n="uiSounds.toggle">启用界面音效</span>

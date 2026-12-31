@@ -19,6 +19,8 @@ pub struct PlaybackSettings {
     pub scroll_setting: Option<f64>,
     pub global_offset_ms: i16,
     pub local_offset_ms: i16,
+    pub stable_hit_volume: Option<f32>,
+    pub stable_beatmap_hitsounds: Option<bool>,
 }
 
 pub struct ExportJob {
@@ -173,9 +175,26 @@ pub fn run(
     let mut gameplay_audio = input.session.gameplay_audio();
     // lazer's song select and results samples share the sound files.
     gameplay_audio.cues.extend(input.session.ui_audio());
-    // The stable style's gameplay sounds (NC's beat) are skin samples.
+    // Stable hit slots can share one resolved file. Keep NC and lazer
+    // slots in their original namespace, independent of hit volume.
     let stable = job.render.render_mode == crate::session::RenderMode::Stable;
+    let hit_volume = playback.stable_hit_volume.unwrap_or(0.35).clamp(0.0, 1.0);
+    let hits = if stable && hit_volume > 0.0 {
+        let map = playback.stable_beatmap_hitsounds.unwrap_or(true).then_some(&input.files);
+        crate::skin::hits::resolve(&gameplay_audio.sounds, map, &input.skins)
+    } else {
+        Default::default()
+    };
+    let mut hit_audio = Vec::with_capacity(hits.files.len());
+    for bytes in hits.files {
+        check_cancelled()?;
+        hit_audio.push(soundtrack::decode_sound_bytes(&ffmpeg, bytes, song.sample_rate)
+            .map_err(|e| eprintln!("warning: skipping unreadable hit sample: {e}")).ok());
+    }
     let mut decode_sample = |name: &str| -> Option<DecodedAudio> {
+        if stable && name.starts_with("hit:") {
+            return None;
+        }
         if stable {
             let (_, path) = input.skins.find_file(&skin_sound(name).each_ref().map(String::as_str))?;
             return soundtrack::decode_skin_sound(&ffmpeg, &path, song.sample_rate)
@@ -195,7 +214,13 @@ pub fn run(
     check_cancelled()?;
     let gameplay: Vec<_> = gameplay_audio.cues.iter()
         .filter(|cue| !timeline.in_cut(cue.time))
-        .filter_map(|cue| Some((timeline.video_ms(cue.time), sounds.get(cue.sound)?.as_ref()?, cue.gain, f64::from(cue.rate))))
+        .filter_map(|cue| {
+            let (sound, gain) = match hits.slots.get(cue.sound) {
+                Some(Some(slot)) => (hit_audio[*slot].as_ref()?, cue.gain.map(|g| g * hit_volume)),
+                _ => (sounds.get(cue.sound)?.as_ref()?, cue.gain),
+            };
+            Some((timeline.video_ms(cue.time), sound, gain, f64::from(cue.rate)))
+        })
         .collect();
     let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let dir = parent.join(format!(".phase2-{}", std::process::id()));

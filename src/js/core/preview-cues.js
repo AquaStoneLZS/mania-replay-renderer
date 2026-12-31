@@ -82,6 +82,8 @@ function cueTables(s) {
   const beats = JSON.stringify([s.durationMs, s.skipPlan?.clickMs, s.skipPlan?.landMs]);
   if (tables.beats !== beats) {
     tables.gameplay = JSON.parse(preview.gameplayAudio());
+    tables.beatmap = undefined;
+    tables.hits = null;
     tables.beats = beats;
   }
   if (s.renderMode === 'lazer' && (!tables.ui || tables.actions !== s.lazerIntroActions || tables.aspect !== s.aspectRatio)) {
@@ -92,18 +94,51 @@ function cueTables(s) {
   return tables;
 }
 
+// Hit descriptors come from WASM, but the native host owns both the
+// beatmap file list and the skin stack. Decode each resolved file once.
+async function stableBuffers(s, names) {
+  const { skinStack, activeStableSkinSource, chartPath, replayChartPath, tempId } = s;
+  const beatmapHitsounds = s.stableBeatmapHitsounds !== false;
+  const tables = tablesCache;
+  if (names.some(name => name.startsWith('hit:')) && tables.beatmap !== beatmapHitsounds) {
+    tables.beatmap = beatmapHitsounds;
+    tables.hits = invoke('stable_hits_read', {
+      names, chartPath: chartPath || replayChartPath, tempId, skinNames: skinStack,
+      stableSkinSource: s.stableDefaults === false ? 'builtin' : activeStableSkinSource, beatmapHitsounds,
+    }).then(unwrap).then(async ({ slots, files }) => {
+      const decoded = [];
+      for (let i = 0; i < files.length; i += 8) {
+        if (tables !== tablesCache || tables.beatmap !== beatmapHitsounds) return [];
+        const batch = files.slice(i, i + 8);
+        decoded.push(...await Promise.all(batch.map(async b64 => {
+          try { return await decodeSound({ b64 }); } catch { return null; }
+        })));
+      }
+      return slots.map(index => decoded[index] ?? null);
+    }).catch(() => {
+      // Optional audio cannot block playback. Allow a retry on resume.
+      if (tables.beatmap === beatmapHitsounds) tables.beatmap = undefined;
+      return [];
+    });
+  }
+  const hits = await tables.hits;
+  return Promise.all(names.map((name, i) => name.startsWith('hit:')
+    ? hits?.[i] : loadSkinSound(name, skinStack)));
+}
+
 export async function loadPlaybackCues(s) {
   // Read all WASM data before awaiting any sound. A different session may
   // own the preview by the time a slow file finishes loading.
   const { gameplay, ui = [] } = cueTables(s);
-  const { rate, skinStack, renderMode } = s;
+  const { rate, renderMode } = s;
   const names = gameplay.cues?.length || ui.length ? gameplay.sounds ?? [] : [];
   const token = cueToken;
   const loading = Promise.all([
     loadOpeningCues(s, token),
     // UI and gameplay use the same file indices. Missing files keep a slot.
-    Promise.all(names.map(name => renderMode === 'lazer'
-      ? gameplayBuffers.get(name) ?? null : loadSkinSound(name, skinStack))),
+    renderMode === 'lazer'
+      ? Promise.all(names.map(name => gameplayBuffers.get(name) ?? null))
+      : stableBuffers(s, names),
   ]);
   const loaded = await Promise.race([loading, token.cancelled]);
   if (token !== cueToken) return null;
@@ -117,7 +152,10 @@ export async function loadPlaybackCues(s) {
   const queue = [];
   for (const cue of gameplay.cues ?? []) {
     const buffer = buffers[cue.sound];
-    if (audible(cue.time, buffer, cue.rate)) queue.push({ ...cue, buffer });
+    if (audible(cue.time, buffer, cue.rate)) {
+      const stableHit = renderMode === 'stable' && names[cue.sound].startsWith('hit:');
+      queue.push({ ...cue, buffer, stableHit });
+    }
   }
   return {
     gameplay: queue,
@@ -184,7 +222,7 @@ function scheduleGameplay(nowMs) {
     if (inCut(cue.time, plan)) continue;
     const at = clock.ctxT0 + (playedMs(cue.time, plan) - clock.played0Ms) / (clock.rate * 1000);
     const late = Math.max(0, ctx.currentTime - at) * (cue.rate ?? 1);
-    if (late >= cue.buffer.duration) continue;
+    if (late >= cue.buffer.duration || (cue.stableHit && late >= 10)) continue;
     const source = playGameplayCue(cue, Math.max(at, ctx.currentTime), late);
     gameplaySources.add(source);
     source.onended = () => gameplaySources.delete(source);

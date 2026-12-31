@@ -1,4 +1,4 @@
-//! Read selected PNGs and font byte arrays from local stable resources.
+//! Read selected PNGs, hit samples and font byte arrays from local stable resources.
 //! Never instantiate serialized objects from the resource store.
 
 use std::{
@@ -68,6 +68,13 @@ fn byte_array(record: &[u8]) -> Option<&[u8]> {
 }
 
 impl StableDefaults {
+    pub(super) fn hit_sound(&self, stem: &str) -> Option<Vec<u8>> {
+        let gameplay = self.0[1].as_ref()?;
+        let record = gameplay.record(gameplay.entries.get(stem)?)?;
+        let wav = byte_array(&record)?;
+        (wav.starts_with(b"RIFF") && wav.get(8..12) == Some(b"WAVE")).then(|| wav.to_vec())
+    }
+
     // The skin probe asks for @2x first. Suppress that candidate only when
     // this same store has the SD image, retaining HD-only fallback images.
     fn find(&self, rel: &str, mode: TextureMode) -> Option<(&Store, &Entry)> {

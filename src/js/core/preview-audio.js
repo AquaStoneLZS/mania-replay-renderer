@@ -11,6 +11,7 @@ let currentSong = null;
 let workletModule = null;
 let sourceId = 0;
 let masterGain = null;
+let stableHitGain = null;
 let songGain = null;
 let loaderLow = null;
 let loaderHigh = null;
@@ -302,8 +303,20 @@ export function ensureAudioContext() {
 // Skin applause samples can be close to full scale over the ducked music.
 const APPLAUSE_GAIN = 0.5;
 
-// Both scheduled hits and immediate UI sounds share lazer's stereo balance.
-function connectStereo(src, [l, r]) {
+export function applyStableHitVolume() {
+  if (stableHitGain) stableHitGain.gain.value = store.get().stableHitVolume;
+}
+
+function getStableHitGain() {
+  if (!stableHitGain) {
+    stableHitGain = audioCtx.createGain();
+    stableHitGain.connect(getMasterGain());
+    applyStableHitVolume();
+  }
+  return stableHitGain;
+}
+
+function connectStereo(src, [l, r], output = getMasterGain()) {
   const left = audioCtx.createGain();
   const right = audioCtx.createGain();
   left.gain.value = l;
@@ -320,15 +333,22 @@ function connectStereo(src, [l, r]) {
   }
   left.connect(merger, 0, 0);
   right.connect(merger, 0, 1);
-  merger.connect(getMasterGain());
+  merger.connect(output);
 }
 
 export function playGameplayCue(cue, when, offset) {
   const source = audioCtx.createBufferSource();
   source.buffer = cue.buffer;
   source.playbackRate.value = cue.rate ?? 1;
-  connectStereo(source, cue.gain);
-  source.start(when, offset);
+  if (cue.stableHit) {
+    // Match FFmpeg's mono to stereo mix and ten-second one-shot limit.
+    const gain = cue.buffer.numberOfChannels === 1 ? cue.gain.map(g => g * Math.SQRT1_2) : cue.gain;
+    connectStereo(source, gain, getStableHitGain());
+    source.start(when, offset, 10 - offset);
+  } else {
+    connectStereo(source, cue.gain);
+    source.start(when, offset);
+  }
   return source;
 }
 

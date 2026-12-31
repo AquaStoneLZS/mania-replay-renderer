@@ -8,6 +8,7 @@
 
 export const DEFAULT_BG_BRIGHTNESS = 0;
 export const DEFAULT_UI_VOLUME = 0.25;
+export const DEFAULT_STABLE_HIT_VOLUME = 0.35;
 
 // Ready releases the buffer overlay even if optional artwork failed.
 export function pendingSceneAssets() {
@@ -155,6 +156,8 @@ const initialState = {
   // audio
   audioPath: null,
   audioReady: false,
+  stableHitVolume: DEFAULT_STABLE_HIT_VOLUME,
+  stableBeatmapHitsounds: true,
   // dock volume/loop/mute — volume is a Web Audio GainNode value (the clock
   // is AudioContext.currentTime, unaffected by gain); persistence is
   // localStorage (the backend Config struct has no volume field).

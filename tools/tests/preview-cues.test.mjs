@@ -362,3 +362,39 @@ test('resume at the landing retains the click tail and omits only cues inside th
   assert.deepEqual(queue.gameplay.map(cue => cue.time), [1499, 1500, 10000, 10001]);
   assert.deepEqual(queue.opening.map(cue => cue.timeMs), [1500]);
 });
+
+test('stable hit lookup shares decoded slots, respects the live pack and leaves NC outside the volume bus', async t => {
+  const { loadPlaybackCues } = await import('../../src/js/core/preview-cues.js');
+  const previous = window.__TAURI__.core.invoke;
+  t.after(() => {
+    window.__TAURI__.core.invoke = previous;
+    store.set({ tempId: null, stableBeatmapHitsounds: true });
+  });
+  const requests = [];
+  const names = ['nightcore-hat', 'hit:missing', 'hit:first', 'hit:second', 'hit:broken'];
+  await open();
+  store.set({ renderMode: 'stable', tempId: 'temporary', chartPath: null, replayChartPath: 'song.osu',
+    skinStack: ['local:blue'], activeStableSkinSource: 'builtin', stableBeatmapHitsounds: true });
+  setSession({
+    gameplayAudio: () => JSON.stringify({ sounds: names, cues: names.map((_, sound) => ({ sound, time: 1500, gain: [1, 1] })) }),
+    openingCues: () => '[]', lazerEffectGain: () => 1, setBgBrightness() {}, free() {},
+  });
+  window.__TAURI__.core.invoke = async (cmd, args) => {
+    if (cmd === 'skin_sound_read') return { data: { b64: btoa('NC') } };
+    assert.equal(cmd, 'stable_hits_read');
+    requests.push(args);
+    return { data: { slots: [null, null, 0, 0, 1], files: [btoa(args.beatmapHitsounds ? 'map' : 'skin'), '!!'] } };
+  };
+  const load = async () => (await loadPlaybackCues(store.get())).gameplay;
+  const first = await load();
+  assert.deepEqual(first.map(c => c.buffer.name), ['NC', 'map', 'map']);
+  assert.ok(!first[0].stableHit && first[1].stableHit);
+  assert.equal(first[1].buffer, first[2].buffer);
+  assert.equal((await load())[1].buffer, first[1].buffer);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0], { names, chartPath: 'song.osu', tempId: 'temporary',
+    skinNames: ['local:blue'], stableSkinSource: 'builtin', beatmapHitsounds: true });
+  store.set({ stableBeatmapHitsounds: false });
+  assert.deepEqual((await load()).map(c => c.buffer.name), ['NC', 'skin', 'skin']);
+  assert.equal(requests.length, 2);
+});

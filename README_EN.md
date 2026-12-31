@@ -61,7 +61,8 @@ Playback shortcuts are suspended while a text field has focus.
 
 ## Notes
 
-- **Hitsounds depend on the visual mode.** In lazer mode, preview and export support skin hitsounds, beatmap hitsounds and custom samples assigned to individual notes (keysounds). The renderer follows your local lazer setting for beatmap hitsounds. Stable mode supports upscroll skins but does not yet play per-note hitsounds. Neither mode adds mechanical keyboard sounds.
+- Stable mode supports upscroll skins.
+- **Hitsounds and keysounds.** Preview and export in both visual modes support skin hitsounds, beatmap hitsounds and custom samples assigned to individual notes (keysounds). In stable mode, **Settings → Audio** defaults to **Use beatmap hitsounds** on and **Hitsound volume** at 35%. Turn off the switch to use only skin sounds, or set the volume to 0% to mute per-note sounds. Lazer mode follows your local lazer settings. Neither mode adds mechanical keyboard sounds.
 1. **It does not start or exits immediately**: most likely the WebView2 runtime is missing. Install Microsoft's WebView2 Evergreen bootstrapper first.
 2. **Export is unavailable**: make sure the archive was fully extracted and `tools\ffmpeg` sits next to the exe.
 3. **lazer render mode is unavailable**: osu!lazer must be installed. Without it the app falls back to the stable mode and tells you.
@@ -102,6 +103,8 @@ To export Auto, use an `.osu` as the first argument and omit `--chart`. Set the 
 | Option | Effect |
 |---|---|
 | `--render-mode stable\|lazer` | Render mode, default `stable` |
+| `--stable-hit-volume <0..1>` | Stable hitsound volume, default 0.35. Set to 0 to mute per-note sounds only |
+| `--no-stable-beatmap-hitsounds` | Use skin sounds in place of beatmap hitsounds and keysounds in stable mode |
 | `--score-mode v1\|v2\|lazer` | Scoring rules, default `v1` |
 | `--resolution WIDTHxHEIGHT`, `--fps`, `--bitrate` | Use a [supported size](docs/dev/export.md) such as `1600x1200` or `1920x1200`. For 16:9 you can also use `720p`, `1080p`, `1440p` or `2160p`. Default is 1080p60, H.264 at 12 Mbps |
 | `--full-power` | Full-power mode: NV12 conversion on the GPU, less transfer |

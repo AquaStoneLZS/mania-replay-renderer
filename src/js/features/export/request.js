@@ -21,6 +21,8 @@ export function exportRequest(s, skinNames, outPath, aspectRatio, settings) {
       bgBrightness: effectiveBgBrightness(s),
       laneColours: s.laneColours,
       scrollSetting: s.scrollOverride,
+      stableHitVolume: s.stableHitVolume,
+      stableBeatmapHitsounds: s.stableBeatmapHitsounds,
       ...playbackOffsets(s),
     },
     // A failed refresh leaves the previous scene visible. Its stack may

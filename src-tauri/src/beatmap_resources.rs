@@ -1,5 +1,5 @@
 //! Beatmap resource resolution — the ONE layer that maps a .osu text to
-//! its sidecar files (audio, background; later: video / hitsound samples).
+//! its sidecar files (audio, background and hit samples).
 //! Both session entries funnel through here: the replay path (chart matched
 //! via osu!.db) and the dragged-in .osu path, so a new chart element is
 //! added in one place (decision D12).

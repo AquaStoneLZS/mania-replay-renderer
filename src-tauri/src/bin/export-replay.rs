@@ -24,6 +24,7 @@ use osr_reply_loader::{
 const USAGE: &str = "usage: export-replay <replay.osr|map.osu> <skin_dirs> <out.mp4> \
     [--osu <directory>] [--chart <map.osu>] [--rate <0.5..2>] [--ffmpeg <path>] \
     [--render-mode stable|lazer] [--score-mode v1|v2|lazer] [--keep-music-edges] [--bg-brightness <0..1>] \
+    [--stable-hit-volume <0..1>] [--no-stable-beatmap-hitsounds] \
     [--score-meter error|colour|off] [--score-meter-size <0.5..5>] \
     [--progress-bar pie|topright|bottomright|bottom] [--no-scoreboard] \
     [--intro-actions <json file>] [--skip follow|off|<seconds after play starts>] \
@@ -69,7 +70,7 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
     let mut scoreboard = true;
     let mut intro_actions = Vec::new();
     let mut include_music_edges = false;
-    let mut bg_brightness = None;
+    let mut playback = PlaybackSettings::default();
     let mut stage_centered = None;
     let mut stage_pan_x = 0.0_f32;
     let mut skip = SkipMode::Follow;
@@ -102,6 +103,12 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
                 texture_mode = args.next().and_then(|a| a.into_string().ok())
                     .ok_or("--texture-mode needs hd|sd|sd-strict")?.parse()?;
             }
+            Some("--stable-hit-volume") => {
+                playback.stable_hit_volume = Some(args.next().and_then(|a| a.to_str()?.parse::<f32>().ok())
+                    .filter(|v| (0.0..=1.0).contains(v))
+                    .ok_or("--stable-hit-volume needs a number between 0 and 1")?);
+            }
+            Some("--no-stable-beatmap-hitsounds") => playback.stable_beatmap_hitsounds = Some(false),
             Some("--score-mode") => {
                 score_mode = args.next().and_then(|a| a.into_string().ok())
                     .ok_or("--score-mode needs v1|v2|lazer")?;
@@ -145,7 +152,7 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
                 };
             }
             Some("--bg-brightness") => {
-                bg_brightness = Some(args.next().and_then(|a| a.to_str()?.parse::<f64>().ok())
+                playback.bg_brightness = Some(args.next().and_then(|a| a.to_str()?.parse::<f64>().ok())
                     .ok_or("--bg-brightness needs a number")?);
             }
             // Same rule as render-frame: anything but "skin" centres the stage.
@@ -215,7 +222,7 @@ fn run(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String
             hud: HudSettings { score_meter, score_meter_size, progress_bar, scoreboard },
             skip,
         },
-        playback: PlaybackSettings { bg_brightness, ..Default::default() },
+        playback,
         lazer_stack: None,
         lazer_store: None,
         intro_actions,
