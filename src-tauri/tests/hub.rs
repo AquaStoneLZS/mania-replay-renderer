@@ -28,6 +28,7 @@ fn tap(delta: i32) -> GameplayEvent {
     GameplayEvent {
         time: 0.0,
         column: 0,
+        object_row: None,
         inner: EventInner::Hit {
             delta: delta as f32,
             missed: false,
@@ -82,12 +83,13 @@ fn v1_held_ticks_cross_the_bonus_boundary_without_hud_sampling() {
     }
     hub.apply(&judge, &GameplayEvent {
         time: 100.0, column: 1,
+        object_row: None,
         inner: EventInner::Hold {
             delta: 0.0, missed: false, head_time: 100.0, tail_time: 900.0, dropped_before: false,
         },
     });
     for time in [200.0, 300.0, 400.0] {
-        hub.apply(&judge, &GameplayEvent { time, column: 1, inner: EventInner::HoldTick });
+        hub.apply(&judge, &GameplayEvent { time, column: 1, object_row: None, inner: EventInner::HoldTick });
     }
     let before = hub.snapshot().score;
     hub.apply(&judge, &GameplayEvent { time: 430.0, ..tap(0) });
@@ -220,6 +222,7 @@ fn ln_scores_through_the_merged_judgement() {
     let hold = GameplayEvent {
         time: 3000.0,
         column: 0,
+        object_row: None,
         inner: EventInner::Hold {
             delta: 0.0,
             missed: false,
@@ -231,6 +234,7 @@ fn ln_scores_through_the_merged_judgement() {
     let release = GameplayEvent {
         time: 3500.0,
         column: 0,
+        object_row: None,
         inner: EventInner::Release {
             release_delta: 0.0,
             head_ref_delta: 0.0,
@@ -244,7 +248,7 @@ fn ln_scores_through_the_merged_judgement() {
     };
     let mut events = vec![hold];
     for time in [3100.0, 3200.0, 3300.0, 3400.0] {
-        events.push(GameplayEvent { time, column: 0, inner: EventInner::HoldTick });
+        events.push(GameplayEvent { time, column: 0, object_row: None, inner: EventInner::HoldTick });
     }
     events.push(release);
     let objects = 1; // stable LN 合并判定 = 一个计分对象
@@ -317,6 +321,7 @@ fn acc_percent_round2_uses_exact_rational() {
     let ev = |delta: i32| GameplayEvent {
         time: 0.0,
         column: 0,
+        object_row: None,
         inner: EventInner::Hit {
             delta: delta as f32,
             missed: false,

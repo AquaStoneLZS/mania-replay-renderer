@@ -670,9 +670,9 @@ fn lazer_cpu_waits_for_the_scene_and_freezes_at_lazer_boundaries() {
     with_results.select = Some(SelectSpec { results: Some(Default::default()), ..Default::default() });
     s.set_lazer_scene(with_results).unwrap();
     let end = s.lazer_results_push().unwrap();
-    // A score query advances to the same boundary without sampling the HUD.
+    let prefix = s.score.consumed;
     s.lazer_final();
-    assert!(s.lazer.hud_events.len() < s.score.consumed);
+    assert_eq!(s.score.consumed, prefix);
     check(&mut s, end, 1000.0);
 }
 
@@ -735,8 +735,15 @@ fn lazer_results_fade_restores_the_player_hud_after_ui_audio() {
                 seek.prepare_gpu(SceneFrame::Play(15_000.0));
                 assert!(!seek.lazer.hud_events.is_empty());
             }
-            seek.ui_audio();
-            assert!(seek.lazer.hud_events.len() < seek.score.consumed);
+            let before = seek.render_state();
+            let prefix = (seek.score.last_now_rel, seek.score.consumed, seek.lazer.hud_events.len());
+            for _ in 0..2 {
+                seek.ui_audio();
+                seek.gameplay_audio();
+                seek.lazer_final();
+                assert_eq!((seek.score.last_now_rel, seek.score.consumed, seek.lazer.hud_events.len()), prefix);
+                assert_eq!(seek.render_state(), before);
+            }
             let mut storage = None;
             for real in [if partial { 200.0 } else { 0.0 }, 220.0, 240.0, 0.0] {
                 let ms = real * seek.rate;
@@ -1082,5 +1089,78 @@ mod skin_loading_tests {
             s.prepare_gpu(SceneFrame::Play(0.0));
         }
         assert!(!s.gpu_skin.meta(&RankingGrade { grade: 1, silver: false }).is_some_and(|m| m.decoded));
+    }
+}
+
+#[test]
+fn history_matches_the_live_prefix_without_seeking_or_rebuilding_it() {
+    let mut s = replay_session();
+    for mode in ["v1", "v2", "lazer", "v1"] {
+        s.set_score_mode(mode).unwrap();
+        let final_score = s.final_score();
+        assert_eq!(s.current_score().score, 0.0);
+        let history = s.judgement_events().as_ptr();
+        let mut previous = f32::NEG_INFINITY;
+        let mut count = 0;
+        for time in [-500.0, 15000.0, 15000.0, 43000.0, s.duration_ms()] {
+            let expected = s.score_at(time);
+            count += s.events_between(previous, time).len();
+            previous = time;
+            s.prepare_gpu(SceneFrame::Play(time));
+            assert_eq!(s.current_score(), expected, "{mode} at {time}");
+            assert_eq!(count, s.score.consumed);
+            assert!(s.events_between(time, time - 1.0).is_empty());
+        }
+        assert_eq!(final_score, s.current_score());
+        assert_eq!(count, s.judgement_events().len());
+        let before = s.render_state();
+        let cursor = s.processor.as_ref().unwrap().events.as_ptr();
+        let _ = s.score_at(5000.0);
+        assert!(s.object_event_at(0, f32::NEG_INFINITY).is_none());
+        assert!(s.object_event_at(usize::MAX, f32::INFINITY).is_none());
+        for (i, ev) in s.judgement_events().iter().enumerate().rev().take(24) {
+            let Some(row) = ev.object_row else { continue };
+            let id = s.notes.object_id(row, ev.column);
+            let found = s.object_event_at(id, f32::INFINITY).unwrap();
+            assert_eq!(id, s.notes.object_id(found.object_row.unwrap(), found.column));
+            assert!(s.judgement_events()[i..].iter().any(|e| std::ptr::eq(e, found)));
+        }
+        assert_eq!(s.render_state(), before);
+        s.set_score_mode(mode).unwrap();
+        s.set_songselect("{}").unwrap();
+        s.set_scroll_setting(Some(31.0)).unwrap();
+        s.set_bg_brightness(0.4);
+        s.set_stage_layout(false, 0.0);
+        s.prepare_gpu(SceneFrame::Play(s.duration_ms()));
+        assert_eq!(history, s.judgement_events().as_ptr());
+        assert_eq!(cursor, s.processor.as_ref().unwrap().events.as_ptr());
+        assert_eq!(s.current_score(), final_score);
+        s.prepare_gpu(SceneFrame::Select(-1000.0));
+        assert_eq!(s.current_score().score, 0.0);
+        assert_eq!(s.final_score(), final_score);
+    }
+}
+
+#[test]
+fn history_observes_backwards_polls_and_strict_lazer_expiry() {
+    let chart = "osu file format v14\n[General]\nMode: 3\n[Difficulty]\nCircleSize:4\nOverallDifficulty:8\n\
+                 [HitObjects]\n64,192,1000,1,0,0:0:0:0:\n192,192,3000,1,0,0:0:0:0:";
+    let mut s = RenderSession::from_auto(chart, HashMap::new(), 1.0, "").unwrap();
+    s.key_events = vec![(1020, 0), (1000, 1), (1100, 0)];
+    s.stable_frames = s.key_events.clone();
+    for mode in ["v2", "v1", "lazer"] {
+        s.set_score_mode(mode).unwrap();
+        assert_eq!(s.score_at(1019.5).counts, [0; 6]);
+        assert!(s.object_event_at(0, 1019.5).is_none());
+        assert!(s.object_event_at(0, 1020.0).is_some());
+        assert_eq!(s.events_between(1019.5, 1020.0).len(), 1);
+        let deadline = s.judgement_events().last().unwrap().time + s.first_hit_ms();
+        for t in [1019.5, 1020.0, deadline, deadline.next_up(), deadline] {
+            s.prepare_gpu(SceneFrame::Play(t));
+            assert_eq!(s.current_score(), s.score_at(t), "{mode} at {t}");
+        }
+        if mode == "lazer" {
+            assert_eq!(s.events_between(deadline, deadline.next_up()).len(), 1);
+        }
     }
 }

@@ -41,9 +41,12 @@ impl RenderSession {
     /// stable's window (the notes gone, capped by the song).
     pub fn duration_ms(&self) -> f32 { self.lazer_results_push().unwrap_or(self.duration_ms) }
 
-    /// Probe the last visible note at 60 fps. The next backward seek
-    /// resets the judgement state advanced during this probe.
+    /// Share the V1 prepass with the 60 fps visibility probe. No interactive
+    /// cursor, HUD animations or leaderboard survive this pass.
     pub(super) fn fit_play_window(&mut self) {
+        let mut pre = self.new_processor(self.judge.clone());
+        pre.track_event_gates();
+        self.processor = Some(pre);
         const STEP_MS: f32 = 1000.0 / 60.0;
         let last = self.last_hit_ms;
         let fade_end = self.tail_fade_end_ms();
@@ -55,6 +58,13 @@ impl RenderSession {
             }
             t += STEP_MS;
         }
+        let mut pre = self.processor.take().unwrap();
+        pre.process_entire();
+        let params = self.score.params;
+        self.score = super::ScoreState::new(crate::hub::HubParams::from_events(
+            &self.judge, &pre.events, self.notes.keys, params.drain_rate, params.mod_multiplier,
+        ));
+        self.history = super::history::History::from_processor(pre);
         self.notes_end_ms = gone;
         self.duration_ms = gone + PLAY_EDGE_MS;
     }

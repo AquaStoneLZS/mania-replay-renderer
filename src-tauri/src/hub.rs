@@ -960,7 +960,7 @@ mod tests {
         let mut hub = HubCalculator::new(2, 1.0, 8.0, 1.0, 4);
         let judge = ManiaJudge::create(8.0, crate::judge::WindowMode::NoMod).unwrap();
         for time in [100.0, 200.0, 300.0] {
-            hub.apply(&judge, &GameplayEvent { time, column: 0, inner: EventInner::HoldTick });
+            hub.apply(&judge, &GameplayEvent { time, column: 0, object_row: None, inner: EventInner::HoldTick });
         }
         assert_eq!(hub.snapshot().max_combo, 3);
         assert_eq!(hub.max_combo_time, 300.0);
@@ -974,7 +974,7 @@ mod tests {
         let judge = ManiaJudge::create(8.0, crate::judge::WindowMode::NoMod).unwrap();
         let mut hub = HubCalculator::new(3, 1.0, 8.0, 4.0, 4);
         let mut check = |time, inner, hp: f64| {
-            hub.apply(&judge, &GameplayEvent { time, column: 0, inner });
+            hub.apply(&judge, &GameplayEvent { time, column: 0, object_row: None, inner });
             assert!((hub.snapshot().hp - hp).abs() < 1e-10, "HP at {time} ms");
         };
         check(0.0, EventInner::Hit { delta: 400.0, missed: true, note_time: 0.0 }, 0.9325);
@@ -1007,12 +1007,13 @@ mod tests {
             hub.set_mode(mode);
             hub.apply(&judge, &GameplayEvent {
                 time: 200.0, column: 0,
+                object_row: None,
                 inner: EventInner::Hold {
                     delta: 200.0, missed: true, head_time: 0.0, tail_time: 900.0, dropped_before: false,
                 },
             });
             assert!((hub.snapshot().hp - 0.96625).abs() < 1e-10);
-            hub.apply(&judge, &GameplayEvent { time: 300.0, column: 0, inner: EventInner::HoldTick });
+            hub.apply(&judge, &GameplayEvent { time: 300.0, column: 0, object_row: None, inner: EventInner::HoldTick });
             assert!((hub.snapshot().hp - 0.96625).abs() < 1e-10);
         }
     }

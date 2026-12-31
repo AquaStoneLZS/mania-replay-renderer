@@ -89,9 +89,7 @@ impl RenderSession {
             difficulty_colour: colour(self.mods.has(HARD_ROCK), self.mods.has(EASY)),
             ..data
         });
-        // Rebuild rank history against the new local scores on the next frame.
-        self.processor = None;
-        self.score.last_now_rel = f32::NEG_INFINITY;
+        self.rebuild_ranks();
         let Some(font) = self.select.font.as_ref() else { return Ok(()) };
         let data = self.select.data.as_ref().unwrap();
         let gpu_skin = &mut self.gpu_skin;

@@ -559,6 +559,7 @@ mod tests {
             judgement: crate::judge::GameplayEvent {
                 time: 2000.0,
                 column: 0,
+                object_row: None,
                 inner: crate::judge::EventInner::Hit { delta: 0.0, missed: false, note_time: 2000.0 },
             },
         }];

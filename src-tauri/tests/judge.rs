@@ -272,6 +272,8 @@ fn overlapping_holds_keep_their_own_tails_across_column_remapping() {
     );
     notes.reorder_columns(&[2, 0, 1, 3]);
     assert_eq!(notes.max_hold_ms, 200.0);
+    let ids: Vec<_> = (0..notes.rows.len()).map(|i| notes.object_id(i, 2)).collect();
+    assert_eq!(ids, [0, 1, 1, 0, 2, 2, 3]);
     let cells: Vec<_> = notes.rows.iter().enumerate()
         .map(|(i, row)| (row.time, row.cells[2], notes.tail_row[i][2])).collect();
     assert_eq!(cells, [
@@ -308,6 +310,33 @@ fn stable_preserves_object_order_across_same_time_rows_after_mirror() {
         let mut p = Processor::new(judge, notes.clone(), 1.0, &[]);
         p.process_entire();
         assert_eq!(p.events.iter().map(|e| e.column).collect::<Vec<_>>(), [1, 0, 1]);
+        let ids: Vec<_> = p.events.iter().map(|e| notes.object_id(e.object_row.unwrap(), e.column)).collect();
+        assert_eq!(ids, [0, 1, 2]);
+    }
+}
+
+#[test]
+fn same_column_tails_keep_their_head_row_when_they_share_a_time() {
+    use osr_reply_loader::judge::{EventInner, WindowSet};
+    let mut notes = chart_from_objects(
+        "64,192,1000,128,0,2000:0:0:0:\n64,192,1400,128,0,2000:0:0:0:", 4,
+    );
+    notes.reorder_columns(&[3, 1, 0, 2]);
+    for mode in [WindowSet::V1, WindowSet::ScoreV2, WindowSet::Lazer] {
+        let judge = ManiaJudge::create_with(8.0, WindowMode::NoMod, mode).unwrap();
+        let mut p = Processor::new(judge, notes.clone(), 1.0, &[]);
+        p.process_entire();
+        let mut tails: Vec<_> = p.events.iter().filter_map(|e| {
+            if !matches!(e.inner, EventInner::Release { .. }) { return None }
+            let head = e.object_row.unwrap();
+            assert_eq!(e.column, 3);
+            let tail = notes.tail_row[head][e.column] as usize;
+            let id = notes.object_id(head, e.column);
+            assert_eq!(notes.object_id(tail, e.column), id);
+            Some(id)
+        }).collect();
+        tails.sort_unstable();
+        assert_eq!(tails, [0, 1], "{mode:?}");
     }
 }
 
@@ -333,6 +362,7 @@ fn v1_held_tail_uses_actual_poll_and_ticks_ignore_render_cadence() {
             matches!(e.inner, EventInner::HoldTick).then_some(e.time as i64)
         }).collect();
         assert_eq!(ticks, [110, 210, 310, 410]);
+        assert!(p.events.iter().all(|e| e.object_row == Some(0)));
         let tail = p.events.last().unwrap();
         assert!(matches!(tail.inner, EventInner::Release { held: true, release_delta: 139.0, .. }));
         assert_eq!(p.judge().judgement_of_event(tail), Some(3));
@@ -859,7 +889,6 @@ fn render_sets_flags_visual_miss_at_own_window() {
         keys: 4,
         rows: vec![NoteRow {
             time: 1000.0,
-            object_order: [0; osr_reply_loader::judge::MAX_KEYS],
             cells: vec![
                 NoteCell::Normal,
                 NoteCell::Nothing,
@@ -867,6 +896,7 @@ fn render_sets_flags_visual_miss_at_own_window() {
                 NoteCell::Nothing,
             ],
         }],
+        object_ids: vec![0; 4],
         tail_row: vec![vec![-1; 4]],
         max_hold_ms: 0.0,
         barlines: vec![],

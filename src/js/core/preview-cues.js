@@ -72,9 +72,8 @@ function decodeGameplaySounds(spec) {
   return buffers;
 }
 
-// One session/scene only. Both WASM calls can judge the whole replay, and
-// uiAudio can advance the live judge to the results screen. Cache only the
-// original tables: neither AudioBuffers nor the consumable playback queues.
+// The session reads judgement history without moving playback. Cache the
+// original tables to avoid regenerating and transferring them on each seek.
 function cueTables(s) {
   const key = JSON.stringify([s.renderMode, s.scoreMode, s.rate, s.playStartMs]);
   if (tablesCache?.key !== key) tablesCache = { key };

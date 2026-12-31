@@ -103,6 +103,7 @@ GPU 在场景变化后的首次绘制时，对照上次实际上传的内容和�
 | `beatmap_resources` | 把谱面文本对应到旁挂文件（音频、背景图） |
 | `session.rs` | 会话入口、设置变更、逐帧场景分派 |
 | `session/builder` `session/settings` | 统一装配回放和 Auto，应用公共渲染设置 |
+| `session/history` | 按输入帧的实际生效时间查询成绩、区间事件与原物件的最近变化，供音效与结算共用 |
 | `session/gameplay` `session/timing` `session/audio` | 推进判定与 HUD 历史、计算播放区间和跳过时机、生成音效事件 |
 | `session/selection` `session/stable` `session/lazer` `session/cpu` | 选曲数据与交互、两套场景的绘制指令、CPU 帧准备 |
 | `play_input` | 校验回放和谱面，统一回放与 Auto 的倍率、日期、谱面集、配套资源、皮肤栈与选曲数据 |

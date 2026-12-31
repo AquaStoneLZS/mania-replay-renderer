@@ -124,6 +124,7 @@ impl Engine {
                 self.pos += 1;
                 self.poll(p, now, time, mask);
             }
+            p.record_gate(time);
         }
     }
 
@@ -162,7 +163,7 @@ impl Engine {
                     dimmed: false,
                 });
             }
-            self.active[first..].sort_by_key(|o| r.object_order[o.column]);
+            self.active[first..].sort_by_key(|o| p.notes.object_id(o.row, o.column));
             self.row += 1;
         }
     }
@@ -185,6 +186,7 @@ impl Engine {
                 p.events.push(GameplayEvent {
                     time,
                     column: o.column,
+                    object_row: Some(o.row),
                     inner: EventInner::ComboBreak,
                 });
             }
@@ -247,6 +249,7 @@ impl Engine {
                         p.events.push(GameplayEvent {
                             time,
                             column: k,
+                            object_row: Some(o.row),
                             inner: EventInner::HoldTick,
                         });
                         o.next_tick = Some(due + TICK_MS);
@@ -266,6 +269,7 @@ impl Engine {
                     p.events.push(GameplayEvent {
                         time,
                         column: k,
+                        object_row: Some(o.row),
                         inner: EventInner::ComboBreak,
                     });
                 }
@@ -279,6 +283,7 @@ impl Engine {
                     p.events.push(GameplayEvent {
                         time,
                         column,
+                        object_row: None,
                         inner: EventInner::GhostTap,
                     });
                 }
@@ -303,6 +308,7 @@ impl Object {
         p.events.push(GameplayEvent {
             time,
             column: k,
+            object_row: Some(self.row),
             inner: EventInner::Hit {
                 delta,
                 missed,
@@ -342,6 +348,7 @@ impl Object {
         p.events.push(GameplayEvent {
             time,
             column: k,
+            object_row: Some(self.row),
             inner,
         });
     }
@@ -354,6 +361,7 @@ impl Object {
         p.events.push(GameplayEvent {
             time,
             column: k,
+            object_row: Some(self.row),
             inner: EventInner::Hold {
                 delta: p.late_note_scaled,
                 missed: true,

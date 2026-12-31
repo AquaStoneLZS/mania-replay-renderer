@@ -91,6 +91,7 @@ mod tests {
         let event = GameplayEvent {
             time: 123.0,
             column: 0,
+            object_row: None,
             inner: EventInner::Hit { delta: 0.0, missed: true, note_time: 20.0 },
         };
         assert_eq!(judgement_end(&event, 1000.0), Some(1020.0));

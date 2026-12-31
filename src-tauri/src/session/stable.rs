@@ -102,8 +102,12 @@ impl RenderSession {
         if now_ms > self.tail_fade_end_ms() {
             return false;
         }
-        let mut params = self.advance(now_ms);
-        params.hub = None;
+        self.processor.as_mut().unwrap().update(now_ms - self.now_offset_ms);
+        let params = FrameParams {
+            now_ms,
+            scroll_px_per_ms: self.fill_visible(now_ms, None),
+            ..self.base_frame()
+        };
         self.build_stage(&params) > 0
     }
 

@@ -361,27 +361,46 @@ pub fn hit_cues(
             }
         }
     };
-    for (o, s) in objects.iter().zip(settled) {
+    // In chart order, the first object not yet fully judged is the
+    // first prefix whose latest settlement reaches the press. A long
+    // hold can outlive a later tap. Presses themselves may run backwards.
+    let mut by_column = vec![Vec::new(); columns];
+    for (i, (o, s)) in objects.iter().zip(settled).enumerate() {
         if let Some(t) = s.hit_at {
             play(t, &o.samples, column_balance(o.column, columns, positional_level));
         }
+        let Some(entries) = by_column.get_mut(o.column) else { continue };
+        entries.push((i, s.judged_at.unwrap_or(f64::INFINITY)));
     }
-    for column in 0..columns {
-        let entries: Vec<usize> = (0..objects.len()).filter(|&i| objects[i].column == column).collect();
+    for (column, entries) in by_column.iter_mut().enumerate() {
+        let Some(&(first, _)) = entries.first() else { continue };
+        let last = entries.last().map(|&(i, _)| i);
+        entries.sort_by(|a, b| objects[a.0].start.total_cmp(&objects[b.0].start));
+        let mut latest = f64::NEG_INFINITY;
+        for (_, end) in entries.iter_mut() {
+            latest = latest.max(*end);
+            *end = latest;
+        }
+        // Judgements can arrive out of order. Sort a private index only.
+        let mut times = std::borrow::Cow::Borrowed(judged.get(column).map_or(&[][..], Vec::as_slice));
+        if !times.is_sorted() {
+            times.to_mut().sort_unstable_by(f64::total_cmp);
+        }
         let mut most_valid: Option<usize> = None;
         for &t in &presses[column] {
-            if judged.get(column).is_some_and(|j| j.iter().any(|&p| (p - t).abs() < 0.5)) {
+            let next = times.partition_point(|&p| p - t <= -0.5);
+            if times.get(next).is_some_and(|&p| (p - t).abs() < 0.5) {
                 continue;
             }
             // `isAlreadyHit`: judged in an earlier frame.
             let done = |i: usize| settled[i].judged_at.is_some_and(|at| at < t);
             if most_valid.is_none_or(done) {
-                let candidate = entries.iter().copied().filter(|&i| !done(i))
-                    .min_by(|&a, &b| objects[a].start.total_cmp(&objects[b].start));
+                let index = entries.partition_point(|&(_, latest)| latest < t);
+                let candidate = entries.get(index).map(|&(i, _)| i);
                 match candidate {
-                    None => most_valid = entries.last().copied(),
+                    None => most_valid = last,
                     Some(c) if t >= objects[c].start - miss_window * 2.0 => most_valid = Some(c),
-                    Some(_) => most_valid = most_valid.or(entries.first().copied()),
+                    Some(_) => most_valid = most_valid.or(Some(first)),
                 }
             }
             let Some(i) = most_valid else { continue };
@@ -651,6 +670,23 @@ mod tests {
         // its own; 4900: "c" is within twice the miss window.
         assert_eq!(got, [(1005.0, 'a', -0.2), (1500.0, 'a', 0.0), (3000.0, 'b', 0.0), (4900.0, 'c', 0.0)]);
         assert_eq!(cues[0].volume, 0.5);
+    }
+
+    #[test]
+    fn press_index_handles_unsorted_judgements_and_overlapping_end_times() {
+        let objects = [
+            object(0, 1000.0, 1500.0, "a"),
+            object(0, 1200.0, 1200.0, "b"),
+            object(0, 1700.0, 1700.0, "c"),
+        ];
+        let settled = [1500.0, 1200.0, 1800.0].map(|t| Settled { hit_at: None, judged_at: Some(t) });
+        let presses = [vec![1200.0, 1400.0, 1500.0, 1699.5, 1700.0, 1700.5, 2100.0]];
+        let judged = [vec![1700.0, 1200.0]];
+        let sounds = |k: &SampleKey| Some(k.name.as_bytes()[0] as usize);
+        let cues = hit_cues(&objects, &settled, &presses, &judged, 100.0, 0.2, &sounds);
+        let got: Vec<_> = cues.iter().map(|c| (c.time, c.sound as u8 as char)).collect();
+        assert_eq!(got, [(1500.0, 'a'), (1699.5, 'c'), (1700.5, 'c'), (2100.0, 'c')]);
+        assert_eq!(judged[0], [1700.0, 1200.0]);
     }
 
     #[test]

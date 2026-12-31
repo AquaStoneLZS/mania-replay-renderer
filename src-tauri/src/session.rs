@@ -5,6 +5,7 @@ mod builder;
 #[cfg(any(target_arch = "wasm32", test))]
 mod cpu;
 mod gameplay;
+mod history;
 mod lazer;
 mod selection;
 pub mod settings;
@@ -63,6 +64,7 @@ pub struct RenderSession {
     stable_frames: Vec<(i64, u16)>,
     judge: ManiaJudge,
     processor: Option<Processor>,
+    history: history::History,
     score: ScoreState,
     visible: VisibleNotes,
     rate: f32,
@@ -202,10 +204,6 @@ impl RenderSession {
 
     pub fn set_render_mode(&mut self, mode: RenderMode) {
         self.lazer.cancel_tiles();
-        if mode == RenderMode::Lazer && self.render_mode != mode {
-            // Capture the same judgement prefix as a session opened in lazer mode.
-            self.processor = None;
-        }
         self.render_mode = mode;
         self.apply_play_timing();
     }

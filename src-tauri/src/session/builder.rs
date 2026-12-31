@@ -105,14 +105,9 @@ impl RenderSession {
         let stable_frames = replay.map(crate::judge::decode_stable_frames).unwrap_or_default();
         let hub_mod_multiplier =
             crate::hub::mod_multiplier(mods.hub_mods(crate::hub::ScoreMode::V1));
-        let hub_params = crate::hub::HubParams::precompute(
-            &judge,
-            &notes,
-            rate,
-            &key_events,
-            &stable_frames,
-            mods.hp_drain(chart.hp_drain),
-            hub_mod_multiplier,
+        // Only visibility is needed until the tail probe finishes the prepass.
+        let hub_params = crate::hub::HubParams::from_events(
+            &judge, &[], keys, mods.hp_drain(chart.hp_drain), hub_mod_multiplier,
         );
         // Both renderers use the session's byte map, including in WASM.
         let mut pixels = SkinPixels::new(probe);
@@ -146,6 +141,7 @@ impl RenderSession {
             stable_frames,
             judge,
             processor: None,
+            history: Default::default(),
             score: ScoreState::new(hub_params),
             visible: Default::default(),
             rate,

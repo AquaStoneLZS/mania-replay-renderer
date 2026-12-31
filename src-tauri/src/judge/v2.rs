@@ -130,7 +130,7 @@ impl Engine {
                 objs.push(Obj::new(start, end, k, ln, ri, tail_row));
             }
         }
-        objs.sort_by_key(|o| (o.head_row, notes.rows[o.head_row].object_order[o.col]));
+        objs.sort_by_key(|o| (o.head_row, notes.object_id(o.head_row, o.col)));
 
         // Keep repeated masks, same-ms transitions and negative deltas.
         // Interpolating a threshold between polls can break combo too soon.
@@ -198,6 +198,7 @@ impl Engine {
                 self.mask = m;
             }
             self.frame(p, t, self.mask, was);
+            p.record_gate(Self::rel(p, t));
         }
     }
 
@@ -272,6 +273,7 @@ impl Engine {
                 p.events.push(GameplayEvent {
                     time: now_rel,
                     column: o.col,
+                    object_row: Some(o.head_row),
                     inner: EventInner::ComboBreak,
                 });
             }
@@ -326,6 +328,7 @@ impl Engine {
                     p.events.push(GameplayEvent {
                         time: now_rel,
                         column: k,
+                        object_row: None,
                         inner: EventInner::GhostTap,
                     });
                 }
@@ -417,6 +420,7 @@ impl Engine {
             p.events.push(GameplayEvent {
                 time: now_rel,
                 column: c,
+                object_row: Some(row),
                 inner: EventInner::Hold {
                     delta,
                     missed: !via_press,
@@ -429,6 +433,7 @@ impl Engine {
             p.events.push(GameplayEvent {
                 time: now_rel,
                 column: c,
+                object_row: Some(row),
                 inner: EventInner::RegrabHold,
             });
         }
@@ -461,6 +466,7 @@ impl Engine {
         p.events.push(GameplayEvent {
             time: now_rel,
             column: c,
+            object_row: Some(row),
             inner: EventInner::Hit {
                 delta,
                 missed: !o.held,
@@ -493,6 +499,7 @@ impl Engine {
                 p.events.push(GameplayEvent {
                     time: now_rel,
                     column: c,
+                    object_row: Some(head_row),
                     inner: EventInner::ComboBreak,
                 });
             } else {
@@ -509,6 +516,7 @@ impl Engine {
                 p.events.push(GameplayEvent {
                     time: now_rel,
                     column: c,
+                    object_row: Some(head_row),
                     inner: EventInner::DropHold,
                 });
             }
@@ -539,6 +547,7 @@ impl Engine {
         p.events.push(GameplayEvent {
             time: now_rel,
             column: c,
+            object_row: Some(head_row),
             inner: EventInner::Release {
                 release_delta: rd,
                 head_ref_delta: head_ref,

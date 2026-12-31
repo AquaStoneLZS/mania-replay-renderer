@@ -123,6 +123,8 @@ impl Processor {
                 }
                 self.ln_expired_index += 1;
             }
+            // Expiry is strict. The deadline itself is still hittable.
+            self.record_gate(cap.min(tail).next_up());
         }
     }
 
@@ -177,7 +179,7 @@ impl Processor {
         } else {
             EventInner::Hit { delta, missed, note_time }
         };
-        self.events.push(GameplayEvent { time, column: k, inner });
+        self.events.push(GameplayEvent { time, column: k, object_row: Some(row), inner });
     }
 
     // UI/OrderedHitPolicy.cs and Objects/Drawables/DrawableHoldNote.cs:
@@ -223,14 +225,14 @@ impl Processor {
                     };
                     rt.press = Some(time);
                     self.hold_start[k] = Some(time);
-                    self.events.push(GameplayEvent { time, column: k, inner: EventInner::RegrabHold });
+                    self.events.push(GameplayEvent { time, column: k, object_row: Some(row), inner: EventInner::RegrabHold });
                     regrabbed = true;
                 }
                 _ => {}
             }
         }
         if !regrabbed && time > 0.0 {
-            self.events.push(GameplayEvent { time, column: k, inner: EventInner::GhostTap });
+            self.events.push(GameplayEvent { time, column: k, object_row: None, inner: EventInner::GhostTap });
         }
     }
 }

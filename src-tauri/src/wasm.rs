@@ -516,7 +516,7 @@ impl WasmPreview {
     /// lazer's song select and results samples, JSON `AudioCue`s
     /// into the gameplay sound files.
     #[wasm_bindgen(js_name = uiAudio)]
-    pub fn ui_audio(&mut self) -> String {
+    pub fn ui_audio(&self) -> String {
         serde_json::to_string(&self.session.ui_audio()).unwrap_or_else(|_| "[]".into())
     }
 

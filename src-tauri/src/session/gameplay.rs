@@ -113,29 +113,8 @@ impl RenderSession {
     pub(super) fn advance_rows(&mut self, now_ms: f32, rows: Option<(usize, usize)>) -> FrameParams {
         let now_rel = now_ms - self.now_offset_ms;
         self.advance_processor(now_rel);
+        let scroll_px_per_ms = self.fill_visible(now_ms, rows);
         let processor = self.processor.as_ref().unwrap();
-        // Row-visit window shared with the renderer's loop (semantics:
-        // sets are never queried outside it -- see judge::render_sets).
-        // While the preview's rate slider is moving, the audio clock may
-        // change before the session's judgement rate is rebuilt.
-        let scroll_px_per_ms = self.scroll_px_per_ms * (self.rate / self.scroll_playback_rate);
-        let hit = self.renderer.hit_position();
-        let (start, end) = rows.unwrap_or_else(|| {
-            (
-                self.notes.first_visible_row(now_ms, scroll_px_per_ms, hit),
-                self.notes.visible_end_row(now_ms, scroll_px_per_ms, self.renderer.horizon_units()),
-            )
-        });
-        processor.render_sets(
-            now_rel,
-            start,
-            end,
-            &mut self.visible.hidden,
-            &mut self.visible.held,
-            &mut self.visible.reheld,
-            &mut self.visible.dropped,
-            &mut self.visible.missed,
-        );
         let pressed = processor.pressed_mask();
         self.consume_events(rows.is_some());
 
@@ -166,7 +145,22 @@ impl RenderSession {
         }
     }
 
-    fn new_processor(&self, judge: ManiaJudge) -> Processor {
+    /// Fill exactly the rows visited by the stage, also during the tail probe.
+    pub(super) fn fill_visible(&mut self, now_ms: f32, rows: Option<(usize, usize)>) -> f32 {
+        let scroll = self.scroll_px_per_ms * (self.rate / self.scroll_playback_rate);
+        let (start, end) = rows.unwrap_or_else(|| (
+            self.notes.first_visible_row(now_ms, scroll, self.renderer.hit_position()),
+            self.notes.visible_end_row(now_ms, scroll, self.renderer.horizon_units()),
+        ));
+        let v = &mut self.visible;
+        self.processor.as_ref().unwrap().render_sets(
+            now_ms - self.now_offset_ms, start, end,
+            &mut v.hidden, &mut v.held, &mut v.reheld, &mut v.dropped, &mut v.missed,
+        );
+        scroll
+    }
+
+    pub(super) fn new_processor(&self, judge: ManiaJudge) -> Processor {
         Processor::new_with_frames(
             judge,
             self.notes.clone(),
@@ -197,9 +191,32 @@ impl RenderSession {
         processor.update(now_rel);
     }
 
+    pub(super) fn rebuild_ranks(&mut self) {
+        self.score.ranks.reset(self.initial_rank());
+        let Some(data) = self.select.data.as_ref().filter(|d| !d.play_board.is_empty()) else { return };
+        let Some(processor) = &self.processor else { return };
+        let mut hub = self.score.params.calculator();
+        hub.set_mode(self.score.mode);
+        for ev in &processor.events[..self.score.consumed] {
+            hub.apply(&self.judge, ev);
+            let index = board::live_index(&data.play_board, hub.snapshot().score.round() as i64, &self.player_name);
+            self.score.ranks.record(ev.time + self.now_offset_ms, index);
+        }
+    }
+
     fn consume_events(&mut self, record_hud: bool) {
         let processor = self.processor.as_ref().unwrap();
         let first = processor.first_note();
+        if record_hud && self.lazer.hud_events.len() < self.score.consumed {
+            // Entering lazer or enabling PP needs the existing HUD prefix only.
+            self.lazer.hud_events.clear();
+            let mut hub = self.score.params.calculator();
+            hub.set_mode(self.score.mode);
+            for ev in &processor.events[..self.score.consumed] {
+                hub.apply(&self.judge, ev);
+                self.lazer.record_hud(&self.judge, &hub, ev, first, self.now_offset_ms);
+            }
+        }
         for ev in &processor.events[self.score.consumed..] {
             self.score.update_meter(&self.judge, self.rate, ev);
             self.score.hub.apply(&self.judge, ev);
@@ -247,9 +264,15 @@ impl RenderSession {
         judge.set_rate(self.rate);
         // Keep drain and recompute the mod multiplier for the chosen ruleset.
         let mut pre = self.new_processor(judge.clone());
+        pre.track_event_gates();
         pre.process_entire();
         if let Some(counts) = self.lazer.recorded_counts {
-            judge.reconcile_lazer_tails(&pre.events, counts);
+            if judge.reconcile_lazer_tails(&pre.events, counts) > 0 {
+                // A corrected release can cross the miss boundary.
+                pre = self.new_processor(judge.clone());
+                pre.track_event_gates();
+                pre.process_entire();
+            }
         }
         self.score.params = crate::hub::HubParams::from_events(
             &judge,
@@ -258,6 +281,7 @@ impl RenderSession {
             self.score.params.drain_rate,
             self.mods.score_multiplier(hub_mode, self.lazer.score_multiplier),
         );
+        self.history = super::history::History::from_processor(pre);
         self.judge = judge;
         self.score.mode = hub_mode;
         self.lazer.cancel_tiles();
@@ -273,19 +297,9 @@ impl RenderSession {
         Ok(())
     }
 
-    /// Audio and the results transition both need the last judgement
-    /// without seeking the interactive playhead.
-    pub(super) fn complete_judgements(&self) -> Processor {
-        let mut all = self.new_processor(self.judge.clone());
-        all.update(f32::MAX / 4.0);
-        all
-    }
-
-    /// The chart time of the replay's last judgement under the current
-    /// judge: lazer's score completes once every judgement is applied.
     pub(super) fn last_judgement_ms(&self) -> Option<f64> {
-        let all = self.complete_judgements();
-        all.events.iter().map(|e| e.time).reduce(f32::max).map(|t| f64::from(t + self.now_offset_ms))
+        self.judgement_events().iter().map(|e| e.time).reduce(f32::max)
+            .map(|t| f64::from(t + self.now_offset_ms))
     }
 
     /// Current rendered state for native/WebView fixture comparisons.

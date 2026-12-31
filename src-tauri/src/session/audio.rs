@@ -51,40 +51,24 @@ impl RenderSession {
 
         // How the judge settled each object, and which presses judged.
         let keys = self.notes.keys;
-        let all = self.complete_judgements();
-        let first = f64::from(all.first_note());
+        let first = f64::from(self.first_hit_ms());
         let mut settled = vec![Settled::default(); objects.len()];
         let mut judged = vec![Vec::new(); keys];
-        let locate = |column: usize, time: f64, hold: bool, end: bool| {
-            objects.iter().position(|o| {
-                o.column == column && o.hold == hold && ((if end { o.end } else { o.start }) - time).abs() < 1.0
-            })
-        };
-        for ev in &all.events {
+        for ev in self.judgement_events() {
+            let Some(row) = ev.object_row else { continue };
+            let id = self.notes.object_id(row, ev.column);
             let t = f64::from(ev.time) + first;
             match ev.inner {
-                EventInner::Hit { missed, note_time, .. } => {
+                EventInner::Hit { missed, .. } | EventInner::Hold { missed, .. } => {
                     judged[ev.column].push(t);
-                    if let Some(i) = locate(ev.column, f64::from(note_time) + first, false, false) {
-                        settled[i].judged_at = Some(t);
-                        if !missed {
-                            settled[i].hit_at = Some(t);
-                        }
+                    if matches!(ev.inner, EventInner::Hit { .. }) {
+                        settled[id].judged_at = Some(t);
+                    }
+                    if !missed {
+                        settled[id].hit_at = Some(t);
                     }
                 }
-                EventInner::Hold { missed, head_time, .. } => {
-                    judged[ev.column].push(t);
-                    if let Some(i) = locate(ev.column, f64::from(head_time) + first, true, false) {
-                        if !missed {
-                            settled[i].hit_at = Some(t);
-                        }
-                    }
-                }
-                EventInner::Release { tail_time, .. } => {
-                    if let Some(i) = locate(ev.column, f64::from(tail_time) + first, true, true) {
-                        settled[i].judged_at = Some(t);
-                    }
-                }
+                EventInner::Release { .. } => settled[id].judged_at = Some(t),
                 _ => {}
             }
         }
@@ -147,9 +131,8 @@ impl RenderSession {
     }
 
     /// lazer's UI samples on the chart clock: song select's from
-    /// its opening, the results screen's from the push. Judges the whole
-    /// replay for the results' rank.
-    pub fn ui_audio(&mut self) -> Vec<crate::lazer_play::samples::AudioCue> {
+    /// its opening, the results screen's from the push.
+    pub fn ui_audio(&self) -> Vec<crate::lazer_play::samples::AudioCue> {
         use crate::lazer_play::{samples::{balance_gains, AudioCue}, select::{sounds, timeline}};
         let Some(select) = self.lazer_select() else { return Vec::new() };
         let rate = f64::from(self.rate);
@@ -166,11 +149,11 @@ impl RenderSession {
         let mut cues: Vec<AudioCue> = sounds::select_cues(select, &select.sounds, &changes, timeline::confirm(rate), size)
             .into_iter().map(|c| to_chart(opening, c)).collect();
         if let Some(push) = self.lazer_results_push() {
-            let (sounds, update_hz) = (select.sounds.clone(), select.carousel.update_hz);
+            let update_hz = select.carousel.update_hz;
             let (layout, has_mods) = select.results.as_ref().map(|r| (r.layout, !r.mods.is_empty())).unwrap_or_default();
             let silver = self.mods.has(crate::mods::bits::HIDDEN | crate::mods::bits::FLASHLIGHT | crate::mods::bits::FADE_IN);
             let fin = self.lazer_final();
-            cues.extend(sounds::results_cues(&sounds, &fin, silver, update_hz, layout, has_mods)
+            cues.extend(sounds::results_cues(&select.sounds, &fin, silver, update_hz, layout, has_mods)
                 .into_iter().map(|c| to_chart(f64::from(push), c)));
         }
         cues.sort_by(|a, b| a.time.total_cmp(&b.time));
@@ -213,5 +196,34 @@ impl RenderSession {
             Some(m) if m.adjust_pitch => m.speed,
             _ => 1.0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lazer_play::{SceneSpec, samples::{chart_samples, sample_keys}, spec::StageSpec};
+
+    #[test]
+    fn stacked_notes_play_the_sample_of_the_judged_object() {
+        // The preceding spinner is not a mania object. At the shared
+        // timestamp lazer accepts the last tap, then misses the first.
+        let text = "osu file format v14\n[General]\nMode: 3\n[Difficulty]\nCircleSize:4\nOverallDifficulty:8\n\
+                    [HitObjects]\n64,192,900,8,0,950\n64,192,1000,1,0,0:0:0:0:a.wav\n64,192,1000,1,0,0:0:0:0:b.wav";
+        let mut session = RenderSession::from_auto(text, Default::default(), 1.0, "").unwrap();
+        session.set_score_mode("lazer").unwrap();
+        session.set_render_mode(RenderMode::Lazer);
+        let mut spec = SceneSpec::new(StageSpec::unskinned(4), Default::default());
+        let samples = chart_samples(&Beatmap::parse(text).unwrap(), text, &[0, 1, 2, 3]);
+        spec.sounds.hit = sample_keys(&samples).into_iter().enumerate().map(|(i, k)| (k, i)).collect();
+        assert_eq!(spec.sounds.hit[1].0.filename.as_deref(), Some("b.wav"));
+        session.set_lazer_scene(spec).unwrap();
+        let cues = session.gameplay_audio().cues;
+        assert_eq!(cues.len(), 1);
+        assert_eq!((cues[0].time, cues[0].sound), (1000.0, 1));
+        session.set_score_mode("v1").unwrap();
+        let cues = session.gameplay_audio().cues;
+        assert_eq!(cues.len(), 1);
+        assert_eq!((cues[0].time, cues[0].sound), (1000.0, 0));
     }
 }

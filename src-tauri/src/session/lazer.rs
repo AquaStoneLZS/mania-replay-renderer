@@ -40,8 +40,6 @@ pub(super) struct LazerState {
     pub(super) recorded_counts: Option<[u32; 6]>,
     pub(super) score_multiplier: Option<f64>,
     pub(super) hud_canvas: [f32; 2],
-    /// The hold each column is on (head row), for drop/regrab events.
-    current: Vec<Option<usize>>,
     /// Judge events already folded into `holds`.
     consumed: usize,
     pub(super) quads: Vec<crate::gpu::quad::Quad>,
@@ -76,7 +74,6 @@ impl LazerState {
             recorded_counts: replay.and_then(Replay::lazer_counts),
             score_multiplier: replay.and_then(Replay::lazer_score_multiplier),
             hud_canvas: AspectRatio::default().canvas(),
-            current: Vec::new(),
             consumed: 0,
             quads: Vec::new(),
             blur_layers: Vec::new(),
@@ -105,7 +102,6 @@ impl LazerState {
         self.intervals.clear();
         self.results.clear();
         self.hud_events.clear();
-        self.current.clear();
         self.consumed = 0;
     }
 
@@ -138,9 +134,7 @@ impl LazerState {
 
     /// Folds new judge events into the hold note states.
     fn index_holds(&mut self, processor: &Processor, notes: &crate::judge::NoteData, judge: &ManiaJudge) {
-        use crate::judge::NoteCell;
         let first = processor.first_note();
-        self.current.resize(notes.keys, None);
         for ev in &processor.events[self.consumed.min(processor.events.len())..] {
             let t = f64::from(ev.time + first);
             let k = ev.column;
@@ -150,42 +144,22 @@ impl LazerState {
                 let at = self.results.partition_point(|r| r.time <= t);
                 self.results.insert(at, result);
             }
+            let Some(head) = ev.object_row else { continue };
             match ev.inner {
-                EventInner::Hold { missed: false, head_time, .. } => {
-                    if let Some(head) = row_at(notes, head_time + first, k, NoteCell::HoldHead) {
-                        self.current[k] = Some(head);
-                        self.holds.entry((head, k)).or_default().holding_since = Some(t);
-                        self.intervals.entry((head, k)).or_default().push((t, f64::INFINITY));
-                    }
-                }
-                EventInner::RegrabHold => {
-                    if let Some(head) = self.current[k] {
-                        self.holds.entry((head, k)).or_default().holding_since = Some(t);
-                        self.intervals.entry((head, k)).or_default().push((t, f64::INFINITY));
-                    }
+                EventInner::Hold { missed: false, .. } | EventInner::RegrabHold => {
+                    self.holds.entry((head, k)).or_default().holding_since = Some(t);
+                    self.intervals.entry((head, k)).or_default().push((t, f64::INFINITY));
                 }
                 EventInner::DropHold | EventInner::RepeatDropHold => {
-                    if let Some(head) = self.current[k] {
-                        close_interval(&mut self.intervals, (head, k), t);
-                        let state = self.holds.entry((head, k)).or_default();
-                        if state.drop.is_none() && t > f64::from(notes.rows[head].time) {
-                            state.drop = Some(t);
-                        }
+                    close_interval(&mut self.intervals, (head, k), t);
+                    let state = self.holds.entry((head, k)).or_default();
+                    if state.drop.is_none() && t > f64::from(notes.rows[head].time) {
+                        state.drop = Some(t);
                     }
                 }
-                EventInner::Release { tail_time, missed, .. } => {
-                    let head = row_at(notes, tail_time + first, k, NoteCell::HoldTail).and_then(|tail| {
-                        (0..=tail).rev().find(|&i| {
-                            notes.rows[i].cells[k] == NoteCell::HoldHead && notes.tail_row[i][k] == tail as i32
-                        })
-                    });
-                    if let Some(head) = head {
-                        close_interval(&mut self.intervals, (head, k), t);
-                        self.holds.entry((head, k)).or_default().settle = Some((t, missed));
-                        if self.current[k] == Some(head) {
-                            self.current[k] = None;
-                        }
-                    }
+                EventInner::Release { missed, .. } => {
+                    close_interval(&mut self.intervals, (head, k), t);
+                    self.holds.entry((head, k)).or_default().settle = Some((t, missed));
                 }
                 _ => {}
             }
@@ -201,18 +175,6 @@ fn close_interval(intervals: &mut HashMap<(usize, usize), Vec<(f64, f64)>>, key:
             last.1 = t;
         }
     }
-}
-
-/// The row at `time` in column `k` holding `cell`.
-fn row_at(notes: &crate::judge::NoteData, time: f32, k: usize, cell: crate::judge::NoteCell) -> Option<usize> {
-    let mut i = notes.rows.partition_point(|r| r.time < time);
-    while i < notes.rows.len() && notes.rows[i].time == time {
-        if notes.rows[i].cells.get(k) == Some(&cell) {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
 }
 
 impl RenderSession {
@@ -241,12 +203,8 @@ impl RenderSession {
         }
         let chart = Beatmap::parse(&self.lazer.chart_text).map_err(|e| format!("chart: {e}"))?;
         let new_difficulty = spec.hud.uses_pp() && self.lazer.pp_difficulty.is_none();
-        if new_difficulty && self.score.consumed > 0 {
-            // Rebuild the judgement history if a skin adds a PP counter
-            // after a frame was already prepared.
-            self.score.last_now_rel = f32::INFINITY;
-        }
         if new_difficulty {
+            self.lazer.hud_events.clear();
             self.lazer.pp_difficulty = Some(crate::lazer_play::difficulty::Difficulty::new(
                 &chart, self.lazer.pp_mods.rate,
             ));
@@ -278,15 +236,8 @@ impl RenderSession {
     /// Both pipelines use the same gameplay commands. The results fade
     /// requests only the player's layers, without the background stack.
     pub(super) fn collect_lazer_play_frame(&mut self, now_ms: f32, background: bool) -> FrameParams {
-        // A final-score query consumes judgements without recording HUD
-        // events. The suspended player still needs them during its fade.
-        if self.lazer.hud_events.len() < self.score.consumed {
-            self.score.last_now_rel = f32::INFINITY;
-        }
         let rows = self.lazer.scene.as_ref().map_or((0, 0), |scene| scene.visible_rows(&self.notes, f64::from(now_ms)));
         // Keep animating at now_ms, but stop judging at the results push.
-        // Otherwise lazer_final rewinds from each fade frame to the push
-        // and discards the HUD history we just built.
         let judge_ms = if background { now_ms } else { self.duration_ms() };
         let params = self.advance_rows(judge_ms, Some(rows));
         if let Some(processor) = &self.processor {
@@ -427,6 +378,10 @@ impl RenderSession {
                 q
             }).collect()
         } else {
+            // Direct seeks past the fade still present the completed play state.
+            if self.processor.is_none() || self.score.last_now_rel != play_end as f32 - self.now_offset_ms {
+                self.advance_rows(play_end as f32, Some((0, 0)));
+            }
             self.lazer.blur_layers.clear();
             Vec::new()
         };
@@ -462,13 +417,9 @@ impl RenderSession {
 
     /// The replay's final score for lazer's results screen, judged to the
     /// end of the play.
-    pub(super) fn lazer_final(&mut self) -> crate::lazer_play::select::results::Final {
+    pub(super) fn lazer_final(&self) -> crate::lazer_play::select::results::Final {
         use crate::mods::bits::{FADE_IN, FLASHLIGHT, HIDDEN};
-        let end = self.duration_ms();
-        if self.processor.is_none() || self.score.last_now_rel != end - self.now_offset_ms {
-            self.advance(end);
-        }
-        let snap = self.score.hub.snapshot();
+        let snap = self.final_score();
         let rank = crate::lazer_play::break_overlay::rank(snap.acc, &snap.counts, self.mods.has(HIDDEN | FLASHLIGHT | FADE_IN));
         let stars = self.lazer_select().and_then(|s| s.results.as_ref()).map_or(0.0, |r| r.stars);
         crate::lazer_play::select::results::Final {

@@ -510,14 +510,15 @@ pub struct NoteRow {
     /// Absolute chart time, ms (i32-exact in f32).
     pub time: f32,
     pub cells: Vec<NoteCell>,
-    /// Object order in the chart, preserved across column remapping.
-    pub object_order: [u8; MAX_KEYS],
 }
 
 #[derive(Debug, Clone)]
 pub struct NoteData {
     pub keys: usize,
     pub rows: Vec<NoteRow>,
+    /// Playable object ordinal per cell, in chart order. Both ends of
+    /// a hold share the same ID. Empty cells are never queried.
+    pub object_ids: Vec<u32>,
     /// For each (row, key) holding a HoldHead: the row index of its
     /// HoldTail (-1 = none). Precomputed so the renderer's LN body lookup
     /// is O(1) instead of a linear scan per head (dense-LN charts made
@@ -943,17 +944,23 @@ fn warning_arrows(timing_points: &[crate::osu::TimingPoint], first_hit_ms: f32) 
 }
 
 impl NoteData {
+    pub fn object_id(&self, row: usize, column: usize) -> usize {
+        debug_assert_ne!(self.rows[row].cells[column], NoteCell::Nothing);
+        self.object_ids[row * self.keys + column] as usize
+    }
+
     /// Mirror / Random mod：把谱面列换到回放实际游玩的列（`order[谱面列]` =
     /// 游玩列，见 `Replay::column_order`）。载入时对谱面做一次，判定、渲染、
     /// 对账都读换列后的谱面——回放键位本身不动（stable 实机行为：MR 只翻谱面
     /// 列，不翻回放键位；RD 用真实回放的按键对账，同样如此）。
     pub fn reorder_columns(&mut self, order: &[usize]) {
-        for row in &mut self.rows {
+        for (row, ids) in self.rows.iter_mut().zip(self.object_ids.chunks_exact_mut(self.keys)) {
             let cells = row.cells.clone();
-            let ranks = row.object_order;
+            let mut original = [0; MAX_KEYS];
+            original[..self.keys].copy_from_slice(ids);
             for (source, (cell, &column)) in cells.into_iter().zip(order).enumerate() {
                 row.cells[column] = cell;
-                row.object_order[column] = ranks[source];
+                ids[column] = original[source];
             }
         }
         for row in &mut self.tail_row {
@@ -982,7 +989,9 @@ pub fn note_data(map: &Beatmap) -> Result<NoteData, String> {
     // Keep the chart index on both ends. A stable sort keeps the head
     // before its own tail even when the hold lasts zero milliseconds.
     let mut cells = Vec::with_capacity(map.hit_objects.len() * 2);
-    for (id, obj) in map.hit_objects.iter().enumerate() {
+    // chart_samples indexes only circles and holds, in this same order.
+    let mut id = 0;
+    for obj in &map.hit_objects {
         let col = map.column_of(obj) as usize;
         match &obj.kind {
             crate::osu::ObjectKind::Circle { .. } => {
@@ -994,16 +1003,17 @@ pub fn note_data(map: &Beatmap) -> Result<NoteData, String> {
             }
             // Sliders/spinners are not valid mania objects; ignore rather
             // than fail (some sloppily converted maps contain them).
-            _ => {}
+            _ => continue,
         }
+        id += 1;
     }
     cells.sort_by_key(|&(time, id, _, _)| (time, id));
 
     let mut rows: Vec<NoteRow> = Vec::new();
     let mut tail_row = Vec::new();
-    let mut head_rows = vec![None; map.hit_objects.len()];
+    let mut head_rows = vec![None; id];
     let mut max_hold_ms = 0.0f32;
-    let mut rank = 0;
+    let mut object_ids = Vec::new();
     for (time, id, col, cell) in cells {
         // Never backfill an earlier row: row order breaks ties between
         // objects when a column occurs twice at the same timestamp.
@@ -1011,15 +1021,13 @@ pub fn note_data(map: &Beatmap) -> Result<NoteData, String> {
             rows.push(NoteRow {
                 time: time as f32,
                 cells: vec![NoteCell::Nothing; keys],
-                object_order: [0; MAX_KEYS],
             });
             tail_row.push(vec![-1; keys]);
-            rank = 0;
+            object_ids.resize(object_ids.len() + keys, 0);
         }
         let ri = rows.len() - 1;
         rows[ri].cells[col] = cell;
-        rows[ri].object_order[col] = rank;
-        rank += 1;
+        object_ids[ri * keys + col] = id as u32;
         match cell {
             NoteCell::HoldHead => head_rows[id] = Some(ri),
             NoteCell::HoldTail => {
@@ -1041,6 +1049,7 @@ pub fn note_data(map: &Beatmap) -> Result<NoteData, String> {
     Ok(NoteData {
         keys,
         rows,
+        object_ids,
         tail_row,
         max_hold_ms,
         barlines: barline_times(&map.timing_points, first_hit, last_hit),
@@ -1250,6 +1259,9 @@ pub struct GameplayEvent {
     /// Chart time, ms (0 = first note), scaled by rate like prelude.
     pub time: f32,
     pub column: usize,
+    /// Tap or hold head row in the played column, including for tails,
+    /// ticks and regrabs. A ghost tap has no object.
+    pub object_row: Option<usize>,
     pub inner: EventInner,
 }
 
@@ -1372,6 +1384,8 @@ pub struct Processor {
 
     /// All gameplay events, in the order they were generated.
     pub events: Vec<GameplayEvent>,
+    // Only the session prepass records the input gate for each event.
+    event_gates: Option<(f32, Vec<f32>)>,
 
     v1: Option<Box<v1::Engine>>,
     v2: Option<Box<v2::Engine>>,
@@ -1463,6 +1477,7 @@ impl Processor {
             hold_release: vec![None; keys],
             key_release: vec![None; keys],
             events: Vec::new(),
+            event_gates: None,
             v1,
             v2,
         }
@@ -1649,6 +1664,25 @@ impl Processor {
         }
     }
 
+    pub(crate) fn track_event_gates(&mut self) {
+        debug_assert!(self.events.is_empty());
+        self.event_gates = Some((f32::NEG_INFINITY, Vec::new()));
+    }
+
+    // Even a poll without a judgement gates subsequent backwards frames.
+    fn record_gate(&mut self, time: f32) {
+        if let Some((gate, gates)) = &mut self.event_gates {
+            *gate = gate.max(time);
+            gates.resize(self.events.len(), *gate);
+        }
+    }
+
+    pub(crate) fn into_timed_events(self) -> (Vec<GameplayEvent>, Vec<f32>) {
+        let (_, gates) = self.event_gates.expect("session prepass");
+        debug_assert_eq!(gates.len(), self.events.len());
+        (self.events, gates)
+    }
+
     /// Process the entire replay: all key events, then all expirations.
     pub fn process_entire(&mut self) {
         self.update(f32::INFINITY);
@@ -1682,7 +1716,9 @@ impl Processor {
                 } else {
                     self.key_up(time, k);
                 }
+                self.record_gate(time);
             }
+            self.record_gate(time);
             for (k, pressed) in self.pressed.iter_mut().enumerate() {
                 *pressed = mask & (1 << k) != 0;
             }
@@ -1744,6 +1780,7 @@ impl Processor {
             self.events.push(GameplayEvent {
                 time: chart_time,
                 column: k,
+                object_row: Some(head),
                 inner: if repeated { EventInner::RepeatDropHold } else { EventInner::DropHold },
             });
             return;
@@ -1771,6 +1808,7 @@ impl Processor {
         self.events.push(GameplayEvent {
             time: chart_time,
             column: k,
+            object_row: Some(head),
             inner: EventInner::Release {
                 release_delta: rd,
                 head_ref_delta: head_ref,
@@ -1893,6 +1931,7 @@ impl Processor {
         self.events.push(GameplayEvent {
             time: chart_time,
             column: k,
+            object_row: Some(head),
             inner: EventInner::Release {
                 release_delta: rd,
                 head_ref_delta: head_ref,
