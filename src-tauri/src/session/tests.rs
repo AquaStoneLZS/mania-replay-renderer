@@ -202,6 +202,35 @@ fn cpu_light_bands_preserve_replay_pixels_and_judgements() {
         assert!(split.cpu_frame().unwrap().data() == reference.cpu_frame().unwrap().data());
         assert_eq!(split.render_state(), reference.render_state());
     }
+
+    // Deferred additive lights must not escape the fullscreen cover.
+    let fl = crate::mods::ReplayMods(crate::mods::bits::FLASHLIGHT);
+    split.cover_clock = super::visual_cover::CoverClock::new(CHART, fl, split.rate);
+    reference.frame_prepare(15_000.0);
+    assert!(split.frame_prepare_split(15_000.0).is_empty());
+    assert!(split.cpu_frame().unwrap().data() != reference.cpu_frame().unwrap().data());
+    assert_eq!(split.render_state(), reference.render_state());
+}
+
+#[test]
+fn stable_cover_follows_the_judgement_prefix_across_seeks_and_rule_changes() {
+    let mut session = replay_session();
+    let hd = crate::mods::ReplayMods(crate::mods::bits::HIDDEN);
+    session.cover_clock = super::visual_cover::CoverClock::new(CHART, hd, session.rate);
+    for mode in ["v1", "v2", "v1"] {
+        session.set_score_mode(mode).unwrap();
+        let at = session.advance(15_000.0).masks;
+        assert!(at.height > 160.0);
+        session.advance(session.last_hit_ms);
+        assert_eq!(session.advance(session.first_hit_ms - 500.0).masks.height, 160.0);
+        session.advance(14_500.0);
+        assert_eq!(session.advance(15_000.0).masks, at);
+        session.prepare_gpu(SceneFrame::Play(15_000.0));
+        let has_mask = |s: &RenderSession| s.gpu_draw_list.iter().any(|sp| sp.uv[3] == crate::gpu::MASK_MARK);
+        assert!(has_mask(&session));
+        session.prepare_gpu(SceneFrame::Results(3_000.0));
+        assert!(!has_mask(&session));
+    }
 }
 
 #[test]

@@ -38,6 +38,16 @@ CPU 和 GPU 共用静态底图。按 lazer 源码 `osu.Game.Rulesets.Mania/Skinn
 
 CPU 和 GPU 在绘制当前帧时按谱面时间选取动画帧，使用同一个 `StageGeometry::stage_bottom` 计算位置。黑色不透明区域可以遮住音符，透明区域保留下面的画面。例如四列各宽 52、列间距为零时，使用 208 × 480 的普通图，上半部填黑、下半部透明，即可做出固定的上隐。
 
+### HD、FI 与 FL
+
+按 osu 官方 wiki 的 [Hidden](https://osu.ppy.sh/wiki/zh/Gameplay/Game_modifier/Hidden#osu!mania)、[Fade In](https://osu.ppy.sh/wiki/zh/Gameplay/Game_modifier/Fade_In) 和 [Flashlight](https://osu.ppy.sh/wiki/zh/Gameplay/Game_modifier/Flashlight#osu!mania)，stable 游玩画面使用两种遮罩。皮肤前景仍独立绘制，Mod 不改卷速、音符位置或判定。lazer 模式继续使用[自己的视觉 Mod](lazer-mode.md)。
+
+- HD 和 FI 只覆盖舞台列范围，位于小节线和音符之上，默认按键、前景、击打光效和 HUD 在遮罩上方。设置 `KeysUnderNotes: 1` 的按键随底层一起遮挡。下落时 HD 从 `HitPosition` 向上扩展，FI 从画面顶部向下扩展。长条各部分按所在高度渐变。`UpsideDown` 会镜像遮罩方向。
+- [遮罩时钟](../../src-tauri/src/session/visual_cover.rs)跟随 HUD 消费同一批判定事件，回拖时一起重建。完全遮挡高度按 768 高换算，取 `min(400, 160 + floor(当前连击 / 2))`。上下限与 lazer 源码 `osu.Game.Rulesets.Mania/Mods/ManiaModHidden.cs` 一致。断连后每秒收缩 120 单位，直至遇到新目标。谱面休息段暂停收缩，全量淡出约 1000 毫秒，离开后全量恢复约 625 毫秒。动画按播放倍率折算时间，单独取帧时无需顺播。过渡时长为近似值。
+- FL 在整个游戏场景上保留一条水平可视带，遮住带外的背景、轨道、舞台血条、按键与光效。分数、连击、判定条和排行榜叠在上方。可视带不随连击或舞台水平位置变化。CPU 渲染 FL 时先完成光效合成，避免分片任务在遮罩上补画亮光。
+
+[CPU 与 GPU 共用的遮罩几何](../../src-tauri/src/render/masks.rs)按画面高度缩放。HD 和 FI 的渐变区约占画面高的 23%，用 65% 线性插值和 35% 平滑插值近似。FL 在 1440 高时亮度峰值约在第 694 行，可视带总高约 291 像素。渐变为近似拟合，GPU 使用[共用精灵着色器](../../src-tauri/src/gpu/mod.rs)，不读取额外皮肤图片。
+
 ### CPU 预览如何读帧
 
 stable 画面由 [StageRenderer::render_cpu](../../src-tauri/src/render/mod.rs) 先把缓存的静态底图复制到复用的画布，再叠画动态内容。lazer 画面由 [RenderSession::collect_lazer_play_frame](../../src-tauri/src/session/lazer.rs) 按当前皮肤、HUD 布局和判定历史生成与 GPU 共用的绘制指令和模糊图层，再由 [lazer_cpu](../../src-tauri/src/render/lazer_cpu.rs) 软件绘制。场景未就绪时显示黑底。两种画面复用同一张不透明画布，[WASM 接口](../../src-tauri/src/wasm.rs) 直接提供 RGBA8 像素，无帧头，也无需把画面另存到输出缓冲。

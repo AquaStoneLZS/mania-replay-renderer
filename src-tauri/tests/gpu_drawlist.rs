@@ -38,6 +38,7 @@ fn params(now: f32, pressed: u16) -> FrameParams {
         stage_pan_x: 0.0,
         pressed,
         hit_elapsed_ms: Vec::new(),
+        masks: Default::default(),
         light_fx: Default::default(),
     hub: None,
     bg_brightness: 1.0,
@@ -864,7 +865,7 @@ fn overhold_pins_the_tail_cap_at_the_line() {
 #[test]
 fn hub_hud_reaches_the_draw_list() {
     use osr_reply_loader::hub::HubSnapshot;
-    use osr_reply_loader::gpu::SpriteBlend;
+    use osr_reply_loader::gpu::{Sprite, SpriteBlend};
     use osr_reply_loader::render::NO_HIT;
 
     let notes = chart_notes("64,192,3000,128,0,3500:0:0:0:");
@@ -1008,6 +1009,17 @@ fn hub_hud_reaches_the_draw_list() {
         .find(|sp| feq(sp.dst[2], 5.25) && feq(sp.dst[3], 13.125))
         .expect("colour fill half length");
     assert!(feq(col.uv[1], 0.5), "art 左边缘(=新底)裁剪 ×hp");
+
+    // The vertical health bar belongs to the stage. Score digits and
+    // combo remain readable outside the flashlight band.
+    p.masks.mods = osr_reply_loader::mods::ReplayMods(osr_reply_loader::mods::bits::FLASHLIGHT);
+    let mut fl = Vec::new();
+    let empty = HashSet::new();
+    build_frame_draw_list(&mut fl, &skin, &notes, &empty, &empty, &empty, &empty, &empty, &p, GPU_TIER_FULL);
+    let index = |sprite: &Sprite| fl.iter().position(|sp| sp == sprite).unwrap();
+    let cover = fl.iter().position(|sp| sp.dst == [0.0, 0.0, 1280.0, 720.0] && sp.uv[3] < 0.0).unwrap();
+    assert!(index(bg) < cover && index(col) < cover);
+    assert!(score_digits.iter().all(|digit| index(digit) > cover));
 }
 
 /// HUD 动画：弹跳/断连重影/追赶显示值经 HubDisplay 到达精灵层。

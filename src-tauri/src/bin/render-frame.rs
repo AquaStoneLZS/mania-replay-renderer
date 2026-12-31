@@ -567,7 +567,25 @@ fn main() -> ExitCode {
             }
         })
         .unwrap_or_default();
+    // The standalone CPU benchmark has no HUD, but HD/FI still follow
+    // the same judgement prefix as the session's cover clock.
+    let mods = replay.as_ref().map(|r| osr_reply_loader::mods::ReplayMods(r.mods)).unwrap_or_default();
+    let mut cover = osr_reply_loader::session::visual_cover::CoverClock::new(text, mods, rate);
+    let mut score = osr_reply_loader::score::ScoreProcessor::default();
+    let mut consumed = 0;
+    let mut masks_at = |processor: Option<&Processor>, time| {
+        use osr_reply_loader::mods::bits;
+        if let Some(proc) = processor.filter(|_| mods.has(bits::HIDDEN | bits::FADE_IN)) {
+            for event in &proc.events[consumed..] {
+                score.process(proc.judge(), std::slice::from_ref(event));
+                cover.record(event.time + notes.rows[0].time, score.current_combo);
+            }
+            consumed = proc.events.len();
+        }
+        cover.at(time)
+    };
     let params = FrameParams {
+        masks: masks_at(processor_opt.as_ref(), now_ms),
         now_ms,
         scroll_px_per_ms,
         canvas_w: width,
@@ -607,7 +625,8 @@ fn main() -> ExitCode {
                     since_key_release_ms: c,
                 }
             });
-            let frame_params = FrameParams {
+            let mut frame_params = FrameParams {
+                masks: Default::default(),
                 now_ms: frame_now,
                 scroll_px_per_ms,
                 canvas_w: width,
@@ -628,6 +647,7 @@ fn main() -> ExitCode {
                 let end = notes.visible_end_row(frame_now, scroll_px_per_ms, horizon);
                 proc.render_sets(now_rel, start, end, &mut hidden, &mut held, &mut reheld, &mut dropped, &mut missed);
             }
+            frame_params.masks = masks_at(processor_opt.as_ref(), frame_now);
             let t1 = std::time::Instant::now();
             renderer.render_into(
                 &notes,

@@ -163,6 +163,7 @@ impl RenderSession {
                 since_key_release_ms,
             },
             hub: Some(self.frame_hud(now_rel, now_ms)),
+            masks: self.cover_clock.at(now_ms),
             ..self.base_frame()
         }
     }
@@ -185,6 +186,7 @@ impl RenderSession {
                 self.processor = Some(self.new_processor(self.judge.clone()));
             }
             self.score.reset_hub();
+            self.cover_clock.reset();
             self.lazer.reset_judgements();
             let rank = self.select.data.as_ref().map_or(0, |data| board::live_index(&data.play_board, 0, &self.player_name));
             self.score.ranks.reset(rank);
@@ -200,6 +202,7 @@ impl RenderSession {
         for ev in &processor.events[self.score.consumed..] {
             self.score.update_meter(&self.judge, self.rate, ev);
             self.score.hub.apply(&self.judge, ev);
+            self.cover_clock.record(ev.time + self.now_offset_ms, self.score.hub.combo());
             if record_hud {
                 self.lazer.record_hud(&self.judge, &self.score.hub, ev, first, self.now_offset_ms);
             }

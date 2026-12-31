@@ -10,6 +10,7 @@ mod selection;
 pub mod settings;
 mod stable;
 mod timing;
+pub mod visual_cover;
 
 #[cfg(test)]
 mod tests;
@@ -89,6 +90,7 @@ pub struct RenderSession {
     missing: Vec<String>,
     /// Recompute the score multiplier on each rule change. Empty for Auto.
     mods: crate::mods::ReplayMods,
+    cover_clock: visual_cover::CoverClock,
     /// The played column of each chart column (`Replay::column_order`).
     columns: Vec<usize>,
     meter_mode: crate::gpu::score_meter::Mode,
@@ -291,6 +293,7 @@ impl RenderSession {
             pressed: 0,
             hit_elapsed_ms: Vec::new(),
             light_fx: crate::render::LightFx::default(),
+            masks: Default::default(),
             bg_brightness: self.bg_brightness.map_or(crate::render::DEFAULT_BG_BRIGHTNESS, |b| b as f32),
             hub: None,
         }

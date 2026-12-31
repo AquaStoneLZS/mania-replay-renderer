@@ -19,10 +19,12 @@
 pub(crate) mod lazer_cpu;
 mod geometry;
 mod light;
+mod masks;
 pub mod scroll;
 
 pub(crate) use geometry::{HoldSpan, StageGeometry};
 use light::LightBlend;
+pub use masks::StageMasks;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -195,6 +197,7 @@ pub struct FrameParams {
     /// `Processor::light_fx_elapsed`): drives the lightingL and stage-light
     /// fades. Empty vecs (test shorthand) disable the fades.
     pub light_fx: LightFx,
+    pub masks: StageMasks,
     /// hub HUD 快照（仅 GPU 管线绘制；决策 D11：hub 只铺 GPU）。None =
     /// hub 关闭（CPU 管线/测试 shorthand）——HUD 精灵整体缺席。
     pub hub: Option<crate::hub::HubSnapshot>,
@@ -703,7 +706,8 @@ impl StageRenderer {
             dropped,
             missed,
             p,
-            split.then_some(&mut lights),
+            // The fullscreen mask must darken the additive lights as well.
+            (split && !p.masks.mods.has(crate::mods::bits::FLASHLIGHT)).then_some(&mut lights),
         );
         self.pending_lights = lights;
         self.frame = Some(pm);
@@ -1294,6 +1298,10 @@ impl StageRenderer {
             }
         }
 
+        if let Some(mask) = p.masks.lanes(&geometry, &self.layout) {
+            mask.blend(pm);
+        }
+
         // --- receptors on top (default KeysUnderNotes: 0) ----------------
         if !self.layout.keys_under_notes {
             self.draw_receptors(pm, &col_x_px, widths, scale, p);
@@ -1401,6 +1409,9 @@ impl StageRenderer {
                     }
                 }
             }
+        }
+        if let Some(mask) = p.masks.flashlight(p.canvas_w, p.canvas_h) {
+            mask.blend(pm);
         }
     }
 
@@ -2030,6 +2041,7 @@ mod tests {
         let params = FrameParams {
             now_ms: 0.0, scroll_px_per_ms: 1.0, canvas_w: 1024, canvas_h: 768,
             stage_centered: false, stage_pan_x: 0.0, pressed: 0, hit_elapsed_ms: vec![],
+            masks: Default::default(),
             light_fx: Default::default(), hub: None, bg_brightness: 0.0,
         };
         let draw = |settings: &str| {
@@ -2242,6 +2254,7 @@ mod tests {
             stage_pan_x: 0.0,
             pressed: 0,
             hit_elapsed_ms: vec![],
+            masks: Default::default(),
             light_fx: Default::default(),
             hub: None,
             bg_brightness: 0.0,

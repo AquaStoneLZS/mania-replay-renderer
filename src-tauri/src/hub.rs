@@ -794,6 +794,10 @@ impl HubCalculator {
         (acc * 10000.0).round() / 100.0
     }
 
+    pub(crate) fn combo(&self) -> i32 {
+        self.combo
+    }
+
     /// 当前 HUD 快照（progress/judgement 由会话层按帧补填）。
     pub fn snapshot(&self) -> HubSnapshot {
         HubSnapshot {

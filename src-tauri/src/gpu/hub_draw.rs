@@ -167,6 +167,14 @@ pub fn draw_hub(
     let stage_right = col_x_px[col_x_px.len() - 1] + widths[widths.len() - 1] as f32 * scale;
     let stage_cx = col_x_px[0] + (stage_right - col_x_px[0]) / 2.0;
 
+    // FL covers the stage-mounted health bar. Keep the normal HUD
+    // stacking order for skins without the fullscreen mask.
+    let flashlight = p.masks.flashlight(p.canvas_w, p.canvas_h);
+    if let Some(mask) = &flashlight {
+        draw_health(out, skin, stage_right, scale, p, hub);
+        out.push(mask.sprite());
+    }
+
     // ---- 分数：8 位前导零、右对齐屏幕右缘、×0.96、定宽（按"5"推进）；
     //      有追赶状态时画显示值（1000ms Out 爬升），否则直绘目标值----
     let score_disp = hub.display.as_ref().map(|d| d.score).unwrap_or(hub.score);
@@ -485,6 +493,31 @@ pub fn draw_hub(
         }
     }
 
+    if flashlight.is_none() {
+        draw_health(out, skin, stage_right, scale, p, hub);
+    }
+
+    // ---- mod 图标行（右上，看回放的布局：全程常驻）----
+    super::mod_icons::draw_row(
+        out,
+        skin,
+        &hub.mod_icons,
+        super::mod_icons::HUD_ROW,
+        p.canvas_w as f32,
+        p.canvas_h as f32,
+        hub.gameplay_elapsed_ms,
+        1.0,
+    );
+}
+
+fn draw_health(
+    out: &mut Vec<Sprite>,
+    skin: &GpuSkin,
+    stage_right: f32,
+    scale: f32,
+    p: &FrameParams,
+    hub: &crate::hub::HubSnapshot,
+) {
     // ---- 血条（stable 实机行为）：
     //      **严格各向等比**——两轴 = 1x 像素 × 0.7 × (canvas_h/768)。
     //      stageScale 恒为 1（stage 高恒为构造默认 480），不参与；位置
@@ -563,18 +596,6 @@ pub fn draw_hub(
             });
         }
     }
-
-    // ---- mod 图标行（右上，看回放的布局：全程常驻）----
-    super::mod_icons::draw_row(
-        out,
-        skin,
-        &hub.mod_icons,
-        super::mod_icons::HUD_ROW,
-        p.canvas_w as f32,
-        p.canvas_h as f32,
-        hub.gameplay_elapsed_ms,
-        1.0,
-    );
 }
 
 fn tex_w_1x(m: &super::GpuTextureMeta) -> f32 {

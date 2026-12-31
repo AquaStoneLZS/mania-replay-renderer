@@ -125,9 +125,13 @@ fn vs(
     let lod = log2(max(shortest, longest / taps));
     let major = select(vec2f(0.0, uv_per_pixel.y), vec2f(uv_per_pixel.x, 0.0), footprint.x >= footprint.y);
     out.sampling = vec4f(lod, taps, major);
-    // Disc sprites (uv.w = DISC_MARK): uv carries the shape, the quad's
-    // own [-1, 1] square is the position, taps = -1 flags the fragment path.
-    if uv.w <= -999.0 {
+    // Analytic sprites encode the shape in uv and use negative tap counts.
+    if uv.w == -2000.0 {
+        // The two ramp coordinates are evaluated at the top and bottom edges.
+        out.uv = vec2f(mix(uv.x, uv.y, c.y), uv.z);
+        out.sampling = vec4f(0.0, -2.0, 0.0, 0.0);
+    } else if uv.w <= -999.0 {
+        // Disc: the quad's own [-1, 1] square is the position.
         out.uv = c * 2.0 - 1.0;
         out.sampling = vec4f(uv.x, -1.0, uv.y, uv.z);
     }
@@ -172,6 +176,15 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     let aa = fwidth(in.uv).x;
     let lod = in.sampling.x;
     let taps = in.sampling.y;
+    if taps == -2.0 {
+        // Mirror render::masks::Mask::coverage. FL has two linear slopes,
+        // HD/FI have one softened edge and an opaque region.
+        if in.uv.y < 0.0 {
+            return in.tint * clamp(abs(in.uv.x) + in.uv.y, 0.0, 1.0);
+        }
+        let t = clamp(in.uv.x, 0.0, 1.0);
+        return in.tint * mix(t, smoothstep(0.0, 1.0, t), in.uv.y);
+    }
     if taps < 0.0 {
         return in.tint * disc_coverage(in.uv, in.sampling.x, in.sampling.z, in.sampling.w, aa);
     }
@@ -292,6 +305,7 @@ pub const SLOT_STATIC: u32 = 1;
 /// span (turns, clockwise from 12 o'clock) and the inner radius as a
 /// fraction of the outer. See [`drawlist::disc_sprite`].
 pub const DISC_MARK: f32 = -1000.0;
+pub(crate) const MASK_MARK: f32 = -2000.0;
 
 /// WebGPU texture-copy row alignment (`COPY_BYTES_PER_ROW_ALIGNMENT`): the
 /// `bytes_per_row` of every MULTI-ROW texture copy must be a multiple of

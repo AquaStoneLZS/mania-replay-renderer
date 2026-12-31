@@ -169,6 +169,7 @@ impl RenderSession {
             render_mode: RenderMode::Stable,
             missing,
             mods,
+            cover_clock: super::visual_cover::CoverClock::new(chart_text, mods, rate),
             columns,
             meter_mode: Default::default(),
             meter_size: 1.0,

@@ -490,6 +490,12 @@ pub fn build_frame_draw_list(
         .filter(|s| s.dst[1] < canvas_h && s.dst[1] + s.dst[3] > 0.0)
         .count();
 
+    if tier == GPU_TIER_FULL {
+        if let Some(mask) = p.masks.lanes(&geometry, layout) {
+            out.push(mask.sprite());
+        }
+    }
+
     // --- receptors on top (default KeysUnderNotes: 0) ---------------------
     if !layout.keys_under_notes {
         push_receptors(out, skin, layout, &col_x_px, widths, scale, p);
@@ -581,11 +587,13 @@ pub fn build_frame_draw_list(
         }
     }
 
-    // --- hub HUD（分数/combo/判定显示/血条/acc+进度盘）--------------------
-    // 仅 GPU 管线（hub 只铺 GPU）；hub: None（CPU/测试）→ 整体缺席。
-    // 屏幕空间层，永远在轨道本体之上。
+    // With the HUD present, its health bar goes under the fullscreen mask.
     if let Some(hub) = &p.hub {
         super::hub_draw::draw_hub(out, skin, layout, &col_x_px, widths, scale, p, hub, !held.is_empty());
+    } else if tier == GPU_TIER_FULL {
+        if let Some(mask) = p.masks.flashlight(p.canvas_w, p.canvas_h) {
+            out.push(mask.sprite());
+        }
     }
     notes_on_canvas
 }
