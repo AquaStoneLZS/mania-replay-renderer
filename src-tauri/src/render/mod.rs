@@ -18,8 +18,10 @@
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod lazer_cpu;
 mod geometry;
+pub(crate) mod stage;
 mod light;
 mod masks;
+pub(crate) mod notes;
 pub mod scroll;
 
 pub(crate) use geometry::{HoldSpan, StageGeometry};
@@ -31,7 +33,8 @@ use std::sync::Arc;
 
 use tiny_skia::{Color, FilterQuality, Paint, Pixmap, PixmapPaint, Transform};
 
-use crate::judge::{NoteCell, NoteData};
+use crate::judge::NoteData;
+use notes::{Body, Cap, Part};
 use crate::skin::{ElementKind, LoadedSkin};
 
 /// osu! playfield height in skin coordinates. `pub(crate)`: the GPU
@@ -964,516 +967,89 @@ impl StageRenderer {
 
         let geometry = StageGeometry::new(&self.layout, p, p.canvas_w, p.canvas_h);
         let col_x_px = geometry.column_positions();
-        let scale = geometry.scale;
-        let widths = &geometry.widths;
-
-        // --- stage light (pressed column glow) -----------------------------
-        // Geometry per lazer LegacyColumnBackground: width = the column,
-        // height = the texture's own (1x px / 1.6 units), BOTTOM edge on
-        // LightPosition (top-measured like HitPosition) — NOT the full
-        // canvas. Press: instant full bright; release: 250ms fade + vertical
-        // squash toward the bottom edge (lazer's hardcoded 250ms; lazer
-        // source's own TODO suspects stable uses 40000/BPM — not yet
-        // confirmed against live stable).
-        // Missing art draws nothing (multiplicative fallback would darken
-        // the column; stable falls back to default-skin art we don't ship).
-        if let Some(tex) = self.texture_anim(&ElementKind::StageLight, p.now_ms) {
-            if tex.paints_any {
-                if let Some(src) = tex.pixmap.as_ref() {
-                    let tex_h_1x = src.height() as f32 / if tex.is2x { 2.0 } else { 1.0 };
-                    let full_h = tex_h_1x / 1.6 * scale;
-                    let bottom = self.layout.light_position as f32 * scale;
-                    for (k, &x) in col_x_px.iter().enumerate() {
-                        let (alpha, squash) = if (p.pressed >> k) & 1 == 1 {
-                            (1.0, 1.0)
-                        } else {
-                            match p.light_fx.since_key_release_ms.get(k).copied() {
-                                Some(t) if t < 250.0 => (1.0 - t / 250.0, 1.0 - t / 250.0),
-                                _ => continue,
-                            }
-                        };
-                        let h = full_h * squash;
-                        if h >= 0.5 {
-                            blend_light(
-                                pm,
-                                src,
-                                x,
-                                bottom - h,
-                                widths[k] as f32 * scale,
-                                h,
-                                LightBlend::Multiplicative,
-                                alpha,
-                            );
-                        }
+        use stage::Op;
+        let mut scratch = self.scratch.take();
+        let tile = [0, 0, pm.width() as usize, pm.height() as usize];
+        stage::walk(
+            &self.layout, &geometry, &col_x_px, p, notes, held, reheld, true,
+            |kind, time| {
+                let t = self.texture_anim(kind, time)?;
+                let (width, height) = t.pixmap.as_ref().map_or((0, 0), |src| (src.width(), src.height()));
+                Some(stage::Image {
+                    texture: t, width, height, is2x: t.is2x, paints: t.paints_any, fallback: t.fallback,
+                })
+            },
+            |op| match op {
+                Op::Block(color, [x, y, w, h]) => fill_block(pm, x, y, w, h, color),
+                Op::Texture(t, [x, y, w, h]) => draw_texture_scaled(pm, t, x, y, w, h),
+                Op::Notes => self.draw_notes(pm, &geometry, &col_x_px, p, notes,
+                    hidden, held, reheld, dropped, missed, &mut scratch),
+                Op::ColumnLight(t, [x, y, w, h], alpha) => {
+                    if let Some(src) = &t.pixmap {
+                        blend_light(pm, src, x, y, w, h, LightBlend::Multiplicative, alpha);
                     }
                 }
-            }
-        }
-
-        // --- receptors (KeysUnderNotes: 1 → under the notes) -------------
-        if self.layout.keys_under_notes {
-            self.draw_receptors(pm, &col_x_px, widths, scale, p);
-        }
-
-        // --- barlines (measure lines) ------------------------------------
-        // Under everything dynamic (stable draws them into the playfield
-        // below notes/receptors): full stage width, pure ColourBarline
-        // rects scrolling with the notes. Height: wiki default 1.2 — the
-        // one size key consumed WITHOUT the stable ×1.6 (lazer stores it
-        // raw in the 768-unit stage) → /1.6 in our 480-unit space.
-        // Centre-anchored on the note-scroll formula; like notes, lines
-        // past the judgement line keep falling off the canvas bottom.
-        let bl_h = (self.layout.barline_height / 1.6 * scale).max(1.0);
-        let lc = self.layout.barline_colour;
-        let hit_u = self.layout.hit_position as f32;
-        let sp = p.scroll_px_per_ms;
-        // SV: distance-domain window + position (ΔD in normalized units,
-        // ×sp = px).
-        let now_f = p.now_ms as f64;
-        let first_bl = notes.barlines.partition_point(|&t| {
-            notes.scroll.dist_between(now_f, t) * (sp as f64)
-                < hit_u as f64 - p.canvas_h as f64 / scale as f64 - bl_h as f64
-        });
-        let stage_l = col_x_px[0];
-        let stage_r = col_x_px[col_x_px.len() - 1] + widths[widths.len() - 1] as f32 * scale;
-        for &t in &notes.barlines[first_bl..] {
-            let cy = (hit_u - notes.scroll.dist_between(now_f, t) as f32 * sp) * scale;
-            if cy < -bl_h {
-                break;
-            }
-            fill_block(pm, stage_l, cy - bl_h / 2.0, stage_r - stage_l, bl_h, lc);
-        }
-
-        // --- notes -------------------------------------------------------
-        // Column x positions (px) were computed in the background walk.
-        let height_width = self.layout.note_height_width(widths) * scale;
-        let speed = p.scroll_px_per_ms;
-        let first_visible = notes.first_visible_row(p.now_ms, speed, self.layout.hit_position as f32);
-        // Upper bound: past this row time the head is more than a full
-        // screen above the canvas top — its draws (and everything later,
-        // rows being time-sorted) would be rejected off-screen. 2x
-        // playfield of margin absorbs any cap aspect.
-        let horizon_units = self.layout.hit_position as f32
-            + p.canvas_h as f32 / scale
-            + 2.0 * PLAYFIELD_H;
-        // SV: rows are placed by scroll DISTANCE (normalized ΔD × speed =
-        // 480-units); a uniform chart's map is a single constant segment,
-        // making ΔD == Δt — i.e. the plain linear model.
-        let units_per_norm = speed;
-        let now_f = p.now_ms as f64;
-        let dist_row = |t: f32| notes.scroll.dist_between(now_f, t as f64) as f32;
-        for (ri, row) in notes.rows.iter().enumerate().skip(first_visible) {
-            if dist_row(row.time) * units_per_norm > horizon_units {
-                break;
-            }
-            for (k, cell) in row.cells.iter().enumerate() {
-                let is_hold_head = *cell == NoteCell::HoldHead;
-                if *cell == NoteCell::Nothing || *cell == NoteCell::HoldTail {
-                    continue;
-                }
-                let is_hidden = hidden.contains(&(ri, k));
-                // A hidden tap is skipped on hit. LN heads are NOT (yet):
-                // the head sprite lives from its hit until the hold ENDS —
-                // pinned at the line while cleanly held, falling freely
-                // before its time. Once the hold is over (tail finished →
-                // vanishes entirely; released/re-grabbed → head stays gone)
-                // the branches below decide; nothing scrolls out finished.
-                if is_hidden && !is_hold_head {
-                    continue;
-                }
-                let col_w = widths[k] as f32 * scale;
-                let col_x = col_x_px[k];
-                // miss 灰化：caps 按（未命中且过各自晚窗的）视觉 miss
-                // 集合；LN body/tail 还看断连（dropped，stable hold break
-                // 同灰）与尾件 formal miss。重抓 latched 头由后续闸门隐藏，
-                // 灰分支不会画到它。
-                let dropped_note = dropped.contains(&(ri, k));
-                let head_missed = missed.contains(&(ri, k));
-                let tail_missed = notes.tail_row[ri][k] >= 0
-                    && missed.contains(&(notes.tail_row[ri][k] as usize, k));
-                let body_gray = dropped_note || head_missed || tail_missed;
-
-                // Head Y. Notes FALL: a future note sits ABOVE the line
-                // (smaller y); ANCHOR = the cap's BOTTOM edge (the hit
-                // moment is when the bottom touches the judgement line).
-                // Free fall is the single source of truth for every LN
-                // state: a cleanly-held head clamps at the line (an early
-                // press keeps falling to it and freezes there, a late
-                // press snaps back up to it — min() does both); a dropped
-                // or re-grabbed head never clamps and keeps falling past
-                // the line (stable keeps that free-fall position — lazer's
-                // sticky `DroppedHoldAfter` matches it).
-                let head_free_units = self.layout.hit_position as f32
-                    - dist_row(row.time) * units_per_norm;
-                let holding = held.contains(&(ri, k));
-                let reheld_note = reheld.contains(&(ri, k));
-                // A released hold's head sprite is gone for good (caught
-                // once, then dropped — stable behaviour: a released
-                // short LN reads as "hit then vanished", not a falling
-                // head); body and tail keep free-falling. Same never-return
-                // rule as the re-grabbed head; a PLAIN missed head stays
-                // visible (that fall IS stable's miss look).
-                // Releasing WITHIN the tail window (ReleaseAccepted) and
-                // overholding finish the hold without changing its look:
-                // stable keeps the head pinned at the line and the body
-                // shrinking until the tail reaches the line, where the
-                // whole LN vanishes (stable behaviour: releasing ~100ms
-                // early reads IDENTICAL to holding; the release itself is
-                // invisible). Same clamp as holding, gated on "head was
-                // hit + tail still above the line + no never-return latch"
-                // -- past the line the vanish branch below takes over.
-                let settle_pending = is_hold_head
-                    && is_hidden
-                    && !reheld_note
-                    && !dropped_note
-                    && notes
-                        .tail_time(ri, k)
-                        .map_or(false, |t| t > p.now_ms);
-                let head_y_units = if holding || settle_pending {
-                    head_free_units.min(self.layout.hit_position as f32)
-                } else {
-                    head_free_units
-                };
-                let head_y = head_y_units * scale;
-                let head_cap = Cap {
-                    x: col_x,
-                    bottom: head_y,
-                    width: col_w,
-                    height_width,
-                };
-                if is_hold_head {
-                    // Body spans head → tail (drawn even when the head is
-                    // hidden, as long as the hold is being held).
-                    if let Some(tail_t) = notes.tail_time(ri, k) {
-                        // COMPLETED hold: the head was hit (hidden) and the
-                        // tail has reached the line with no latching state
-                        // (held/regrabbed/dropped) keeping the sprite up —
-                        // stable makes the whole LN vanish the moment its
-                        // tail finishes (holds read as "hit then GONE";
-                        // without this they would keep scrolling out and
-                        // every short hold would look like a miss). A
-                        // released hold
-                        // latches `dropped` and its remnant keeps falling;
-                        // a missed head never entered `hidden` and falls
-                        // visibly — both stay on the fall path.
-                        if is_hidden && !holding && !reheld_note && !dropped_note && tail_t <= p.now_ms {
-                            continue;
+                Op::Glow(t, rect, alpha) => {
+                    let Some(src) = &t.pixmap else { return };
+                    if let Some(lights) = deferred.as_mut() {
+                        if light::bounds(tile, rect, alpha).is_some() {
+                            lights.push(PendingLight { src: Arc::clone(src), rect, alpha });
                         }
-                        let mut tail_y_units = self.layout.hit_position as f32
-                            - dist_row(tail_t) * units_per_norm;
-                        // Overhold: while the key stays down past the tail
-                        // time, stable eats the LN at the judgement line —
-                        // body shrinks onto the line and the tail cap STOPS
-                        // there, never falling to the stage bottom (lazer
-                        // PR #9909 "As per stable"; ppy/osu#8754). Without
-                        // the clamp the tail cap scrolls past the line and
-                        // pokes out under the receptor on skins with
-                        // visible tail art.
-                        // Re-held/deep-dropped tails have no completion
-                        // standing and keep free-falling (deliberate).
-                        if holding {
-                            tail_y_units = tail_y_units.min(self.layout.hit_position as f32);
-                        }
-                        let tail_y = tail_y_units * scale;
-                        // Take the resident scratch out of self up front:
-                        // the texture lookups below borrow self immutably
-                        // and must not overlap the &mut scratch — it goes
-                        // back after the last texture use.
-                        let mut scratch = self.scratch.take();
-                        // Match the seam to the current animation frame's
-                        // height. Undecoded caps use a 1:1 source aspect.
-                        // A missing tail with no head fallback draws no cap.
-                        let head_tex = self
-                            .texture_anim(&ElementKind::NoteHead { column: k }, p.now_ms)
-                            .or_else(|| self.texture_anim(&ElementKind::Note { column: k }, p.now_ms));
-                        let head_cap_h = head_tex.map_or(height_width, |t| cap_height_px(t, height_width));
-                        let tail_tex = self
-                            .texture_anim(&ElementKind::NoteTail { column: k }, p.now_ms)
-                            .or_else(|| self.texture_anim(&ElementKind::NoteHead { column: k }, p.now_ms));
-                        let tail_cap_h = tail_tex.map_or(0.0, |t| cap_height_px(t, height_width));
-                        // Seam semantics (lazer DrawableHoldNote + interlude
-                        // Playfield.fs): the body reaches half a cap INTO
-                        // each cap's vertical midline (+1px against
-                        // anti-alias gaps); the caps drawn later cover the
-                        // overlap. Same expression held or falling (a held
-                        // head_y stays pinned at the HitPosition). The
-                        // reach-under only while the cap can actually COVER
-                        // it: a fully transparent or sub-pixel cap texture
-                        // (投皮 skins hide the tail behind a 1×1 / 128×1
-                        // transparent image) would leave the overlap band
-                        // exposed, showing the previous body tile's bottom
-                        // slice as a stray line/rectangle above the tail
-                        // anchor — there the body stops
-                        // exactly at the anchor, as stable shows it.
-                        let tail_covers = tail_tex.is_some_and(|t| t.covers_seam(tail_cap_h));
-                        // A re-grabbed or released hold's head sprite is
-                        // gone, so it can not cover the body's reach-under
-                        // even if its texture would.
-                        let head_covers = !reheld_note
-                            && !dropped_note
-                            && head_tex.map_or(head_cap_h.is_finite(), |t| t.covers_seam(head_cap_h));
-                        let true_top = tail_y.min(head_y);
-                        let span = HoldSpan::new(
-                            head_y, tail_y, head_covers.then_some(head_cap_h), tail_covers.then_some(tail_cap_h),
-                            (holding || settle_pending) && !body_gray,
-                        );
-                        let clip_top = span.body_top.max(0.0);
-                        let clip_bottom = span.body_bottom.min(p.canvas_h as f32);
-                        if clip_bottom > clip_top {
-                            // Body frames play from the hold's head time and
-                            // only while the hold is down (lazer
-                            // LegacyBodyPiece: IsPlaying gated on IsHolding,
-                            // GotoFrame(0) on release) — anything else
-                            // freezes frame 0. settle_pending (accepted
-                            // early release) reads identical to holding in
-                            // stable, so its animation keeps playing.
-                            let body_playing = holding || reheld_note || settle_pending;
-                            let body_elapsed = if body_playing { p.now_ms - row.time } else { 0.0 };
-                            match self.texture_anim(&ElementKind::NoteBody { column: k }, body_elapsed)
-                            {
-                                Some(t) => draw_hold_body(
-                                    pm,
-                                    t,
-                                    col_x,
-                                    col_w,
-                                    clip_top,
-                                    clip_bottom,
-                                    true_top,
-                                    head_y,
-                                    self.layout.note_body_style,
-                                    &mut scratch,
-                                    body_gray,
-                                ),
-                                None => {
-                                    let fb = if body_gray { gray_rgba([120, 60, 200, 255]) } else { [120, 60, 200, 255] };
-                                    fill_block(pm, col_x, clip_top, col_w, clip_bottom - clip_top, fb)
-                                }
-                            }
-                            // Tail cap on the tail time; stable draws the
-                            // sprite whenever it's on screen (tiny-skia
-                            // clips) — gating on the head's position would
-                            // hide falling tails while the head is still
-                            // below the canvas bottom. Flip = v2.5+ engine
-                            // default, key-gated and version-gated.
-                            if let Some(t) = tail_tex {
-                                let tail_cap = Cap { bottom: tail_y, ..head_cap };
-                                if span.tail_bottom < tail_y {
-                                    draw_clipped_tail(pm, t, tail_cap, self.layout.note_tail_flipped, span.tail_bottom);
-                                } else {
-                                    draw_note_cap_maybe_gray(pm, t, tail_cap, self.layout.note_tail_flipped, body_gray);
-                                }
-                            }
-                        }
-                        self.scratch = scratch;
-                    }
-                    // Head cap: visible while the head is alive — pinned at
-                    // the line while cleanly held, falling with the body
-                    // before its time. Gone for good once the hold is
-                    // released or re-grabbed (dropped_note / reheld_note;
-                    // stable behaviour, see the dropped_note comment above).
-                    if !reheld_note && !dropped_note {
-                        let img = self
-                            .texture_anim(&ElementKind::NoteHead { column: k }, p.now_ms)
-                            .or_else(|| self.texture_anim(&ElementKind::Note { column: k }, p.now_ms));
-                        let fallback = Texture {
-                            pixmap: None,
-                            fallback: [220, 90, 160, 255],
-                            is2x: false,
-                            opaque_ratio: 1.0,
-                            paints_any: true,
-                        };
-                        draw_note_cap_maybe_gray(pm, img.unwrap_or(&fallback), head_cap, false, head_missed);
-                    }
-                } else {
-                    let img = self.texture_anim(&ElementKind::Note { column: k }, p.now_ms);
-                    let fallback = Texture {
-                        pixmap: None,
-                        fallback: [220, 90, 160, 255],
-                        is2x: false,
-                        opaque_ratio: 1.0,
-                        paints_any: true,
-                    };
-                    draw_note_cap_maybe_gray(pm, img.unwrap_or(&fallback), head_cap, false, head_missed);
-                }
-            }
-        }
-
-        if let Some(mask) = p.masks.lanes(&geometry, &self.layout) {
-            mask.blend(pm);
-        }
-
-        // --- receptors on top (default KeysUnderNotes: 0) ----------------
-        if !self.layout.keys_under_notes {
-            self.draw_receptors(pm, &col_x_px, widths, scale, p);
-        }
-
-        // The stage foreground covers notes and keys, below hit lighting.
-        if let Some(tex) = self.texture_anim(&ElementKind::StageBottom, p.now_ms) {
-            if let Some(src) = &tex.pixmap {
-                let [x, y, w, h] = geometry.stage_bottom(src.width(), src.height(), tex.is2x, self.layout.upside_down);
-                draw_texture_scaled(pm, tex, x, y, w, h);
-            }
-        }
-
-        // --- hit/hold lighting (lightingN / lightingL) --------------------
-        // Additive glows centred on the column × judgement-line point
-        // (lazer LegacyHitExplosion / LegacyBodyPiece). Size = texture's
-        // own 1x width through `ManiaLayout::light_draw_units` (pixel-
-        // verified against stable: the base is the texture, NOT the
-        // column). N: one-shot
-        // 80ms-in / 120ms-out over a 200ms window on the column's last
-        // real hit (judge::hit_elapsed clock). L: 80ms fade-in on the hold
-        // start edge, looping while held (held ∪ reheld — lazer's IsHolding
-        // survives a re-grab), 120ms fade-out on the release edge with the
-        // frame clock frozen there; re-trigger restarts both clocks
-        // (ClearTransforms + GotoFrame(0) parity). Same no-fallback rule
-        // as the stage light. Mirror of the GPU list block.
-        {
-            let tile = [0, 0, pm.width() as usize, pm.height() as usize];
-            let mut glow = |src: &Arc<Pixmap>, rect: [f32; 4], alpha: f32| {
-                if let Some(lights) = deferred.as_mut() {
-                    if light::bounds(tile, rect, alpha).is_some() {
-                        lights.push(PendingLight { src: Arc::clone(src), rect, alpha });
-                    }
-                } else {
-                    let [x, y, w, h] = rect;
-                    blend_light(pm, src, x, y, w, h, LightBlend::Additive, alpha);
-                }
-            };
-            let hit_y_px = self.layout.hit_position as f32 * scale;
-            let mut holding = vec![false; self.keys];
-            for &(_, k) in held.iter().chain(reheld.iter()) {
-                if k < self.keys {
-                    holding[k] = true;
-                }
-            }
-            for (k, &x) in col_x_px.iter().enumerate() {
-                let col_w = widths[k] as f32 * scale;
-                let centre_x = x + col_w / 2.0;
-                if let Some(&elapsed) = p.hit_elapsed_ms.get(k) {
-                    if elapsed < 200.0 {
-                        if let Some(tex) = self.texture_anim(&ElementKind::LightingN, elapsed) {
-                            if tex.paints_any {
-                                if let Some(src) = tex.pixmap.as_ref() {
-                                    let alpha = ((elapsed / 80.0).min(1.0)
-                                        * ((200.0 - elapsed) / 120.0).min(1.0))
-                                    .clamp(0.0, 1.0);
-                                    let tex_w_1x = src.width() as f32
-                                        / if tex.is2x { 2.0 } else { 1.0 };
-                                    let w = self.layout.light_draw_units(
-                                        tex_w_1x,
-                                        self.layout.lighting_n_width.get(k).copied().unwrap_or(0.0),
-                                        k,
-                                    ) * scale;
-                                    let h = if src.width() > 0 {
-                                        w * src.height() as f32 / src.width() as f32
-                                    } else {
-                                        w
-                                    };
-                                    glow(src, [centre_x - w / 2.0, hit_y_px - h / 2.0, w, h], alpha);
-                                }
-                            }
-                        }
+                    } else {
+                        let [x, y, w, h] = rect;
+                        blend_light(pm, src, x, y, w, h, LightBlend::Additive, alpha);
                     }
                 }
-                // L: held → fade in on the start edge; released → fade out
-                // on the release edge (frame frozen at that instant).
-                let since_start =
-                    p.light_fx.since_hold_start_ms.get(k).copied().unwrap_or(f32::MAX);
-                let since_rel =
-                    p.light_fx.since_hold_release_ms.get(k).copied().unwrap_or(f32::MAX);
-                let (alpha, frame_elapsed) = if holding[k] && since_start.is_finite() {
-                    ((since_start / 80.0).min(1.0), since_start)
-                } else if !holding[k] && since_rel < 120.0 && since_start.is_finite() {
-                    (1.0 - since_rel / 120.0, (since_start - since_rel).max(0.0))
-                } else {
-                    continue;
-                };
-                if let Some(tex) = self.texture_anim(&ElementKind::LightingL, frame_elapsed) {
-                    if tex.paints_any {
-                        if let Some(src) = tex.pixmap.as_ref() {
-                            let tex_w_1x =
-                                src.width() as f32 / if tex.is2x { 2.0 } else { 1.0 };
-                            let w = self.layout.light_draw_units(
-                                tex_w_1x,
-                                self.layout.lighting_l_width.get(k).copied().unwrap_or(0.0),
-                                k,
-                            ) * scale;
-                            let h = if src.width() > 0 {
-                                w * src.height() as f32 / src.width() as f32
-                            } else {
-                                w
-                            };
-                            glow(src, [centre_x - w / 2.0, hit_y_px - h / 2.0, w, h], alpha);
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(mask) = p.masks.flashlight(p.canvas_w, p.canvas_h) {
-            mask.blend(pm);
-        }
+                Op::Cover(mask) | Op::Hud(Some(mask)) => mask.blend(pm),
+                Op::Warnings | Op::Hud(None) => {}
+            },
+        );
+        self.scratch = scratch;
     }
 
-    /// Receptor walk (content stretched into a column-width square,
-    /// texture BOTTOM at the playfield bottom 480u). Call order against the
-    /// note walk is the skin's call: wiki `KeysUnderNotes` — "Should the
-    /// keys be covered by notes when passing them?" (default 0).
-    fn draw_receptors(&self, pm: &mut Pixmap, col_x_px: &[f32], widths: &[f32], scale: f32, p: &FrameParams) {
-        for k in 0..self.keys {
-            let col_w = widths[k] as f32 * scale;
-            let col_x = col_x_px[k];
-            let pressed = (p.pressed >> k) & 1 == 1;
-            let kind = if pressed {
-                ElementKind::KeyDown { column: k }
-            } else {
-                ElementKind::Key { column: k }
-            };
-            // Receptor frames loop on the chart clock (same rule as notes;
-            // neither stable nor lazer restart the key animation on press).
-            let img = self.texture_anim(&kind, p.now_ms);
-            // Receptor placement (lazer LegacyKeyArea — the stable-faithful
-            // MIT reference; its decoder cites stable's SkinMania.cs): the
-            // texture rect's BOTTOM sits on the playfield bottom (480u, NOT
-            // the hit position), the texture renders at NATIVE texel scale
-            // vertically (1 texel(1x) = 1/1.6 playfield units — the ini
-            // 480-baseline world ×1.6 = the 768-unit stage; scale/1.6
-            // converts), width stretches to the column. NO content-span
-            // stretching: skins pad receptor textures deliberately and the
-            // padding hangs past the stage bottom, landing the visible ring
-            // just above the judgement line (bottom padding 37u / 26.5u /
-            // 40u on three measured skins → rings at ≈685/695/682px@720,
-            // 1–5 units above the line). A column-square stretch floats
-            // such receptors most of a column too high.
-            let disp_h = match img.and_then(|t| t.pixmap.as_ref()) {
-                Some(src) => {
-                    let div = if img.unwrap().is2x { 2.0 } else { 1.0 };
-                    src.height() as f32 / div * (scale / 1.6)
+    #[allow(clippy::too_many_arguments)]
+    fn draw_notes(
+        &self,
+        pm: &mut Pixmap,
+        geometry: &StageGeometry,
+        col_x_px: &[f32],
+        p: &FrameParams,
+        notes: &NoteData,
+        hidden: &HashSet<(usize, usize)>,
+        held: &HashSet<(usize, usize)>,
+        reheld: &HashSet<(usize, usize)>,
+        dropped: &HashSet<(usize, usize)>,
+        missed: &HashSet<(usize, usize)>,
+        scratch: &mut Option<Pixmap>,
+    ) {
+        let fallback = Texture {
+            pixmap: None,
+            fallback: [220, 90, 160, 255],
+            is2x: false,
+            opaque_ratio: 1.0,
+            paints_any: true,
+        };
+        notes::walk(
+            &self.layout, geometry, col_x_px, p, notes, hidden, held, reheld, dropped, missed, true,
+            |kind, time| self.texture_anim(kind, time),
+            |t| t.pixmap.as_ref().map(|img| (img.height() as f32 / img.width() as f32, t.opaque_ratio)),
+            |part| match part {
+                Part::Cap { image, cap, limit, flipped, gray } => {
+                    let t = image.unwrap_or(&fallback);
+                    if limit < cap.bottom {
+                        draw_clipped_tail(pm, t, cap, flipped, limit);
+                    } else {
+                        draw_note_cap_maybe_gray(pm, t, cap, flipped, gray);
+                    }
                 }
-                None => col_w, // fallback block: square
-            };
-            let bottom_screen = PLAYFIELD_H * scale;
-            match img {
-                Some(t) => {
-                    draw_texture_scaled(
-                        pm,
-                        t,
-                        col_x,
-                        bottom_screen - disp_h,
-                        col_w,
-                        disp_h,
-                    );
+                Part::Body { image: Some(t), body, gray } => draw_hold_body(pm, t, body, scratch, gray),
+                Part::Body { image: None, body, gray } => {
+                    let color = [120, 60, 200, 255];
+                    fill_block(pm, body.x, body.top, body.width, body.bottom - body.top,
+                        if gray { gray_rgba(color) } else { color });
                 }
-                None => fill_block(
-                    pm,
-                    col_x,
-                    bottom_screen - disp_h,
-                    col_w,
-                    disp_h,
-                    if pressed { [80, 160, 255, 255] } else { [40, 40, 48, 255] },
-                ),
-            }
-        }
+            },
+        );
     }
 }
 
@@ -1533,17 +1109,6 @@ fn tint_gray_texture(t: &mut Texture) {
         }
     }
     t.fallback = gray_rgba(t.fallback);
-}
-
-/// A tap or hold cap meets the judgement line at its bottom edge.
-/// Its width follows the column. Its height is the shared reference
-/// width times the texture's height-to-width ratio.
-#[derive(Clone, Copy)]
-struct Cap {
-    x: f32,
-    bottom: f32,
-    width: f32,
-    height_width: f32,
 }
 
 /// Cull before a miss can clone and tint the entire image. Leave a pixel
@@ -1638,20 +1203,6 @@ fn cap_height_px(tex: &Texture, height_width: f32) -> f32 {
 }
 
 impl Texture {
-    /// Whether a cap drawn from this texture can cover the body's seam
-    /// overlap: decoded content with NEGLIGIBLE-coverage-proof opacity AND
-    /// a real (≥2px) drawn height. 投皮 skins hide the tail behind a fully
-    /// transparent 1×1 / 128×1 image (or a big canvas with a single stray
-    /// texel — an "any opaque pixel" test is fooled by exactly that), so
-    /// the judgement is a COVERAGE RATIO: ≥ 0.25 counts as covering,
-    /// calibrated on the available real skins (a measured skin ≈ 0.8,
-    /// troll tails ≈ 0). Sparse-outline caps below it would lose the
-    /// ±1px reach-under — a 1px seam risk traded against a 50px troll
-    /// band; recalibrate if such a skin shows up (docs/dev/pitfalls §4/§5).
-    fn covers_seam(&self, height: f32) -> bool {
-        height.is_finite() && (self.pixmap.is_none() || (self.opaque_ratio >= 0.25 && height >= 2.0))
-    }
-
     /// Whether painting this texture can change any pixel: an undecoded
     /// texture paints its opaque fallback block, but a decoded fully
     /// transparent one (投皮 tails) is a no-op — the whole draw call can be
@@ -1721,20 +1272,14 @@ fn draw_note_cap_vflip(pm: &mut Pixmap, tex: &Texture, cap: Cap) {
 /// visual tail would jump once the tail enters the screen. With the head
 /// held at the hit line, mode 1 keeps flowing down and is clipped at the
 /// body end while mode 2 freezes at the line.
-#[allow(clippy::too_many_arguments)]
 fn draw_hold_body(
     pm: &mut Pixmap,
     t: &Texture,
-    x: f32,
-    w: f32,
-    clip_top: f32,
-    clip_bottom: f32,
-    phase_tail: f32,
-    phase_head: f32,
-    style: i32,
+    body: Body,
     scratch: &mut Option<Pixmap>,
     gray: bool,
 ) {
+    let Body { x, width: w, top: clip_top, bottom: clip_bottom, .. } = body;
     if clip_bottom <= clip_top || w <= 0.0 {
         return;
     }
@@ -1754,9 +1299,16 @@ fn draw_hold_body(
     // Tiles are rastered into a body-sized scratch pixmap so a tile taller
     // than the body clips at `bottom` (stable clips the body sprite to the
     // hold's extent) instead of spilling past the head cap / receptors.
-    let scratch_h = clip_bottom - clip_top;
+    // Select destination pixel centres in [top, bottom). Rounding the
+    // origin and independently rounding the height up can paint one row
+    // beyond the judgement line when a transparent cap exposes the body.
+    let first = (clip_top - 0.5).ceil();
+    let end = (clip_bottom - 0.5).ceil();
+    let want_h = (end - first) as u32;
+    if want_h == 0 {
+        return;
+    }
     let want_w = (w.ceil() as u32).max(1);
-    let want_h = (scratch_h.ceil() as u32).max(1);
     // Reuse the resident scratch across holds and frames (grow-only);
     // clear before use instead of trusting the tile loops' coverage.
     if scratch
@@ -1777,40 +1329,7 @@ fn draw_hold_body(
         return;
     };
     region.data_mut().fill(0);
-    let mut tile = |y, h| draw_scaled_pixels(&mut region, src, 0.0, y, w, h);
-    match style {
-        0 => tile(0.0, scratch_h),
-        1 => {
-            // Tile 0's top at the (unclipped) tail end; step back up first
-            // so the cap-overlap sliver above the anchor stays tiled.
-            let mut y = phase_tail - clip_top;
-            while y > 0.0 {
-                y -= tile_h;
-            }
-            // Keep the exact sequence of floating-point additions for
-            // phase, but avoid rasterising tiles fully above the scratch.
-            let span = tile_h / src.height() as f32 * src.height() as f32;
-            while y + span < -1.0 {
-                y += tile_h;
-            }
-            while y < scratch_h {
-                tile(y, tile_h);
-                y += tile_h;
-            }
-        }
-        _ => {
-            // Last tile's bottom edge at the (unclipped) head end; tiles
-            // past the scratch edge are clipped, keeping the anchor intact.
-            let mut lower = phase_head - clip_top;
-            while lower - tile_h > want_h as f32 + 1.0 {
-                lower -= tile_h;
-            }
-            while lower > 0.0 {
-                tile(lower - tile_h, tile_h);
-                lower -= tile_h;
-            }
-        }
-    }
+    body.tiles(tile_h, |y, h| draw_scaled_pixels(&mut region, src, 0.0, y, w, h));
     if gray {
         // miss 灰化：body 全体 DarkGray 乘（premultiplied RGB×k，α 不动）。
         for px in region.data_mut().chunks_exact_mut(4) {
@@ -1819,7 +1338,7 @@ fn draw_hold_body(
             px[2] = (px[2] as f32 * MISS_GRAY) as u8;
         }
     }
-    blit_hold_body(pm, region.as_ref(), x, clip_top);
+    blit_hold_body(pm, region.as_ref(), x, first);
 }
 
 /// Nearest-neighbour translation of the already scaled, premultiplied body.
@@ -2300,7 +1819,7 @@ mod tests {
         assert!(skip_cap(&canvas, &clear, cap, true));
         let huge = Cap { height_width: f32::MAX, ..cap };
         assert!(skip_cap(&canvas, &tall, huge, false));
-        assert!(!tall.covers_seam(cap_height_px(&tall, huge.height_width)));
+        assert!(!notes::covers_seam(cap_height_px(&tall, huge.height_width), Some(tall.opaque_ratio)));
         for tex in [&tall, &clear, &fallback] {
             let mut gray = tex.clone();
             tint_gray_texture(&mut gray);
@@ -2365,6 +1884,26 @@ mod tests {
     }
 
     #[test]
+    fn hold_body_stops_at_the_last_covered_pixel_centre() {
+        let mut tile = Pixmap::new(2, 16).unwrap();
+        tile.fill(Color::WHITE);
+        let tex = build_texture(&ElementKind::NoteBody { column: 0 }, "body.png", Some(Arc::new(tile)));
+        let mut scratch = None;
+        for (top, bottom) in [(2.75, 9.0), (2.5, 8.5), (2.6, 3.4), (2.4, 8.6), (2.7, 8.49)] {
+            let mut dst = Pixmap::new(4, 12).unwrap();
+            let body = Body {
+                x: 0.0, width: 4.0, top, bottom, phase_tail: top, phase_head: bottom, style: 1,
+            };
+            draw_hold_body(&mut dst, &tex, body, &mut scratch, false);
+            for (row, pixels) in dst.data().chunks_exact(16).enumerate() {
+                let centre = row as f32 + 0.5;
+                let value = if top <= centre && centre < bottom { 255 } else { 0 };
+                assert_eq!(pixels, &[value; 16], "top={top}, bottom={bottom}, row={row}");
+            }
+        }
+    }
+
+    #[test]
     fn tall_hold_tile_only_paints_the_current_rows_and_preserves_sampling() {
         let mut tile = Pixmap::new(4, 4000).unwrap();
         for (i, px) in tile.data_mut().chunks_exact_mut(4).enumerate() {
@@ -2379,7 +1918,11 @@ mod tests {
             let mut expected = dst.clone();
             let mut full = Pixmap::new(16, 80).unwrap();
             let y = 1.25;
-            draw_hold_body(&mut dst, &tex, 3.75, 13.5, y, y + height, -536.5, y + height, 1, &mut pool, gray);
+            let body = Body {
+                x: 3.75, width: 13.5, top: y, bottom: y + height,
+                phase_tail: -536.5, phase_head: y + height, style: 1,
+            };
+            draw_hold_body(&mut dst, &tex, body, &mut pool, gray);
             assert!(pool.as_ref().unwrap().data()[40 * 16 * 4..].iter().all(|&v| v == 255));
             // Original full-height raster, followed by a visible-only blit.
             draw_texture_scaled(&mut full, &tex, 0.0, -536.5 - y, 13.5, 13500.0);
@@ -2388,7 +1931,11 @@ mod tests {
                     px.copy_from_slice(&gray_rgba([px[0], px[1], px[2], px[3]]));
                 }
             }
-            let visible = tiny_skia::PixmapRef::from_bytes(full.data(), 16, height.ceil() as u32).unwrap();
+            let rows = (0..48).filter(|&row| {
+                let centre = row as f32 + 0.5;
+                y <= centre && centre < y + height
+            }).count() as u32;
+            let visible = tiny_skia::PixmapRef::from_bytes(full.data(), 16, rows).unwrap();
             expected.draw_pixmap(0, 0, visible, &PixmapPaint::default(), Transform::from_translate(3.75, y), None);
             assert!(dst.data() == expected.data(), "height={height}");
         }
@@ -2411,12 +1958,13 @@ mod tests {
                 let mut got = Pixmap::new(9, 32).unwrap();
                 let mut expected = got.clone();
                 let bottom = 1.25 + height;
-                // Include the partial last row after rounding height up.
-                let head = bottom + 3.75;
-                draw_hold_body(&mut got, &tex, 1.25, 5.0, 1.25, bottom,
-                    -374.0, head + 375.0, style, &mut pool, gray);
-                draw_hold_body(&mut expected, &tex, 1.25, 5.0, 1.25, bottom,
-                    1.0, head, style, &mut None, gray);
+                let body = Body {
+                    x: 1.25, width: 5.0, top: 1.25, bottom,
+                    phase_tail: 1.0, phase_head: bottom + 3.75, style,
+                };
+                let shifted = Body { phase_tail: -374.0, phase_head: body.phase_head + 375.0, ..body };
+                draw_hold_body(&mut got, &tex, shifted, &mut pool, gray);
+                draw_hold_body(&mut expected, &tex, body, &mut None, gray);
                 assert!(expected.data().iter().any(|&v| v != 0));
                 assert_eq!(got.data(), expected.data(), "style={style}, height={height}");
             }

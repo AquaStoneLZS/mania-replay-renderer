@@ -43,14 +43,9 @@ impl GpuTextureMeta {
         height_width * self.aspect
     }
 
-    /// Whether a cap drawn from this texture can cover the body's seam
-    /// overlap (verbatim mirror of `Texture::covers_seam`: coverage ratio
-    /// ≥ 0.25 AND a real ≥2px drawn height; the fallback colour block is
-    /// opaque by construction). See docs/dev/pitfalls §4/§5 for the 投皮
-    /// skins that motivated it.
+    /// The same seam coverage test used by both note painters.
     pub fn covers_seam(&self, height_width: f32) -> bool {
-        let h = self.cap_height(height_width);
-        h.is_finite() && (!self.decoded || (self.opaque_ratio >= 0.25 && h >= 2.0))
+        crate::render::notes::covers_seam(self.cap_height(height_width), self.decoded.then_some(self.opaque_ratio))
     }
 }
 

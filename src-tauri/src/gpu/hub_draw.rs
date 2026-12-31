@@ -162,6 +162,7 @@ pub fn draw_hub(
     p: &FrameParams,
     hub: &crate::hub::HubSnapshot,
     any_held: bool,
+    flashlight: Option<Sprite>,
 ) {
     let font_px = p.canvas_h as f32 / hud::HUD_SPACE_PX; // 字体：768 屏幕空间
     let stage_right = col_x_px[col_x_px.len() - 1] + widths[widths.len() - 1] as f32 * scale;
@@ -169,10 +170,10 @@ pub fn draw_hub(
 
     // FL covers the stage-mounted health bar. Keep the normal HUD
     // stacking order for skins without the fullscreen mask.
-    let flashlight = p.masks.flashlight(p.canvas_w, p.canvas_h);
-    if let Some(mask) = &flashlight {
+    let masked = flashlight.is_some();
+    if let Some(mask) = flashlight {
         draw_health(out, skin, stage_right, scale, p, hub);
-        out.push(mask.sprite());
+        out.push(mask);
     }
 
     // ---- 分数：8 位前导零、右对齐屏幕右缘、×0.96、定宽（按"5"推进）；
@@ -493,7 +494,7 @@ pub fn draw_hub(
         }
     }
 
-    if flashlight.is_none() {
+    if !masked {
         draw_health(out, skin, stage_right, scale, p, hub);
     }
 
