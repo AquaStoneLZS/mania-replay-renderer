@@ -87,7 +87,8 @@ fn vs(
     @location(1) uv: vec4f,
     @location(2) tint: vec4f,
     @location(3) texture_info: vec4f,
-    @location(4) viewport_and_mask: vec2f,
+    @location(4) viewport_and_mask: vec4f,
+    @location(5) bottom_corners: vec4f,
 ) -> VsOut {
     var c = vec2f(0.0, 0.0);
     if vi == 1u {
@@ -98,16 +99,10 @@ fn vs(
         c = vec2f(0.0, 1.0);
     }
     var px = dst.xy + c * dst.zw;
-    let angle = texture_info.w;
-    if angle != 0.0 {
-        let d = (c - 0.5) * dst.zw;
-        let cs = cos(angle);
-        let sn = sin(angle);
-        px = dst.xy + 0.5 * dst.zw + vec2f(cs * d.x - sn * d.y, sn * d.x + cs * d.y);
-        // Give both backends the same 8-bit subpixel grid before rasterisation.
-        // Slightly different rotated corners can shift the interpolated UVs.
-        let subpixels = 256.0;
-        px = round(px * subpixels) / subpixels;
+    if texture_info.w != 0.0 {
+        let top = select(dst.xy, viewport_and_mask.zw, c.x == 1.0);
+        let bottom = select(bottom_corners.zw, bottom_corners.xy, c.x == 1.0);
+        px = select(top, bottom, c.y == 1.0);
     }
     let ndc = vec2f(px.x / viewport_and_mask.x * 2.0 - 1.0, 1.0 - px.y / 1080.0 * 2.0);
     var out: VsOut;
@@ -248,7 +243,6 @@ pub fn sprite_shader(scale: f32) -> std::borrow::Cow<'static, str> {
     }
     let mut source = SHADER.to_string();
     for (virtual_px, output_px) in [
-        ("let subpixels = 256.0;", "let subpixels = 256.0 * RENDER_SCALE;"),
         ("max(abs(dst.zw), vec2f(0.00001))", "max(abs(dst.zw) * RENDER_SCALE, vec2f(0.00001))"),
         ("let outer = 1.0 - aa;", "let outer = 1.0 - aa * RENDER_SCALE;"),
     ] {
@@ -385,8 +379,7 @@ mod tests {
         assert!(matches!(sprite_shader(1.0), std::borrow::Cow::Borrowed(_)));
         let doubled = sprite_shader(2.0);
         assert!(doubled.starts_with("const RENDER_SCALE: f32 = 2.0;"));
-        assert_eq!(doubled.matches("* RENDER_SCALE").count(), 3);
-        assert!(doubled.contains("let subpixels = 256.0 * RENDER_SCALE;"));
+        assert_eq!(doubled.matches("* RENDER_SCALE").count(), 2);
     }
 
     #[test]

@@ -33,13 +33,26 @@ use crate::gpu::{
     GpuSkin, Sprite, SpriteBlend, SLOT_STATIC, SLOT_WHITE,
 };
 
-/// Destination, UV, tint, texture size / sampling / rotation, viewport width and mask format.
-const INSTANCE_FLOATS: usize = 18;
+/// Destination, UV, tint, sampling, viewport, mask and three extra corners.
+const INSTANCE_FLOATS: usize = 24;
 const INSTANCE_BYTES: usize = INSTANCE_FLOATS * 4;
 const QUAD_BYTES: usize = QUAD_FLOATS * 4;
 // A common ceiling keeps the mip base consistent on desktop and WebView.
 // An adapter with a lower limit still gets the usual oversize fallback.
 const PORTABLE_TEXTURE_LIMIT: u32 = 16_384;
+
+/// Different GPU backends can contract a multiply-add on opposite sides
+/// of a subpixel boundary. Snap rotated corners once, before submission.
+fn rotated_corners(dst: [f32; 4], angle: f32, scale: f32) -> [[f32; 2]; 4] {
+    let [x, y, w, h] = dst.map(f64::from);
+    let (sin, cos) = f64::from(angle).sin_cos();
+    let grid = 256.0 * f64::from(scale);
+    let snap = |v: f64| ((v * grid).round_ties_even() / grid) as f32;
+    [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].map(|[u, v]| {
+        let (dx, dy) = (u * w, v * h);
+        [snap(x + w * 0.5 + cos * dx - sin * dy), snap(y + h * 0.5 + sin * dx + cos * dy)]
+    })
+}
 
 /// Everything `GpuRenderer::new` needs, produced by the async
 /// [`request`] (adapter/device acquisition must be awaited; texture
@@ -335,9 +348,14 @@ impl GpuRenderer {
                     shader_location: 3,
                 },
                 wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
+                    format: wgpu::VertexFormat::Float32x4,
                     offset: 64,
                     shader_location: 4,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x4,
+                    offset: 80,
+                    shader_location: 5,
                 },
             ],
         })];
@@ -942,6 +960,12 @@ impl GpuRenderer {
             f[15] = sp.angle;
             f[16] = canvas_width;
             f[17] = if texture.is_some_and(|tex| tex.single_channel) { 1.0 } else { 0.0 };
+            if sp.angle != 0.0 {
+                let corners = rotated_corners(sp.dst, sp.angle, scale);
+                // Keep the original size in dst.zw for mip and tap selection.
+                f[..2].copy_from_slice(&corners[0]);
+                f[18..].copy_from_slice(corners[1..].as_flattened());
+            }
             for v in f {
                 data.extend_from_slice(&v.to_le_bytes());
             }
@@ -1262,6 +1286,19 @@ fn fit_to_max(w: u32, h: u32, bytes: Vec<u8>, max: u32) -> (u32, u32, Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::half_size_rgba;
+
+    #[test]
+    fn results_overlay_snaps_to_the_physical_subpixel_grid() {
+        let dst = [1049.53125, -19.6875, 930.9375, 939.375];
+        let corners = super::rotated_corners(dst, 0.12605795, 720.0 / 1080.0);
+        assert_eq!((corners[0][1] * (720.0 / 1080.0) * 256.0).round(), -12711.0);
+        for scale in [0.5, 720.0 / 1080.0, 1.0, 1440.0 / 1080.0, 2.0] {
+            for value in super::rotated_corners(dst, 0.12605795, scale).into_iter().flatten() {
+                let units = value * scale * 256.0;
+                assert!((units - units.round()).abs() <= 0.0625);
+            }
+        }
+    }
 
     #[test]
     fn white_glyph_coverage_is_lossless_in_aligned_and_odd_mip_rows() {
