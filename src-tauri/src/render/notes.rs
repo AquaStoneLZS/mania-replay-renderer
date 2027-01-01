@@ -44,12 +44,16 @@ pub(crate) struct Body {
 
 impl Body {
     /// Tile positions are relative to the scratch/clip origin. Keep the
-    /// original addition order even when stepping over off-screen tiles.
+    /// accumulated rounding of ordinary holds in both painters.
     pub fn tiles(self, tile_h: f32, mut paint: impl FnMut(f32, f32)) {
         let span = self.bottom - self.top;
-        if tile_h <= 0.0 || span <= 0.0 {
+        if !tile_h.is_finite() || !span.is_finite() || tile_h <= 0.0 || span <= 0.0 {
             return;
         }
+        // An SV jump can put the anchor beyond f32 range, or so far away
+        // that adding one tile no longer changes it. Skip distant whole
+        // tiles in one step. Only a lost phase starts at the clipped edge.
+        let step_limit = 4096.0 * tile_h;
         // Phase is measured in the direction of travel. Mirroring positions
         // is independent of the per-column setting for the texture itself.
         let offset = |phase| if self.up { self.bottom - phase } else { phase - self.top };
@@ -58,23 +62,42 @@ impl Body {
             0 => paint(0.0, span),
             1 => {
                 let mut y = offset(self.phase_tail);
+                if !y.is_finite() {
+                    y = 0.0;
+                } else if y.abs() > step_limit {
+                    y %= tile_h;
+                }
                 while y > 0.0 {
                     y -= tile_h;
                 }
                 while y < span {
-                    if y + tile_h >= -1.0 {
+                    let next = y + tile_h;
+                    if next == y {
+                        break;
+                    }
+                    if next >= -1.0 {
                         tile(y);
                     }
-                    y += tile_h;
+                    y = next;
                 }
             }
             _ => {
                 let mut lower = offset(self.phase_head);
+                if !lower.is_finite() {
+                    lower = span;
+                } else if lower - span > step_limit {
+                    // Reduce before subtracting to retain the low bits of span.
+                    lower = span + (lower % tile_h - span % tile_h).rem_euclid(tile_h);
+                }
                 while lower > 0.0 {
-                    if lower - tile_h <= span.ceil() + 1.0 {
-                        tile(lower - tile_h);
+                    let next = lower - tile_h;
+                    if next == lower {
+                        break;
                     }
-                    lower -= tile_h;
+                    if next <= span.ceil() + 1.0 {
+                        tile(next);
+                    }
+                    lower = next;
                 }
             }
         }
@@ -234,6 +257,36 @@ pub(crate) fn walk<'a, T: 'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extreme_sv_tiles_keep_the_visible_body_in_both_directions() {
+        let tiles = |style, up, phase| {
+            let anchor = if up { 25.0 - phase } else { phase };
+            let body = Body {
+                x: 0.0, width: 10.0, top: 0.0, bottom: 25.0,
+                phase_tail: anchor, phase_head: anchor, style, up, flipped: false,
+            };
+            let mut positions = Vec::new();
+            body.tiles(10.0, |y, h| {
+                assert!(positions.len() < 4);
+                assert_eq!(h, 10.0);
+                positions.push(y);
+            });
+            positions
+        };
+
+        // A 1e-50 ms beat can overflow the screen coordinate of either end.
+        assert_eq!(tiles(1, false, f32::NEG_INFINITY), [0.0, 10.0, 20.0]);
+        assert_eq!(tiles(1, true, f32::NEG_INFINITY), [15.0, 5.0, -5.0]);
+        assert_eq!(tiles(2, false, f32::INFINITY), [15.0, 5.0, -5.0]);
+        assert_eq!(tiles(2, true, f32::INFINITY), [0.0, 10.0, 20.0]);
+
+        // 2^30 is still finite but a ten-pixel step rounds back to itself.
+        let far = 1_073_741_824.0;
+        assert_eq!(tiles(1, false, -far), [-4.0, 6.0, 16.0]);
+        assert_eq!(tiles(1, false, far), [-6.0, 4.0, 14.0, 24.0]);
+        assert_eq!(tiles(2, false, far), [24.0, 14.0, 4.0, -6.0]);
+    }
 
     #[test]
     fn hold_lifecycle_controls_order_seams_and_animation() {
