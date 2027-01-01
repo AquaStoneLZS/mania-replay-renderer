@@ -61,7 +61,7 @@ Playback shortcuts are suspended while a text field has focus.
 
 ## Notes
 
-- Stable mode supports upscroll skins.
+- Stable mode supports upscroll skins and renders HD, FI and FL masks from the replay. Mask gradients and transition timings are approximate.
 - **Volume.** In **Settings → Audio**, master, music and effects follow the selected client. Missing values default to 50%, 100% and 25%, respectively. The bottom slider adjusts master volume for both preview and export. The mute button only silences the preview.
 - **Hitsounds and keysounds.** Both modes support skin hitsounds, beatmap hitsounds and custom samples assigned to individual notes. In stable mode, turn off **Use beatmap hitsounds** to use skin sounds for notes. Lazer mode follows your local lazer setting. In both modes, `Sample` events in the beatmap’s `[Events]` section play automatically at their scheduled times, even with beatmap hitsounds off. Set effects volume to 0% to hear only the song. Neither mode adds mechanical keyboard sounds.
 1. **It does not start or exits immediately**: most likely the WebView2 runtime is missing. Install Microsoft's WebView2 Evergreen bootstrapper first.
