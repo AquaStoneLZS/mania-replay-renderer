@@ -52,7 +52,7 @@ impl Body {
         }
         // An SV jump can put the anchor beyond f32 range, or so far away
         // that adding one tile no longer changes it. Skip distant whole
-        // tiles in one step. Only a lost phase starts at the clipped edge.
+        // tiles in one step without moving the anchor to the clip edge.
         let step_limit = 4096.0 * tile_h;
         // Phase is measured in the direction of travel. Mirroring positions
         // is independent of the per-column setting for the texture itself.
@@ -63,7 +63,9 @@ impl Body {
             1 => {
                 let mut y = offset(self.phase_tail);
                 if !y.is_finite() {
-                    y = 0.0;
+                    // Both ends crossed jumps. Keep the tip of a tall tile
+                    // outside the viewport even without a usable anchor.
+                    y = -0.5 * tile_h;
                 } else if y.abs() > step_limit {
                     y %= tile_h;
                 }
@@ -200,6 +202,7 @@ pub(crate) fn walk<'a, T: 'a>(
             }
             // A clean early release still looks held until the tail reaches
             // the line. Overholding pins both ends. Re-grabs never revive a head.
+            let free_head = cap.bottom;
             let pinned = holding || (caught && tail.is_some_and(|t| t > p.now_ms));
             if pinned {
                 cap.bottom = (hit - dist).min(hit) * scale;
@@ -223,7 +226,10 @@ pub(crate) fn walk<'a, T: 'a>(
                     width: cap.width,
                     top: span.body_top.max(0.0),
                     bottom: span.body_bottom.min(canvas_h),
-                    phase_tail: tail_y.min(cap.bottom),
+                    // A skin may bake the rounded tail into the body texture.
+                    // If a jump puts the tail beyond f32 range, tile backwards
+                    // from the moving head, even when its cap is held still.
+                    phase_tail: if tail_y.is_finite() { tail_y.min(cap.bottom) } else { free_head },
                     phase_head: cap.bottom,
                     style: layout.note_body_style,
                     up: layout.upside_down,
@@ -276,8 +282,8 @@ mod tests {
         };
 
         // A 1e-50 ms beat can overflow the screen coordinate of either end.
-        assert_eq!(tiles(1, false, f32::NEG_INFINITY), [0.0, 10.0, 20.0]);
-        assert_eq!(tiles(1, true, f32::NEG_INFINITY), [15.0, 5.0, -5.0]);
+        assert_eq!(tiles(1, false, f32::NEG_INFINITY), [-5.0, 5.0, 15.0]);
+        assert_eq!(tiles(1, true, f32::NEG_INFINITY), [20.0, 10.0, 0.0]);
         assert_eq!(tiles(2, false, f32::INFINITY), [15.0, 5.0, -5.0]);
         assert_eq!(tiles(2, true, f32::INFINITY), [0.0, 10.0, 20.0]);
 
@@ -286,6 +292,48 @@ mod tests {
         assert_eq!(tiles(1, false, -far), [-4.0, 6.0, 16.0]);
         assert_eq!(tiles(1, false, far), [-6.0, 4.0, 14.0, 24.0]);
         assert_eq!(tiles(2, false, far), [24.0, 14.0, 4.0, -6.0]);
+    }
+
+    #[test]
+    fn overflowed_tail_scrolls_before_and_during_a_hold() {
+        let ini = b"[General]\nVersion: 2.5\n[Mania]\nKeys: 4\nHitPosition: 400\nNoteBodyStyle: 1\n";
+        let layout = crate::skin::load_with(&|name: &str| (name == "skin.ini").then(|| ini.to_vec()), 4).layout;
+        let chart = crate::osu::Beatmap::parse(
+            "osu file format v14\n[General]\nMode: 3\n[Difficulty]\nCircleSize: 4\n\
+             [TimingPoints]\n0,500,4,1,0,100,1,0\n1200,1e-50,4,1,0,100,1,0\n1201,500,4,1,0,100,1,0\n\
+             [HitObjects]\n64,192,1000,128,0,1500:0:0:0:0:\n",
+        ).unwrap();
+        let notes = crate::judge::note_data(&chart).unwrap();
+        let empty = Cells::new();
+        let caught = Cells::from([(0, 0)]);
+        let sample = |now_ms| {
+            let p = FrameParams {
+                now_ms, scroll_px_per_ms: 1.0, canvas_w: 640, canvas_h: 480, stage_centered: true,
+                stage_pan_x: 0.0, pressed: 0, hit_elapsed_ms: vec![], masks: Default::default(),
+                light_fx: Default::default(), hub: None, bg_brightness: 0.0,
+            };
+            let geometry = StageGeometry::new(&layout, &p, p.canvas_w, p.canvas_h);
+            let held = if now_ms >= 1000.0 { &caught } else { &empty };
+            let mut tiles = Vec::new();
+            walk(
+                &layout, &geometry, &geometry.column_positions(), &p, &notes,
+                held, held, &empty, &empty, &empty, true, |_, _| None::<&()>, |_| None,
+                |piece| {
+                    if let Part::Body { body, .. } = piece {
+                        body.tiles(40000.0, |y, _| tiles.push(body.top + y));
+                    }
+                },
+            );
+            assert_eq!(tiles.len(), 1);
+            tiles[0]
+        };
+        // The skin paints the rounded tail at the top of a very tall body.
+        // That end must stay offscreen while the texture scrolls with the lane.
+        for t in [900.0, 1000.0, 1100.0] {
+            assert!(sample(t) < -480.0);
+            assert_eq!(sample(t + 25.0) - sample(t), 25.0);
+        }
+        assert_eq!(sample(1201.0), 101.0);
     }
 
     #[test]
