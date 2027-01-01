@@ -11,6 +11,7 @@
 pub mod filter;
 pub mod song;
 pub mod tempo;
+pub(crate) mod wav;
 
 pub const GLOBAL_OFFSET_LIMIT_MS: i16 = 300;
 pub const LOCAL_OFFSET_LIMIT_MS: i16 = 1000;

@@ -117,7 +117,7 @@ pub fn encode(
     }
     encoder.use_in(&mut command, video_settings);
     command.args([
-        "-c:a", "aac", "-profile:a", "aac_low", "-ar", "48000", "-ac", "2", "-b:a", "192k",
+        "-c:a", "aac", "-profile:a", "aac_low", "-ar", "48000", "-ac", "2", "-b:a", "320k",
         "-movflags", "+faststart", "-f", "mp4",
     ]);
     let mut child = command.arg(partial_output)

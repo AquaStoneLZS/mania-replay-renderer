@@ -4,7 +4,8 @@ import store from './store.js';
 import { invoke, unwrap, errorMessage } from './ipc.js';
 import { APPLAUSE_AT_MS, LAZER_RESULTS, inCut, playedMs, sceneOf } from './segments.js';
 import { createSoundCache } from './sound-cache.js';
-import { b64ToBytes, preview } from './preview-session.js';
+import { b64ToBytes, compiledWasm, preview } from './preview-session.js';
+import { decodeSample, resetSampleDecoder } from './sample-decoder.js';
 import { audioCtx, ensureAudioContext, playGameplayCue, playOneShot, srcClock } from './preview-audio.js';
 
 let openingQueue = [];
@@ -30,8 +31,8 @@ export let resultsEntered = false;
 
 const loadCachedSound = createSoundCache();
 
-function decodeSound({ b64 }) {
-  return b64 ? ensureAudioContext().decodeAudioData(b64ToBytes(b64).buffer) : null;
+function decodeSound({ b64 }, cached = false) {
+  return b64 ? decodeSample(ensureAudioContext(), b64ToBytes(b64), compiledWasm, cached) : null;
 }
 
 // `skinNames`: the skin stack, top first; the highest skin with the file wins.
@@ -45,7 +46,7 @@ function loadSkinSound(sample, skinNames) {
       skinNames,
       names: ['wav', 'mp3', 'ogg'].map((ext) => `${sample}.${ext}`),
     }));
-    return decodeSound(res);
+    return decodeSound(res, true);
   });
 }
 
@@ -54,7 +55,7 @@ function loadLazerSound(sample) {
   const key = JSON.stringify(['lazer', sample]);
   return loadCachedSound(key, async () => {
     const res = unwrap(await invoke('lazer_sample_read', { name: sample }));
-    return decodeSound(res);
+    return decodeSound(res, true);
   });
 }
 
@@ -66,8 +67,7 @@ function decodeGameplaySounds(spec) {
   const buffers = new Map();
   for (const name of spec.sounds?.files ?? []) {
     if (!files[name]) continue;
-    const bytes = b64ToBytes(files[name]);
-    buffers.set(name, ensureAudioContext().decodeAudioData(bytes.buffer).catch(() => null));
+    buffers.set(name, decodeSound({ b64: files[name] }).catch(() => null));
   }
   return buffers;
 }
@@ -190,6 +190,7 @@ export async function refreshPlaybackCues() {
 
 export function resetSceneAudio(spec) {
   clearPlaybackCues();
+  resetSampleDecoder();
   tablesCache = null;
   gameplayBuffers.clear();
   if (spec) gameplayBuffers = decodeGameplaySounds(spec);

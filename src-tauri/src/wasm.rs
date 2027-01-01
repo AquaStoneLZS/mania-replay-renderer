@@ -13,6 +13,17 @@ use crate::audio::{song::SongAudio, tempo::Tempo};
 /// The preview plays songs up to an hour long.
 const PREVIEW_LIMIT_SECONDS: u32 = 60 * 60;
 
+/// Transfer owned channel buffers to the host without detaching WASM memory.
+#[wasm_bindgen(js_name = upsampleWav)]
+pub fn upsample_wav(bytes: &[u8], rate: u32) -> Option<js_sys::Array> {
+    let channels = crate::audio::wav::upsample(bytes, rate)?;
+    let result = js_sys::Array::new();
+    for samples in channels {
+        result.push(&js_sys::Float32Array::from(samples.as_slice()));
+    }
+    Some(result)
+}
+
 /// AudioWorklet owns the decoded song and advances it in small PCM blocks.
 #[wasm_bindgen]
 pub struct WasmTempo {

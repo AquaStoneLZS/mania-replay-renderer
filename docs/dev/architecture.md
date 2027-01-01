@@ -114,7 +114,7 @@ GPU 在场景变化后的首次绘制时，对照上次实际上传的内容和�
 | `framework` | osu-framework 的一个子集（缓动、文本、变换、位图字），lazer 画面的绘制基础；原生和 WASM 都编 |
 | `lazer` | 读本机 lazer：安装位置、`client.realm`、资源 DLL、皮肤 |
 | `lazer_play` | lazer 渲染模式的场景：选曲、加载、游玩、结算，见 [lazer-mode.md](lazer-mode.md) |
-| `audio` | 歌曲按需解码、变速不变调（WSOLA）、lazer 的低通 / 高通滤波 |
+| `audio` | 歌曲按需解码、变速不变调（WSOLA）、短 WAV 音效升采样、lazer 的低通 / 高通滤波 |
 | `export` | 导出：输入与视频时钟、编码器探测、一次导出任务、任务队列、音轨 |
 | `shell` | 应用外壳：配置、osu 路径、皮肤扫描、导入、诊断日志（应用数据目录 `logs/`，每个进程一个文件，保留最新 5 个；发布版的 stderr / stdout 也写进它） |
 | `recent` | 启动页的最近回放列表（读 stable 的 `Data/r` 与 lazer 的 `client.realm`，只读） |

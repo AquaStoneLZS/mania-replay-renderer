@@ -82,7 +82,7 @@ Windows 上，若自动选中 Intel HD Graphics 630 的 Vulkan 适配器，程�
 
 ## 3. 编码器（D4）
 
-视频是 H.264，音频是 AAC，封装 MP4。编码器按这个顺序试：
+MP4 包含 H.264 视频和双声道 AAC-LC 音频。音频固定为 48 kHz，目标码率 320 kbps，独立于视频码率设置。详见[混音与音效升采样](audio.md#4-导出混音d9)。视频编码器按以下顺序尝试。
 
 1. `h264_nvenc`（NVIDIA）
 2. `h264_amf`（AMD）

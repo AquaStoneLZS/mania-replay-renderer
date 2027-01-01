@@ -10,7 +10,31 @@ use crate::audio::{DecodedAudio, Pcm, tempo::Tempo};
 
 use super::{APPLAUSE_MS, Timeline, encoder::ffmpeg_command};
 
+fn wav_sample(bytes: &[u8], sample_rate: u32) -> Option<DecodedAudio> {
+    let channels = crate::audio::wav::upsample(bytes, sample_rate)?;
+    let frames = channels[0].len();
+    let mut samples = Vec::with_capacity(frames * 2);
+    if let Some(right) = channels.get(1) {
+        for (&l, &r) in channels[0].iter().zip(right) {
+            samples.extend([l, r]);
+        }
+    } else {
+        // Preserve FFmpeg's mono-to-stereo gain used by existing exports.
+        for x in &channels[0] {
+            samples.extend([x * std::f32::consts::FRAC_1_SQRT_2; 2]);
+        }
+    }
+    Some(DecodedAudio { sample_rate, channels: 2, frames, samples })
+}
+
 pub fn decode_skin_sound(ffmpeg: &Path, source: &Path, sample_rate: u32) -> Result<DecodedAudio, String> {
+    if source.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+        && source.metadata().is_ok_and(|m| m.len() <= 16 * 1024 * 1024)
+        && let Ok(bytes) = std::fs::read(source)
+        && let Some(audio) = wav_sample(&bytes, sample_rate)
+    {
+        return Ok(audio);
+    }
     let result = ffmpeg_command(ffmpeg).args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
         .arg(source)
         .args(["-t", "10", "-vn", "-ac", "2", "-ar", &sample_rate.to_string(), "-f", "f32le", "-"])
@@ -21,6 +45,9 @@ pub fn decode_skin_sound(ffmpeg: &Path, source: &Path, sample_rate: u32) -> Resu
 /// The same for a sound held in memory (lazer's resource samples), fed
 /// to ffmpeg on stdin.
 pub fn decode_sound_bytes(ffmpeg: &Path, bytes: Vec<u8>, sample_rate: u32) -> Result<DecodedAudio, String> {
+    if let Some(audio) = wav_sample(&bytes, sample_rate) {
+        return Ok(audio);
+    }
     let mut child = ffmpeg_command(ffmpeg).args(["-hide_banner", "-loglevel", "error", "-i", "pipe:0"])
         .args(["-t", "10", "-vn", "-ac", "2", "-ar", &sample_rate.to_string(), "-f", "f32le", "-"])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())

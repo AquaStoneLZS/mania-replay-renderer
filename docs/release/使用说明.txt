@@ -276,7 +276,7 @@ osu! 谱面库定位谱面，找不到时再查本机 osu!lazer；也可用 --ch
                                       16:9 也可写 2160p、1440p、1080p 或 720p。
                                       另有 --fps <1–240>、--bitrate <1–200 Mbps>，
                                       默认 1080p60、H.264 12 Mbps（音频为 AAC-LC 双声道
-                                      48 kHz 192 kbps）
+                                      48 kHz，目标码率 320 kbps）
   --stable-skin-source auto|builtin   默认 auto，优先从本机 stable 补图。builtin 使用绿色内置皮肤
   --master-volume 0..1               主音量，读不到客户端设置时为 0.5
   --music-volume 0..1                音乐音量，读不到客户端设置时为 1

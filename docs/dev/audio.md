@@ -50,6 +50,14 @@ WebView 的 `<audio>` 定位 MP3 用的是快速定位（按字节估算），�
 
 实现在 `export/soundtrack.rs`。
 
+### 短 WAV 音效的升采样
+
+低采样率的鼓声直接交给 Web Audio 解码时，靠近原始采样率一半的高频会衰减。预览和导出共用 [Rust 升采样实现](../../src-tauri/src/audio/wav.rs)，直接从原始 WAV 读取各声道，用 192 点 Blackman 窗的 sinc 插值转换到混音采样率。预览使用设备的 AudioContext 采样率，导出使用歌曲采样率。卷积核以当前源位置为中心，按绝对帧序号计算相位，重合的原始采样点直接取值。保留浮点峰值，不追加均衡、压缩或限幅。
+
+- 适用于不超过 10 秒的单声道和双声道 RIFF/WAVE，支持 8、16、24、32 位整数 PCM 和 32 位浮点 PCM。源采样率至少 4 kHz，目标采样率更高且不超过 192 kHz。其他格式、同采样率、降采样和不支持的文件仍由 Web Audio 或 FFmpeg 解码。
+- [预览调度](../../src/js/core/sample-decoder.js)在需要处理 WAV 时才创建 [Worker](../../src/js/core/wav-worker.js)，复用已编译的 WASM 模块。最多同时发送 8 个任务，按序移交声道缓冲，空闲 3 秒释放。Worker 不可用或长时间无响应时保留原始文件，回退到 Web Audio。歌曲的 AudioWorklet 和渲染器自身的界面音效不经过这一步。
+- [导出](../../src-tauri/src/export/soundtrack.rs)对内存和文件中的短 WAV 使用相同算法。单声道沿用 FFmpeg 的双声道混合增益。列声像、音量、事件位置和变速规则由原调度逻辑控制。最终音轨由 FFmpeg 编码为 48 kHz 双声道 AAC-LC，目标码率 320 kbps。
+
 ## 5. 预览音效缓存
 
 `core/preview-cues.js` 通过 `core/sound-cache.js` 复用皮肤音效和单独读取的 lazer 界面音效。皮肤音效按 osu! 路径、皮肤栈顺序和音效名区分，lazer 界面音效按名称单独区分。同一音效并发加载时只读取和解码一次。
